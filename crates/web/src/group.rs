@@ -5,6 +5,7 @@ use http::{Method, StatusCode};
 
 use crate::app::WebApplication;
 use crate::context::RequestContext;
+use crate::cors::CorsEndpointMetadata;
 use crate::error::WebResult;
 use crate::extract::EndpointHandler;
 use crate::filter::{
@@ -186,6 +187,18 @@ impl<'a> RouteGroup<'a> {
 
     pub fn produces_problem(&mut self, status: StatusCode) -> &mut Self {
         self.produces_typed::<ProblemDetails>(status, PROBLEM_JSON_CONTENT_TYPE)
+    }
+
+    pub fn require_cors(&mut self) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Enabled(None))
+    }
+
+    pub fn require_cors_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Enabled(Some(policy_name.into())))
+    }
+
+    pub fn disable_cors(&mut self) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Disabled)
     }
 
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {

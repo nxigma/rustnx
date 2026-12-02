@@ -1,5 +1,6 @@
 pub mod app;
 pub mod context;
+pub mod cors;
 pub mod endpoint;
 pub mod error;
 pub mod extract;
@@ -16,6 +17,7 @@ pub use app::{
     WebServer,
 };
 pub use context::RequestContext;
+pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder};
 pub use endpoint::Endpoint;
 pub use error::{
     BindingIssue, BindingSource, CustomError, REQUEST_BINDING_PROBLEM_TITLE,

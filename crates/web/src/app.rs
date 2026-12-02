@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
+use crate::cors::{CorsOptions, cors_middleware};
 use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
 use crate::extract::EndpointHandler;
@@ -55,6 +56,7 @@ impl Default for HttpServerOptions {
 pub struct WebApplicationBuilder {
     services: ServiceCollection,
     server_options: HttpServerOptions,
+    cors_options: CorsOptions,
     problem_options: ProblemDetailsOptions,
     exception_options: ExceptionHandlerOptions,
     exception_handlers: Vec<ExceptionHandlerRegistration>,
@@ -71,6 +73,7 @@ impl WebApplicationBuilder {
         Self {
             services: ServiceCollection::new(),
             server_options: HttpServerOptions::default(),
+            cors_options: CorsOptions::new(),
             problem_options: ProblemDetailsOptions::default(),
             exception_options: ExceptionHandlerOptions::default(),
             exception_handlers: Vec::new(),
@@ -86,6 +89,14 @@ impl WebApplicationBuilder {
         F: FnOnce(&mut HttpServerOptions),
     {
         configure(&mut self.server_options);
+        self
+    }
+
+    pub fn add_cors<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut CorsOptions),
+    {
+        configure(&mut self.cors_options);
         self
     }
 
@@ -142,6 +153,7 @@ impl WebApplicationBuilder {
             router: Router::new(),
             middleware: Vec::new(),
             server_options: self.server_options,
+            cors_options: self.cors_options,
             problem_options: self.problem_options,
             exception_pipeline: ExceptionHandlerPipeline::new(
                 self.exception_handlers,
@@ -157,6 +169,7 @@ pub struct WebApplication {
     router: Router,
     middleware: Vec<Middleware>,
     server_options: HttpServerOptions,
+    cors_options: CorsOptions,
     problem_options: ProblemDetailsOptions,
     exception_pipeline: ExceptionHandlerPipeline,
 }
@@ -221,6 +234,19 @@ impl WebApplication {
         M: MiddlewareService,
     {
         self.middleware.push(service_middleware::<M>());
+        self
+    }
+
+    pub fn use_cors(&mut self) -> &mut Self {
+        let options = self.cors_options.clone();
+        self.middleware.push(cors_middleware(None, options));
+        self
+    }
+
+    pub fn use_cors_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
+        let options = self.cors_options.clone();
+        self.middleware
+            .push(cors_middleware(Some(policy_name.into()), options));
         self
     }
 
@@ -368,30 +394,41 @@ impl WebApplication {
         let request_token = parent_shutdown.child_token();
         let timed_out = Arc::new(AtomicBool::new(false));
 
-        let (route, params, ordered_params) =
-            match self.router.route(&parts.method, parts.uri.path()) {
-                RouteMatch::Found {
-                    handler,
-                    params,
-                    ordered_params,
-                } => (RouteResolution::Found(handler), params, ordered_params),
-                RouteMatch::MethodNotAllowed(allowed) => (
-                    RouteResolution::MethodNotAllowed(allowed),
-                    HashMap::new(),
-                    Vec::new(),
-                ),
-                RouteMatch::Options(allowed) => (
-                    RouteResolution::Options(allowed),
-                    HashMap::new(),
-                    Vec::new(),
-                ),
-                RouteMatch::BadRequest(message) => (
-                    RouteResolution::BadRequest(message),
-                    HashMap::new(),
-                    Vec::new(),
-                ),
-                RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new(), Vec::new()),
-            };
+        let (route, endpoint_metadata, params, ordered_params) = match self
+            .router
+            .route(&parts.method, parts.uri.path())
+        {
+            RouteMatch::Found {
+                handler,
+                metadata,
+                params,
+                ordered_params,
+            } => (
+                RouteResolution::Found(handler),
+                Some(metadata),
+                params,
+                ordered_params,
+            ),
+            RouteMatch::MethodNotAllowed(allowed) => (
+                RouteResolution::MethodNotAllowed(allowed),
+                None,
+                HashMap::new(),
+                Vec::new(),
+            ),
+            RouteMatch::Options(allowed) => (
+                RouteResolution::Options(allowed),
+                None,
+                HashMap::new(),
+                Vec::new(),
+            ),
+            RouteMatch::BadRequest(message) => (
+                RouteResolution::BadRequest(message),
+                None,
+                HashMap::new(),
+                Vec::new(),
+            ),
+            RouteMatch::NotFound => (RouteResolution::NotFound, None, HashMap::new(), Vec::new()),
+        };
 
         let body_result = collect_bounded_body(
             body,
@@ -413,6 +450,7 @@ impl WebApplication {
             parts.headers,
             body_bytes,
             self.services.create_scope(),
+            endpoint_metadata,
             request_token.clone(),
             timed_out.clone(),
         );

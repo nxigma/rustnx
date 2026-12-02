@@ -12,6 +12,7 @@ use tsnx_hosting::{CancellationToken, ServiceProvider};
 
 use crate::error::{WebError, WebResult};
 use crate::extract::{FromBody, FromHeader, FromQuery, FromRequest, FromRoute};
+use crate::metadata::RouteMetadata;
 use crate::response::WebResponse;
 
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
@@ -51,6 +52,7 @@ pub struct RequestContext {
     headers: HeaderMap,
     body: Bytes,
     services: ServiceProvider,
+    endpoint_metadata: Option<Arc<RouteMetadata>>,
     cancellation_token: CancellationToken,
     timed_out: Arc<AtomicBool>,
     items: Arc<Mutex<RequestItems>>,
@@ -67,6 +69,7 @@ impl RequestContext {
         headers: HeaderMap,
         body: Bytes,
         services: ServiceProvider,
+        endpoint_metadata: Option<Arc<RouteMetadata>>,
         cancellation_token: CancellationToken,
         timed_out: Arc<AtomicBool>,
     ) -> Self {
@@ -82,11 +85,16 @@ impl RequestContext {
             headers,
             body,
             services,
+            endpoint_metadata,
             cancellation_token,
             timed_out,
             items: Arc::new(Mutex::new(RequestItems::default())),
             hooks: Arc::new(Mutex::new(RequestLifecycleHooks::default())),
         }
+    }
+
+    pub fn endpoint_metadata(&self) -> Option<&RouteMetadata> {
+        self.endpoint_metadata.as_deref()
     }
 
     pub fn trace_identifier(&self) -> &str {

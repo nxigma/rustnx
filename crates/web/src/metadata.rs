@@ -7,6 +7,7 @@ use std::sync::Arc;
 use http::StatusCode;
 
 use crate::app::WebApplication;
+use crate::cors::CorsEndpointMetadata;
 use crate::error::{WebError, WebResult};
 use crate::filter::{
     EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
@@ -477,6 +478,18 @@ impl<'a> RouteHandlerBuilder<'a> {
         self.app
             .add_route_filter(&self.id, EndpointFilterRegistration::from_service::<F>());
         self
+    }
+
+    pub fn require_cors(&mut self) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Enabled(None))
+    }
+
+    pub fn require_cors_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Enabled(Some(policy_name.into())))
+    }
+
+    pub fn disable_cors(&mut self) -> &mut Self {
+        self.with_typed_metadata(CorsEndpointMetadata::Disabled)
     }
 }
 

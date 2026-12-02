@@ -183,6 +183,7 @@ impl MethodRoutes {
 pub enum RouteMatch {
     Found {
         handler: Handler,
+        metadata: Arc<RouteMetadata>,
         params: HashMap<String, String>,
         ordered_params: Vec<(String, String)>,
     },
@@ -322,6 +323,7 @@ impl Router {
 
         RouteMatch::Found {
             handler: endpoint.build_handler(),
+            metadata: Arc::new(endpoint.metadata.clone()),
             params,
             ordered_params,
         }
