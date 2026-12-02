@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/logo.png" alt="TSNX Logo" width="140" />
+  <img src="./resources/images/logo.png" alt="TSNX Logo" width="140" />
 </p>
 
 <h1 align="center">TSNX</h1>
