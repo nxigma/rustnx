@@ -140,6 +140,12 @@ services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(EnglishGreeter)));
 let greeter = context.services().get_arc::<dyn Greeter>()?;
 ```
 
+## Known Limitations
+
+- Singleton initialization errors are cached in the per-service `OnceLock`.
+  A failed singleton factory is not retried. If retry-on-failure is required,
+  switch the cache to `once_cell::sync::OnceCell::get_or_try_init`.
+
 ## Scope
 
 This slice intentionally covers routing, middleware, route groups, endpoint
