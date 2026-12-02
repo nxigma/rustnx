@@ -1,0 +1,33 @@
+[package]
+name = "tsnx-data"
+description = "EF Core-like DbContext, DbSet, ChangeTracker, query builder, and migrations built on sqlx and sea-query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
+
+[dependencies]
+sea-query = { version = "0.32", features = ["backend-sqlite", "backend-postgres", "backend-mysql", "thread-safe"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "any"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync"] }
+tsnx-health-checks = { version = "0.2.0", path = "../health-checks" }
+tsnx-hosting = { version = "0.2.0", path = "../hosting" }
+
+[dev-dependencies]
+bytes = "1.12.2"
+http = "1.6.0"
+http-body-util = "0.1.5"
+tsnx-web = { version = "0.2.0", path = "../web" }
