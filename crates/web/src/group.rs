@@ -6,6 +6,7 @@ use http::Method;
 use crate::app::WebApplication;
 use crate::context::RequestContext;
 use crate::error::WebResult;
+use crate::metadata::RouteHandlerBuilder;
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::WebResponse;
 use crate::router::Handler;
@@ -46,7 +47,7 @@ impl<'a> RouteGroup<'a> {
         }
     }
 
-    pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -54,7 +55,7 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::GET, path, handler)
     }
 
-    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -62,7 +63,7 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::HEAD, path, handler)
     }
 
-    pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -70,7 +71,7 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::POST, path, handler)
     }
 
-    pub fn map_put<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_put<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -78,7 +79,11 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::PUT, path, handler)
     }
 
-    pub fn map_patch<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_patch<F, Fut>(
+        &mut self,
+        path: &str,
+        handler: F,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -86,7 +91,11 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::PATCH, path, handler)
     }
 
-    pub fn map_options<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_options<F, Fut>(
+        &mut self,
+        path: &str,
+        handler: F,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -94,7 +103,11 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::OPTIONS, path, handler)
     }
 
-    pub fn map_delete<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    pub fn map_delete<F, Fut>(
+        &mut self,
+        path: &str,
+        handler: F,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -102,7 +115,12 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::DELETE, path, handler)
     }
 
-    fn map<F, Fut>(&mut self, method: Method, path: &str, handler: F) -> WebResult<&mut Self>
+    fn map<F, Fut>(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: F,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
@@ -110,9 +128,9 @@ impl<'a> RouteGroup<'a> {
         let handler: Handler = Arc::new(move |context| Box::pin(handler(context)));
         let handler = compose(handler, &self.middleware);
         let path = join_path(&self.prefix, path);
+        let id = self.app.register(method, &path, handler)?;
 
-        self.app.register(method, &path, handler)?;
-        Ok(self)
+        Ok(RouteHandlerBuilder::new(&mut *self.app, id))
     }
 }
 

@@ -92,6 +92,24 @@ Group paths are relative. Nested groups inherit the parent prefix and
 middleware, and group middleware applies to routes registered after it on that
 group.
 
+## Endpoint Metadata
+
+`map_*` returns a `RouteHandlerBuilder` for chainable endpoint metadata:
+
+```rust
+app.map_get("/items", list_items)?
+    .with_name("ListItems")?
+    .with_summary("List all catalog items")
+    .with_tags(["Catalog"])
+    .produces(StatusCode::OK);
+```
+
+- `with_name` must be unique; duplicates return an error.
+- `with_tag` adds one tag, while `with_tags` adds multiple.
+- `produces` records a response status; `produces_with_content_type` also
+  records a content type.
+- Read metadata with `app.metadata(&Method::GET, "/items")`.
+
 ## Request Context
 
 `RequestContext` exposes the method, URI, path, query string, route parameters,
@@ -114,6 +132,6 @@ the same lifetime rules as the hosting crate.
 
 ## Scope
 
-This slice intentionally covers routing, middleware, route groups, request
-handling, DI integration, and graceful shutdown. Extractors, OpenAPI metadata,
-and Scalar integration come next.
+This slice intentionally covers routing, middleware, route groups, endpoint
+metadata, request handling, DI integration, and graceful shutdown. Extractors,
+OpenAPI generation, and Scalar integration come next.

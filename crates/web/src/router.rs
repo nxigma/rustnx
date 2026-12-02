@@ -8,6 +8,7 @@ use matchit::Router as MatchitRouter;
 
 use crate::context::RequestContext;
 use crate::error::WebResult;
+use crate::metadata::RouteMetadata;
 use crate::response::WebResponse;
 
 pub type BoxFuture = Pin<Box<dyn Future<Output = WebResult<WebResponse>> + Send>>;
@@ -26,19 +27,31 @@ pub enum RouterError {
     UnsupportedMethod(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteId {
+    index: usize,
+    method: Method,
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    handler: Handler,
+    metadata: RouteMetadata,
+}
+
 #[derive(Clone, Default)]
 struct MethodRoutes {
-    get: Option<Handler>,
-    head: Option<Handler>,
-    post: Option<Handler>,
-    put: Option<Handler>,
-    patch: Option<Handler>,
-    delete: Option<Handler>,
-    options: Option<Handler>,
+    get: Option<Endpoint>,
+    head: Option<Endpoint>,
+    post: Option<Endpoint>,
+    put: Option<Endpoint>,
+    patch: Option<Endpoint>,
+    delete: Option<Endpoint>,
+    options: Option<Endpoint>,
 }
 
 impl MethodRoutes {
-    fn slot(&mut self, method: &Method) -> Option<&mut Option<Handler>> {
+    fn slot(&mut self, method: &Method) -> Option<&mut Option<Endpoint>> {
         if method == Method::GET {
             Some(&mut self.get)
         } else if method == Method::HEAD {
@@ -58,7 +71,7 @@ impl MethodRoutes {
         }
     }
 
-    fn handler(&self, method: &Method) -> Option<&Handler> {
+    fn endpoint(&self, method: &Method) -> Option<&Endpoint> {
         if method == Method::GET {
             self.get.as_ref()
         } else if method == Method::HEAD {
@@ -76,6 +89,44 @@ impl MethodRoutes {
         } else {
             None
         }
+    }
+
+    fn endpoint_mut(&mut self, method: &Method) -> Option<&mut Endpoint> {
+        if method == Method::GET {
+            self.get.as_mut()
+        } else if method == Method::HEAD {
+            self.head.as_mut()
+        } else if method == Method::POST {
+            self.post.as_mut()
+        } else if method == Method::PUT {
+            self.put.as_mut()
+        } else if method == Method::PATCH {
+            self.patch.as_mut()
+        } else if method == Method::DELETE {
+            self.delete.as_mut()
+        } else if method == Method::OPTIONS {
+            self.options.as_mut()
+        } else {
+            None
+        }
+    }
+
+    fn handler(&self, method: &Method) -> Option<&Handler> {
+        self.endpoint(method).map(|endpoint| &endpoint.handler)
+    }
+
+    fn endpoints(&self) -> impl Iterator<Item = (Method, &Endpoint)> {
+        [
+            (Method::GET, self.get.as_ref()),
+            (Method::HEAD, self.head.as_ref()),
+            (Method::POST, self.post.as_ref()),
+            (Method::PUT, self.put.as_ref()),
+            (Method::PATCH, self.patch.as_ref()),
+            (Method::DELETE, self.delete.as_ref()),
+            (Method::OPTIONS, self.options.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(method, endpoint)| endpoint.map(|endpoint| (method, endpoint)))
     }
 
     fn allowed(&self) -> Vec<&'static str> {
@@ -128,8 +179,14 @@ impl Router {
         Self::default()
     }
 
-    pub fn add(&mut self, method: Method, path: &str, handler: Handler) -> Result<(), RouterError> {
+    pub fn add(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: Handler,
+    ) -> Result<RouteId, RouterError> {
         let path = normalize_path(path);
+        let id_method = method.clone();
 
         let index = if let Some(index) = self.patterns.get(&path) {
             *index
@@ -151,8 +208,15 @@ impl Router {
             .slot(&method)
             .ok_or_else(|| RouterError::UnsupportedMethod(method.to_string()))?;
 
-        *slot = Some(handler);
-        Ok(())
+        *slot = Some(Endpoint {
+            handler,
+            metadata: RouteMetadata::default(),
+        });
+
+        Ok(RouteId {
+            index,
+            method: id_method,
+        })
     }
 
     pub fn route(&self, method: &Method, path: &str) -> RouteMatch<'_> {
@@ -165,9 +229,13 @@ impl Router {
         };
 
         let handler = if method == Method::HEAD {
-            routes.head.as_ref().or(routes.get.as_ref())
+            routes
+                .head
+                .as_ref()
+                .or(routes.get.as_ref())
+                .map(|endpoint| &endpoint.handler)
         } else if method == Method::OPTIONS {
-            routes.options.as_ref()
+            routes.options.as_ref().map(|endpoint| &endpoint.handler)
         } else {
             routes.handler(method)
         };
@@ -192,6 +260,41 @@ impl Router {
         }
 
         RouteMatch::Found { handler, params }
+    }
+
+    pub fn metadata(&self, method: &Method, path: &str) -> Option<&RouteMetadata> {
+        let matched = self.matcher.at(path).ok()?;
+        let routes = self.routes.get(*matched.value)?;
+
+        routes.endpoint(method).map(|endpoint| &endpoint.metadata)
+    }
+
+    pub fn metadata_by_id(&self, id: &RouteId) -> &RouteMetadata {
+        &self.routes[id.index]
+            .endpoint(&id.method)
+            .expect("route endpoint missing")
+            .metadata
+    }
+
+    pub fn metadata_mut(&mut self, id: &RouteId) -> &mut RouteMetadata {
+        &mut self.routes[id.index]
+            .endpoint_mut(&id.method)
+            .expect("route endpoint missing")
+            .metadata
+    }
+
+    pub fn name_in_use(&self, name: &str, except: Option<&RouteId>) -> bool {
+        self.routes.iter().enumerate().any(|(index, routes)| {
+            routes.endpoints().any(|(method, endpoint)| {
+                let id = RouteId { index, method };
+
+                if except == Some(&id) {
+                    return false;
+                }
+
+                endpoint.metadata.name.as_deref() == Some(name)
+            })
+        })
     }
 }
 

@@ -20,7 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         api.map_get("/hello/:name", |context| async move {
             let name = context.param("name").unwrap_or("world");
             Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
-        })?;
+        })?
+        .with_name("Hello")?
+        .with_summary("Say hello")
+        .with_tags(["Demo"])
+        .produces(StatusCode::OK);
 
         api.map_post("/echo", |context| async move {
             let body = String::from_utf8_lossy(context.body()).into_owned();
