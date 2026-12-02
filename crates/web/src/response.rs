@@ -3,7 +3,7 @@ use http::{HeaderValue, StatusCode, header};
 use http_body_util::Full;
 use serde::Serialize;
 
-use crate::error::WebResult;
+use crate::error::{WebError, WebResult};
 
 pub type WebResponse = http::Response<Full<Bytes>>;
 
@@ -44,6 +44,18 @@ impl Results {
             Bytes::from(body),
             Some(HeaderValue::from_static("application/json; charset=utf-8")),
         ))
+    }
+
+    pub fn created<T>(location: impl AsRef<str>, value: &T) -> WebResult<WebResponse>
+    where
+        T: Serialize,
+    {
+        let mut response = Self::json(StatusCode::CREATED, value)?;
+        let location = HeaderValue::from_str(location.as_ref())
+            .map_err(|error| WebError::Internal(error.to_string()))?;
+
+        response.headers_mut().insert(header::LOCATION, location);
+        Ok(response)
     }
 
     pub fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> WebResponse {

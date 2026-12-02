@@ -100,9 +100,11 @@ request body as JSON.
 
 ## Responses and Errors
 
-`Results` provides `status`, `text`, `html`, `json`, and RFC 7807 `problem`
-helpers. Handlers return `WebResult<WebResponse>`; `WebError` maps to problem
-details with the appropriate status code.
+`Results` provides `status`, `text`, `html`, `json`, `created`, and RFC 7807
+`problem` helpers. `Results::created(location, &value)` returns `201 Created`
+with a `Location` header and JSON body. Handlers return
+`WebResult<WebResponse>`; `WebError` maps to problem details with the
+appropriate status code.
 
 ## Services
 
