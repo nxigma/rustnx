@@ -1,0 +1,13 @@
+[package]
+name = "tsnx-data-build"
+description = "Compile-time migration discovery and code generation for tsnx-data build scripts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]

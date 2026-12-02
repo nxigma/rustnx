@@ -2117,6 +2117,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsnx-data-build"
+version = "0.2.0"
+
+[[package]]
 name = "tsnx-health-checks"
 version = "0.2.0"
 dependencies = [

@@ -228,6 +228,15 @@ impl Migrator {
     }
 }
 
+/// Static metadata generated at compile time by `tsnx-data-build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationMeta {
+    pub id: &'static str,
+    pub version: &'static str,
+    pub name: &'static str,
+    pub checksum: &'static str,
+}
+
 /// Status of a migration in [`Migrator::status`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationStatus {
@@ -240,6 +249,21 @@ pub struct SqlFileMigration {
     id: String,
     up_sql: String,
     down_sql: Option<String>,
+}
+
+impl SqlFileMigration {
+    /// Creates an embedded SQL migration from static/owned SQL strings.
+    pub fn embedded(
+        id: impl Into<String>,
+        up_sql: impl Into<String>,
+        down_sql: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            up_sql: up_sql.into(),
+            down_sql: down_sql.map(ToOwned::to_owned),
+        }
+    }
 }
 
 impl Migration for SqlFileMigration {

@@ -13,10 +13,21 @@ pub use entity::{Entity, col};
 pub use error::{DataError, Result};
 pub use health::DatabaseHealthCheck;
 pub use migration::{
-    Migration, MigrationFuture, MigrationStatus, Migrator, SchemaManager, SqlFileMigration,
-    scaffold_sql_migration,
+    Migration, MigrationFuture, MigrationMeta, MigrationStatus, Migrator, SchemaManager,
+    SqlFileMigration, scaffold_sql_migration,
 };
 pub use query::{DbQuery, DbSet};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;
 pub use tracker::{ChangeTracker, EntityState};
+
+/// Includes the `migration_registry.rs` generated in `OUT_DIR` by `tsnx-data-build`.
+#[macro_export]
+macro_rules! include_migrations {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/migration_registry.rs"));
+    };
+    ($file:expr) => {
+        include!(concat!(env!("OUT_DIR"), "/", $file));
+    };
+}
