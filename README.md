@@ -35,3 +35,17 @@ TSNX is a backend application framework and workspace orchestration system desig
 - **Integrated API Documentation**: First-class OpenAPI 3.1 metadata extraction (`tsnx-openapi`) and embedded, zero-configuration interactive reference documentation powered by Scalar (`tsnx-scalar`).
 - **Coordinated Lifecycle & Resilience**: Predictable graceful shutdown orchestration, asynchronous cooperative cancellation via `CancellationToken`, and request execution deadline enforcement.
 - **Unified Developer Tooling**: Comprehensive command-line interface for project scaffolding, compilation, execution, testing, and continuous watch-mode development.
+
+## CLI (Core)
+
+The first CLI slice lives in `apps/cli` and is backed by `crates/core`. It
+delegates build, run, test, and clean to Cargo, and scaffolds new Rust
+projects.
+
+```bash
+cargo run -p tsnx-cli -- new console Hello
+cargo run -p tsnx-cli -- graph
+cargo run -p tsnx-cli -- workspace list
+```
+
+See [docs/cli.md](./docs/cli.md) for the full command reference.

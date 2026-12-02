@@ -1,0 +1,152 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, PackageId};
+
+use crate::error::{Error, Result};
+use crate::graph::DependencyGraph;
+use crate::manifest;
+
+#[derive(Debug)]
+pub struct Workspace {
+    metadata: Metadata,
+}
+
+impl Workspace {
+    pub fn discover(start: impl AsRef<Path>) -> Result<Self> {
+        let start = start.as_ref();
+        let start = if start.is_file() {
+            start.parent().unwrap_or(start)
+        } else {
+            start
+        };
+
+        let mut command = MetadataCommand::new();
+        command.current_dir(start);
+        let metadata = command.exec()?;
+
+        Ok(Self { metadata })
+    }
+
+    pub fn root(&self) -> &Path {
+        self.metadata.workspace_root.as_std_path()
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.root().join("Cargo.toml")
+    }
+
+    pub fn target_dir(&self) -> &Path {
+        self.metadata.target_directory.as_std_path()
+    }
+
+    pub fn name(&self) -> String {
+        if let Some(root_package) = self.metadata.root_package() {
+            return root_package.name.to_string();
+        }
+
+        self.root()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("workspace")
+            .to_string()
+    }
+
+    pub fn is_workspace(&self) -> bool {
+        manifest::has_workspace_table(self.manifest_path()).unwrap_or(false)
+    }
+
+    pub fn packages(&self) -> Vec<&Package> {
+        let mut packages = self.metadata.workspace_packages();
+        packages.sort_by(|left, right| left.name.cmp(&right.name));
+        packages
+    }
+
+    pub fn package(&self, name: &str) -> Option<&Package> {
+        self.packages()
+            .into_iter()
+            .find(|package| package.name.as_ref() == name)
+    }
+
+    pub fn package_for_dir(&self, dir: impl AsRef<Path>) -> Option<&Package> {
+        let dir = dir.as_ref();
+        let mut best: Option<&Package> = None;
+        let mut best_len = 0;
+
+        for package in self.packages() {
+            let package_dir = package.manifest_path.parent()?;
+            let package_dir = package_dir.as_std_path();
+
+            if dir.starts_with(package_dir) {
+                let len = package_dir.components().count();
+                if len >= best_len {
+                    best = Some(package);
+                    best_len = len;
+                }
+            }
+        }
+
+        best
+    }
+
+    pub fn graph(&self) -> Result<DependencyGraph> {
+        let members: HashSet<PackageId> = self.metadata.workspace_members.iter().cloned().collect();
+
+        let names: HashMap<PackageId, String> = self
+            .metadata
+            .packages
+            .iter()
+            .filter(|package| members.contains(&package.id))
+            .map(|package| (package.id.clone(), package.name.to_string()))
+            .collect();
+
+        let paths: HashMap<PackageId, PathBuf> = self
+            .metadata
+            .packages
+            .iter()
+            .filter(|package| members.contains(&package.id))
+            .filter_map(|package| {
+                let dir = package.manifest_path.parent()?.as_std_path().to_path_buf();
+                Some((package.id.clone(), dir))
+            })
+            .collect();
+
+        let resolve = self
+            .metadata
+            .resolve
+            .as_ref()
+            .ok_or(Error::MissingResolve)?;
+
+        let mut edges = HashSet::new();
+        for node in &resolve.nodes {
+            if !members.contains(&node.id) {
+                continue;
+            }
+
+            for dependency in &node.deps {
+                let is_dev_only = !dependency.dep_kinds.is_empty()
+                    && dependency
+                        .dep_kinds
+                        .iter()
+                        .all(|kind| kind.kind == DependencyKind::Development);
+
+                if members.contains(&dependency.pkg) && !is_dev_only {
+                    edges.insert((node.id.clone(), dependency.pkg.clone()));
+                }
+            }
+        }
+
+        let mut nodes: Vec<PackageId> = self.metadata.workspace_members.clone();
+        nodes.sort_by(|left, right| names.get(left).cmp(&names.get(right)));
+
+        let mut edges: Vec<(PackageId, PackageId)> = edges.into_iter().collect();
+        edges.sort_by(|(left_from, left_to), (right_from, right_to)| {
+            names
+                .get(left_from)
+                .cmp(&names.get(right_from))
+                .then_with(|| names.get(left_to).cmp(&names.get(right_to)))
+        });
+
+        DependencyGraph::new(nodes, edges, names, paths)
+    }
+}
