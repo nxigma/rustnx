@@ -11,11 +11,14 @@ use serde::de::DeserializeOwned;
 
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};
+use crate::filter::{
+    EndpointFilterContext, EndpointFilterRegistration, FilterDelegate, compose_filters,
+};
 use crate::metadata::{
     AcceptsMetadata, ParameterSource, RequestBindingMetadata, RouteMetadata, SchemaMetadata,
 };
 use crate::response::IntoResponse;
-use crate::router::Handler;
+use crate::router::{BoxFuture, EndpointInvoker};
 
 use self::de::{deserialize_headers, deserialize_query, deserialize_route};
 use self::json_path::deserialize_json_with_path;
@@ -213,7 +216,7 @@ where
 }
 
 pub trait EndpointHandler<Args>: Send + Sync + 'static {
-    fn into_handler(self) -> Handler;
+    fn into_invoker(self) -> EndpointInvoker;
 
     fn describe_request(metadata: &mut RouteMetadata) -> WebResult<()>;
 }
@@ -224,12 +227,24 @@ where
     Fut: Future<Output = Res> + Send + 'static,
     Res: IntoResponse,
 {
-    fn into_handler(self) -> Handler {
+    fn into_invoker(self) -> EndpointInvoker {
         let handler = Arc::new(self);
-        Arc::new(move |_context| {
-            let handler = handler.clone();
-            Box::pin(async move { handler().await.into_response() })
-        })
+        EndpointInvoker(Arc::new(
+            move |context: RequestContext, filters: &[EndpointFilterRegistration]| -> BoxFuture {
+                let handler = handler.clone();
+                if filters.is_empty() {
+                    Box::pin(async move { handler().await.into_response() })
+                } else {
+                    let terminal: FilterDelegate = Arc::new(move |_filter_ctx| {
+                        let handler = handler.clone();
+                        Box::pin(async move { handler().await.into_response() })
+                    });
+                    let pipeline = compose_filters(terminal, filters);
+                    let filter_ctx = EndpointFilterContext::new(context, Vec::new());
+                    Box::pin(async move { pipeline(filter_ctx).await })
+                }
+            },
+        ))
     }
 
     fn describe_request(_metadata: &mut RouteMetadata) -> WebResult<()> {
@@ -244,17 +259,46 @@ macro_rules! impl_endpoint_handler {
             F: Fn($($ty),+) -> Fut + Send + Sync + 'static,
             Fut: Future<Output = Res> + Send + 'static,
             Res: IntoResponse,
-            $($ty: FromRequest + Send + 'static),+
+            $($ty: FromRequest + Any + Send + Sync + 'static),+
         {
-            fn into_handler(self) -> Handler {
+            fn into_invoker(self) -> EndpointInvoker {
                 let handler = Arc::new(self);
-                Arc::new(move |context| {
-                    let handler = handler.clone();
-                    Box::pin(async move {
-                        $(let $var = $ty::from_request(&context)?;)+
-                        handler($($var),+).await.into_response()
-                    })
-                })
+                EndpointInvoker(Arc::new(
+                    move |context: RequestContext, filters: &[EndpointFilterRegistration]| -> BoxFuture {
+                        let handler = handler.clone();
+                        if filters.is_empty() {
+                            Box::pin(async move {
+                                $(let $var = $ty::from_request(&context)?;)+
+                                handler($($var),+).await.into_response()
+                            })
+                        } else {
+                            let filters = filters.to_vec();
+                            Box::pin(async move {
+                                let args: Vec<Box<dyn Any + Send + Sync>> = vec![
+                                    $(Box::new($ty::from_request(&context)?) as Box<dyn Any + Send + Sync>),+
+                                ];
+                                let terminal: FilterDelegate = Arc::new(move |filter_ctx: EndpointFilterContext| {
+                                    let handler = handler.clone();
+                                    Box::pin(async move {
+                                        let (_req, mut boxed_args) = filter_ctx.into_parts();
+                                        let mut iter = boxed_args.drain(..);
+                                        $(
+                                            let $var = *iter
+                                                .next()
+                                                .ok_or_else(|| WebError::Internal("endpoint filter argument missing".to_string()))?
+                                                .downcast::<$ty>()
+                                                .map_err(|_| WebError::Internal("endpoint filter argument type mismatch".to_string()))?;
+                                        )+
+                                        handler($($var),+).await.into_response()
+                                    })
+                                });
+                                let pipeline = compose_filters(terminal, &filters);
+                                let filter_ctx = EndpointFilterContext::new(context, args);
+                                pipeline(filter_ctx).await
+                            })
+                        }
+                    },
+                ))
             }
 
             fn describe_request(metadata: &mut RouteMetadata) -> WebResult<()> {

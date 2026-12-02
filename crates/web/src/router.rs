@@ -8,11 +8,19 @@ use matchit::Router as MatchitRouter;
 
 use crate::context::RequestContext;
 use crate::error::WebResult;
+use crate::filter::EndpointFilterRegistration;
 use crate::metadata::RouteMetadata;
+use crate::middleware::{Middleware, compose};
 use crate::response::WebResponse;
 
 pub type BoxFuture = Pin<Box<dyn Future<Output = WebResult<WebResponse>> + Send>>;
 pub type Handler = Arc<dyn Fn(RequestContext) -> BoxFuture + Send + Sync>;
+
+pub(crate) type InvokerFn =
+    Arc<dyn Fn(RequestContext, &[EndpointFilterRegistration]) -> BoxFuture + Send + Sync>;
+
+#[derive(Clone)]
+pub struct EndpointInvoker(pub(crate) InvokerFn);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RouterError {
@@ -35,8 +43,24 @@ pub struct RouteId {
 
 #[derive(Clone)]
 struct Endpoint {
-    handler: Handler,
+    invoker: EndpointInvoker,
+    middleware: Vec<Middleware>,
+    filters: Vec<EndpointFilterRegistration>,
     metadata: RouteMetadata,
+}
+
+impl Endpoint {
+    fn build_handler(&self) -> Handler {
+        let invoker = self.invoker.clone();
+        let filters = self.filters.clone();
+
+        let base: Handler = Arc::new(move |context| (invoker.0)(context, &filters));
+        if self.middleware.is_empty() {
+            base
+        } else {
+            compose(base, &self.middleware)
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -111,8 +135,8 @@ impl MethodRoutes {
         }
     }
 
-    fn handler(&self, method: &Method) -> Option<&Handler> {
-        self.endpoint(method).map(|endpoint| &endpoint.handler)
+    fn matched_endpoint(&self, method: &Method) -> Option<&Endpoint> {
+        self.endpoint(method)
     }
 
     fn endpoints(&self) -> impl Iterator<Item = (Method, &Endpoint)> {
@@ -156,9 +180,9 @@ impl MethodRoutes {
     }
 }
 
-pub enum RouteMatch<'a> {
+pub enum RouteMatch {
     Found {
-        handler: &'a Handler,
+        handler: Handler,
         params: HashMap<String, String>,
         ordered_params: Vec<(String, String)>,
     },
@@ -208,6 +232,18 @@ impl Router {
         path: &str,
         handler: Handler,
     ) -> Result<RouteId, RouterError> {
+        let invoker = EndpointInvoker(Arc::new(move |context, _filters| handler(context)));
+        self.add_invoker(method, path, invoker, Vec::new(), Vec::new())
+    }
+
+    pub(crate) fn add_invoker(
+        &mut self,
+        method: Method,
+        path: &str,
+        invoker: EndpointInvoker,
+        middleware: Vec<Middleware>,
+        filters: Vec<EndpointFilterRegistration>,
+    ) -> Result<RouteId, RouterError> {
         let path = normalize_path(path);
         let id_method = method.clone();
 
@@ -233,7 +269,9 @@ impl Router {
             .ok_or_else(|| RouterError::UnsupportedMethod(method.to_string()))?;
 
         *slot = Some(Endpoint {
-            handler,
+            invoker,
+            middleware,
+            filters,
             metadata: RouteMetadata::default(),
         });
 
@@ -243,7 +281,7 @@ impl Router {
         })
     }
 
-    pub fn route(&self, method: &Method, path: &str) -> RouteMatch<'_> {
+    pub fn route(&self, method: &Method, path: &str) -> RouteMatch {
         let Ok(matched) = self.matcher.at(path) else {
             return RouteMatch::NotFound;
         };
@@ -252,19 +290,15 @@ impl Router {
             return RouteMatch::NotFound;
         };
 
-        let handler = if method == Method::HEAD {
-            routes
-                .head
-                .as_ref()
-                .or(routes.get.as_ref())
-                .map(|endpoint| &endpoint.handler)
+        let endpoint = if method == Method::HEAD {
+            routes.head.as_ref().or(routes.get.as_ref())
         } else if method == Method::OPTIONS {
-            routes.options.as_ref().map(|endpoint| &endpoint.handler)
+            routes.options.as_ref()
         } else {
-            routes.handler(method)
+            routes.matched_endpoint(method)
         };
 
-        let Some(handler) = handler else {
+        let Some(endpoint) = endpoint else {
             if method == Method::OPTIONS {
                 return RouteMatch::Options(routes.allowed());
             }
@@ -287,7 +321,7 @@ impl Router {
         }
 
         RouteMatch::Found {
-            handler,
+            handler: endpoint.build_handler(),
             params,
             ordered_params,
         }
@@ -312,6 +346,14 @@ impl Router {
             .endpoint_mut(&id.method)
             .expect("route endpoint missing")
             .metadata
+    }
+
+    pub(crate) fn add_filter(&mut self, id: &RouteId, filter: EndpointFilterRegistration) {
+        self.routes[id.index]
+            .endpoint_mut(&id.method)
+            .expect("route endpoint missing")
+            .filters
+            .push(filter);
     }
 
     pub fn endpoints(&self) -> Vec<EndpointInfo<'_>> {

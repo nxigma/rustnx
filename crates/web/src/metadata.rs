@@ -1,12 +1,17 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
 use std::sync::Arc;
 
 use http::StatusCode;
 
 use crate::app::WebApplication;
 use crate::error::{WebError, WebResult};
+use crate::filter::{
+    EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
+};
+use crate::response::WebResponse;
 use crate::router::RouteId;
 
 pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json";
@@ -447,6 +452,34 @@ impl<'a> RouteHandlerBuilder<'a> {
             content_type: content_type.into(),
             schema: SchemaMetadata::of::<T>(),
         });
+        self
+    }
+
+    pub fn add_endpoint_filter<F, Fut>(&mut self, filter: F) -> &mut Self
+    where
+        F: Fn(EndpointFilterContext, FilterNext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.app
+            .add_route_filter(&self.id, EndpointFilterRegistration::from_fn(filter));
+        self
+    }
+
+    pub fn add_endpoint_filter_instance<F>(&mut self, filter: F) -> &mut Self
+    where
+        F: EndpointFilter,
+    {
+        self.app
+            .add_route_filter(&self.id, EndpointFilterRegistration::from_instance(filter));
+        self
+    }
+
+    pub fn add_endpoint_filter_service<F>(&mut self) -> &mut Self
+    where
+        F: EndpointFilter,
+    {
+        self.app
+            .add_route_filter(&self.id, EndpointFilterRegistration::from_service::<F>());
         self
     }
 }

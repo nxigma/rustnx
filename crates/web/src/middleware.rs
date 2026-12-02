@@ -1,3 +1,5 @@
+use std::any::Any;
+use std::future::Future;
 use std::sync::Arc;
 
 use crate::context::RequestContext;
@@ -20,6 +22,10 @@ impl Next {
     }
 }
 
+pub trait MiddlewareService: Any + Send + Sync + 'static {
+    fn invoke(&self, context: RequestContext, next: Next) -> BoxFuture;
+}
+
 pub type Middleware = Arc<dyn Fn(RequestContext, Next) -> BoxFuture + Send + Sync>;
 
 pub fn boxed_middleware<F, Fut>(middleware: F) -> Middleware
@@ -28,6 +34,18 @@ where
     Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
 {
     Arc::new(move |context, next| Box::pin(middleware(context, next)))
+}
+
+pub fn service_middleware<M>() -> Middleware
+where
+    M: MiddlewareService,
+{
+    Arc::new(|context, next| {
+        Box::pin(async move {
+            let instance = context.services().get::<M>()?;
+            instance.invoke(context, next).await
+        })
+    })
 }
 
 pub fn compose(handler: Handler, middleware: &[Middleware]) -> Handler {

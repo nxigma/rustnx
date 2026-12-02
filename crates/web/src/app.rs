@@ -18,11 +18,14 @@ use crate::context::RequestContext;
 use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
 use crate::extract::EndpointHandler;
+use crate::filter::EndpointFilterRegistration;
 use crate::group::RouteGroup;
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
-use crate::middleware::{Middleware, Next, boxed_middleware, compose};
+use crate::middleware::{
+    Middleware, MiddlewareService, Next, boxed_middleware, compose, service_middleware,
+};
 use crate::response::{Results, WebResponse};
-use crate::router::{EndpointInfo, Handler, RouteId, RouteMatch, Router};
+use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 
 pub struct WebApplicationBuilder {
     services: ServiceCollection,
@@ -93,6 +96,14 @@ impl WebApplication {
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
         self.middleware.push(boxed_middleware(middleware));
+        self
+    }
+
+    pub fn use_service_middleware<M>(&mut self) -> &mut Self
+    where
+        M: MiddlewareService,
+    {
+        self.middleware.push(service_middleware::<M>());
         self
     }
 
@@ -261,11 +272,7 @@ impl WebApplication {
                     handler,
                     params,
                     ordered_params,
-                } => (
-                    RouteResolution::Found(handler.clone()),
-                    params,
-                    ordered_params,
-                ),
+                } => (RouteResolution::Found(handler), params, ordered_params),
                 RouteMatch::MethodNotAllowed(allowed) => (
                     RouteResolution::MethodNotAllowed(allowed),
                     HashMap::new(),
@@ -338,25 +345,31 @@ impl WebApplication {
         let mut metadata = RouteMetadata::default();
         H::describe_request(&mut metadata)?;
 
-        let handler = handler.into_handler();
-        let id = self.register_with_metadata(method, path, handler, metadata)?;
+        let invoker = handler.into_invoker();
+        let id = self.register_endpoint(method, path, invoker, Vec::new(), Vec::new(), metadata)?;
 
         Ok(RouteHandlerBuilder::new(self, id))
     }
 
-    pub(crate) fn register_with_metadata(
+    pub(crate) fn register_endpoint(
         &mut self,
         method: Method,
         path: &str,
-        handler: Handler,
+        invoker: EndpointInvoker,
+        middleware: Vec<Middleware>,
+        filters: Vec<EndpointFilterRegistration>,
         metadata: RouteMetadata,
     ) -> WebResult<RouteId> {
         let id = self
             .router
-            .add(method, path, handler)
+            .add_invoker(method, path, invoker, middleware, filters)
             .map_err(|error| WebError::Internal(error.to_string()))?;
         *self.router.metadata_mut(&id) = metadata;
         Ok(id)
+    }
+
+    pub(crate) fn add_route_filter(&mut self, id: &RouteId, filter: EndpointFilterRegistration) {
+        self.router.add_filter(id, filter);
     }
 
     pub(crate) fn metadata_by_id(&self, id: &RouteId) -> &RouteMetadata {

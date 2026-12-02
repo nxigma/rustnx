@@ -7,17 +7,23 @@ use crate::app::WebApplication;
 use crate::context::RequestContext;
 use crate::error::WebResult;
 use crate::extract::EndpointHandler;
+use crate::filter::{
+    EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
+};
 use crate::metadata::{
     PROBLEM_JSON_CONTENT_TYPE, ProblemDetails, ProducesMetadata, RouteHandlerBuilder,
     RouteMetadata, SchemaMetadata,
 };
-use crate::middleware::{Middleware, Next, boxed_middleware, compose};
+use crate::middleware::{
+    Middleware, MiddlewareService, Next, boxed_middleware, service_middleware,
+};
 use crate::response::WebResponse;
 
 pub struct RouteGroup<'a> {
     app: &'a mut WebApplication,
     prefix: String,
     middleware: Vec<Middleware>,
+    filters: Vec<EndpointFilterRegistration>,
     metadata: RouteMetadata,
 }
 
@@ -27,6 +33,7 @@ impl<'a> RouteGroup<'a> {
             app,
             prefix: normalize_prefix(prefix),
             middleware: Vec::new(),
+            filters: Vec::new(),
             metadata: RouteMetadata::default(),
         }
     }
@@ -41,6 +48,42 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
         self.middleware.push(boxed_middleware(middleware));
+        self
+    }
+
+    pub fn use_service_middleware<M>(&mut self) -> &mut Self
+    where
+        M: MiddlewareService,
+    {
+        self.middleware.push(service_middleware::<M>());
+        self
+    }
+
+    pub fn add_endpoint_filter<F, Fut>(&mut self, filter: F) -> &mut Self
+    where
+        F: Fn(EndpointFilterContext, FilterNext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.filters
+            .push(EndpointFilterRegistration::from_fn(filter));
+        self
+    }
+
+    pub fn add_endpoint_filter_instance<F>(&mut self, filter: F) -> &mut Self
+    where
+        F: EndpointFilter,
+    {
+        self.filters
+            .push(EndpointFilterRegistration::from_instance(filter));
+        self
+    }
+
+    pub fn add_endpoint_filter_service<F>(&mut self) -> &mut Self
+    where
+        F: EndpointFilter,
+    {
+        self.filters
+            .push(EndpointFilterRegistration::from_service::<F>());
         self
     }
 
@@ -150,6 +193,7 @@ impl<'a> RouteGroup<'a> {
             app: &mut *self.app,
             prefix: join_path(&self.prefix, &normalize_prefix(prefix)),
             middleware: self.middleware.clone(),
+            filters: self.filters.clone(),
             metadata: self.metadata.clone(),
         }
     }
@@ -236,12 +280,16 @@ impl<'a> RouteGroup<'a> {
         H::describe_request(&mut route_metadata)?;
         route_metadata.apply_defaults_from(&self.metadata);
 
-        let handler = handler.into_handler();
-        let handler = compose(handler, &self.middleware);
+        let invoker = handler.into_invoker();
         let path = join_path(&self.prefix, path);
-        let id = self
-            .app
-            .register_with_metadata(method, &path, handler, route_metadata)?;
+        let id = self.app.register_endpoint(
+            method,
+            &path,
+            invoker,
+            self.middleware.clone(),
+            self.filters.clone(),
+            route_metadata,
+        )?;
 
         Ok(RouteHandlerBuilder::new(&mut *self.app, id))
     }
