@@ -1,7 +1,10 @@
 use std::fs;
 
 use tempfile::tempdir;
-use tsnx_core::manifest::{AddMemberResult, add_workspace_member};
+use tsnx_core::manifest::{
+    AddMemberResult, RemoveMemberResult, add_workspace_member, init_workspace,
+    remove_workspace_member,
+};
 use tsnx_core::{CreateProjectOptions, ProjectTemplate, Workspace, create_project};
 
 #[test]
@@ -47,6 +50,29 @@ fn creates_library_project() {
             .unwrap()
             .contains("greet")
     );
+}
+
+#[test]
+fn creates_webapi_project() {
+    let temp = tempdir().unwrap();
+    let target = temp.path().join("orders-api");
+
+    create_project(CreateProjectOptions {
+        name: "orders-api".to_string(),
+        template: ProjectTemplate::WebApi,
+        target_dir: target.clone(),
+        workspace_root: None,
+    })
+    .unwrap();
+
+    let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("tsnx-web"));
+    assert!(manifest.contains("tsnx-hosting"));
+    assert!(target.join("appsettings.json").is_file());
+
+    let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("WebApplication::builder_with_args"));
+    assert!(main_rs.contains("Hello from orders-api!"));
 }
 
 #[test]
@@ -154,4 +180,68 @@ fn builds_workspace_dependency_graph_in_order() {
     );
     assert_eq!(graph.dependencies("demo-cli"), ["demo-core"]);
     assert_eq!(graph.dependents("demo-core"), ["demo-cli"]);
+}
+
+#[test]
+fn init_and_remove_workspace_member() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    let manifest = init_workspace(root, &["crates/*".to_string()]).unwrap();
+    assert!(manifest.is_file());
+
+    let api = root.join("apps/api");
+    fs::create_dir_all(api.join("src")).unwrap();
+    fs::write(
+        api.join("Cargo.toml"),
+        "[package]\nname = \"api\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(api.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    assert_eq!(
+        add_workspace_member(root, &api).unwrap(),
+        AddMemberResult::Added("apps/api".to_string())
+    );
+    assert_eq!(
+        remove_workspace_member(root, &api).unwrap(),
+        RemoveMemberResult::Removed("apps/api".to_string())
+    );
+    assert_eq!(
+        remove_workspace_member(root, &api).unwrap(),
+        RemoveMemberResult::NotPresent("apps/api".to_string())
+    );
+}
+
+#[test]
+fn add_remove_and_cycle_check_references() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    init_workspace(root, &["crates/domain".to_string(), "apps/api".to_string()]).unwrap();
+
+    create_project(CreateProjectOptions {
+        name: "domain".to_string(),
+        template: ProjectTemplate::Library,
+        target_dir: root.join("crates/domain"),
+        workspace_root: None,
+    })
+    .unwrap();
+    create_project(CreateProjectOptions {
+        name: "api".to_string(),
+        template: ProjectTemplate::Console,
+        target_dir: root.join("apps/api"),
+        workspace_root: None,
+    })
+    .unwrap();
+
+    let workspace = Workspace::discover(root).unwrap();
+    assert!(workspace.add_reference("api", "domain").unwrap());
+    assert!(!workspace.add_reference("api", "domain").unwrap());
+
+    let reloaded = Workspace::discover(root).unwrap();
+    let err = reloaded.add_reference("domain", "api").unwrap_err();
+    assert!(err.to_string().contains("cycle"));
+
+    assert!(reloaded.remove_reference("api", "domain").unwrap());
+    assert!(!reloaded.remove_reference("api", "domain").unwrap());
 }

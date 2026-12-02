@@ -10,6 +10,7 @@ use crate::manifest;
 pub enum ProjectTemplate {
     Console,
     Library,
+    WebApi,
 }
 
 impl ProjectTemplate {
@@ -17,6 +18,7 @@ impl ProjectTemplate {
         match self {
             Self::Console => "console",
             Self::Library => "library",
+            Self::WebApi => "webapi",
         }
     }
 }
@@ -34,9 +36,10 @@ impl FromStr for ProjectTemplate {
         match value {
             "console" => Ok(Self::Console),
             "library" | "lib" => Ok(Self::Library),
+            "webapi" | "web" => Ok(Self::WebApi),
             other => Err(Error::InvalidProjectName {
                 name: other.to_string(),
-                reason: "supported templates are console and library".to_string(),
+                reason: "supported templates are console, library, and webapi".to_string(),
             }),
         }
     }
@@ -70,10 +73,11 @@ pub fn create_project(options: CreateProjectOptions) -> Result<PathBuf> {
         source,
     })?;
 
-    write_file(
-        target_dir.join("Cargo.toml"),
-        &package_manifest(&options.name),
-    )?;
+    let manifest_content = match options.template {
+        ProjectTemplate::Console | ProjectTemplate::Library => package_manifest(&options.name),
+        ProjectTemplate::WebApi => webapi_manifest(&options.name),
+    };
+    write_file(target_dir.join("Cargo.toml"), &manifest_content)?;
     write_file(target_dir.join(".gitignore"), "/target\n")?;
 
     match options.template {
@@ -88,6 +92,13 @@ pub fn create_project(options: CreateProjectOptions) -> Result<PathBuf> {
                 target_dir.join("src").join("lib.rs"),
                 &library_source(&options.name),
             )?;
+        }
+        ProjectTemplate::WebApi => {
+            write_file(
+                target_dir.join("src").join("main.rs"),
+                &webapi_source(&options.name),
+            )?;
+            write_file(target_dir.join("appsettings.json"), webapi_appsettings())?;
         }
     }
 
@@ -139,6 +150,69 @@ edition = "2024"
 [dependencies]
 "#
     )
+}
+
+fn webapi_manifest(name: &str) -> String {
+    format!(
+        r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+http = "1"
+serde = {{ version = "1", features = ["derive"] }}
+tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
+tsnx-hosting = "0.1"
+tsnx-web = "0.1"
+"#
+    )
+}
+
+fn webapi_source(name: &str) -> String {
+    format!(
+        r#"use http::StatusCode;
+use serde::Serialize;
+use tsnx_web::{{Results, WebApplication}};
+
+#[derive(Serialize)]
+struct HealthResponse {{
+    status: &'static str,
+}}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {{
+    let builder = WebApplication::builder_with_args(std::env::args().skip(1));
+    let port = builder
+        .configuration()
+        .get_string("Server:Port")
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(3000);
+
+    let mut app = builder.try_build()?;
+
+    app.map_get("/", || async {{
+        Results::text(StatusCode::OK, "Hello from {name}!")
+    }})?;
+
+    app.map_get("/health", || async {{
+        Results::json(StatusCode::OK, &HealthResponse {{ status: "ok" }})
+    }})?;
+
+    app.run(([127, 0, 0, 1], port)).await?;
+    Ok(())
+}}
+"#
+    )
+}
+
+fn webapi_appsettings() -> &'static str {
+    r#"{
+  "Server": {
+    "Port": 3000
+  }
+}
+"#
 }
 
 fn console_source(name: &str) -> String {
