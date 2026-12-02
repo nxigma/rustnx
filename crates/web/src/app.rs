@@ -8,7 +8,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body::Body;
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -30,7 +30,7 @@ use crate::problem::{
     ClosureExceptionHandler, ExceptionHandler, ExceptionHandlerOptions, ExceptionHandlerPipeline,
     ExceptionHandlerRegistration, ProblemDetailsOptions,
 };
-use crate::response::{Results, WebResponse};
+use crate::response::{Results, WebBody, WebResponse};
 use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 
 pub const DEFAULT_MAX_BODY_SIZE_BYTES: usize = 1024 * 1024;
@@ -331,52 +331,18 @@ impl WebApplication {
         addr: impl Into<SocketAddr>,
         shutdown: CancellationToken,
     ) -> WebResult<()> {
+        let server = self.bind(addr).await?;
+        server.run_with_shutdown(shutdown).await
+    }
+
+    pub async fn bind(self, addr: impl Into<SocketAddr>) -> WebResult<WebServer> {
         let listener = TcpListener::bind(addr.into()).await?;
-        let drain_timeout = self.server_options.shutdown_drain_timeout;
-        let application = Arc::new(self);
-        let graceful = GracefulShutdown::new();
-
-        loop {
-            tokio::select! {
-                _ = shutdown.cancelled() => break,
-                accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
-                    let io = TokioIo::new(stream);
-                    let application = application.clone();
-                    let conn_shutdown = shutdown.clone();
-
-                    let service = service_fn(move |request| {
-                        let application = application.clone();
-                        let req_shutdown = conn_shutdown.clone();
-                        async move {
-                            Ok::<_, std::convert::Infallible>(
-                                application.handle_with_shutdown(request, &req_shutdown).await,
-                            )
-                        }
-                    });
-
-                    let connection = http1::Builder::new().serve_connection(io, service);
-                    let connection = graceful.watch(connection);
-
-                    tokio::spawn(async move {
-                        if let Err(error) = connection.await {
-                            eprintln!("connection error: {error}");
-                        }
-                    });
-                }
-            }
-        }
-
-        drop(listener);
-        match drain_timeout {
-            Some(timeout) => {
-                let _ = tokio::time::timeout(timeout, graceful.shutdown()).await;
-            }
-            None => {
-                graceful.shutdown().await;
-            }
-        }
-        Ok(())
+        let local_addr = listener.local_addr()?;
+        Ok(WebServer {
+            app: Arc::new(self),
+            listener,
+            local_addr,
+        })
     }
 
     pub async fn handle<B>(&self, request: Request<B>) -> WebResponse
@@ -636,6 +602,82 @@ fn set_allow_header(response: &mut WebResponse, allowed: &[&'static str]) {
 }
 
 fn without_body(mut response: WebResponse) -> WebResponse {
-    *response.body_mut() = Full::new(Bytes::new());
+    *response.body_mut() = WebBody::empty();
     response
+}
+
+pub struct WebServer {
+    app: Arc<WebApplication>,
+    listener: TcpListener,
+    local_addr: SocketAddr,
+}
+
+impl WebServer {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn listening_port(&self) -> u16 {
+        self.local_addr.port()
+    }
+
+    pub async fn run(self) -> WebResult<()> {
+        let shutdown = CancellationToken::new();
+        let signal = shutdown.clone();
+
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                signal.cancel();
+            }
+        });
+
+        self.run_with_shutdown(shutdown).await
+    }
+
+    pub async fn run_with_shutdown(self, shutdown: CancellationToken) -> WebResult<()> {
+        let drain_timeout = self.app.server_options.shutdown_drain_timeout;
+        let graceful = GracefulShutdown::new();
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                accepted = self.listener.accept() => {
+                    let (stream, _) = accepted?;
+                    let io = TokioIo::new(stream);
+                    let application = self.app.clone();
+                    let conn_shutdown = shutdown.clone();
+
+                    let service = service_fn(move |request| {
+                        let application = application.clone();
+                        let req_shutdown = conn_shutdown.clone();
+                        async move {
+                            Ok::<_, std::convert::Infallible>(
+                                application.handle_with_shutdown(request, &req_shutdown).await,
+                            )
+                        }
+                    });
+
+                    let connection = http1::Builder::new().serve_connection(io, service);
+                    let connection = graceful.watch(connection);
+
+                    tokio::spawn(async move {
+                        if let Err(error) = connection.await {
+                            eprintln!("connection error: {error}");
+                        }
+                    });
+                }
+            }
+        }
+
+        drop(self.listener);
+        match drain_timeout {
+            Some(timeout) => {
+                let _ = tokio::time::timeout(timeout, graceful.shutdown()).await;
+            }
+            None => {
+                graceful.shutdown().await;
+            }
+        }
+        Ok(())
+    }
 }

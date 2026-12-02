@@ -50,12 +50,12 @@ fn raw_request(
 }
 
 fn body_json(response: &WebResponse) -> Value {
-    let bytes = response.body().clone().into_inner().unwrap_or_default();
+    let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     serde_json::from_slice(&bytes).unwrap()
 }
 
 fn body_text(response: &WebResponse) -> String {
-    let bytes = response.body().clone().into_inner().unwrap_or_default();
+    let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 

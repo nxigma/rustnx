@@ -14,7 +14,7 @@ fn request(method: &str, uri: &str, body: &str) -> Request<Full<Bytes>> {
 }
 
 fn body_text(response: &tsnx_web::WebResponse) -> String {
-    let bytes = response.body().clone().into_inner().unwrap_or_default();
+    let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 

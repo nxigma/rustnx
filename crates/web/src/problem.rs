@@ -3,9 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header};
-use http_body_util::Full;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,7 +12,7 @@ use crate::error::{
     BindingIssue, REQUEST_BINDING_PROBLEM_TITLE, REQUEST_BINDING_PROBLEM_TYPE,
     TIMEOUT_PROBLEM_TYPE, WebError, WebResult, group_binding_errors,
 };
-use crate::response::{IntoResponse, WebResponse};
+use crate::response::{IntoResponse, WebBody, WebResponse};
 
 pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json";
 const PROBLEM_JSON_HEADER: &str = "application/problem+json; charset=utf-8";
@@ -95,7 +93,7 @@ impl ProblemDetails {
     pub fn into_web_response(self) -> WebResponse {
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let body = serde_json::to_vec(&self).unwrap_or_default();
-        let mut response = http::Response::new(Full::new(Bytes::from(body)));
+        let mut response = http::Response::new(WebBody::from_bytes(body));
         *response.status_mut() = status;
         response.headers_mut().insert(
             header::CONTENT_TYPE,

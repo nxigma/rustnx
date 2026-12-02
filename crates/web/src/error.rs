@@ -12,6 +12,7 @@ use crate::response::{Results, WebResponse};
 
 pub const REQUEST_BINDING_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/request-binding";
 pub const REQUEST_BINDING_PROBLEM_TITLE: &str = "One or more request binding errors occurred.";
+pub const VALIDATION_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/validation";
 pub const TIMEOUT_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/timeout";
 
 pub trait CustomError: std::error::Error + Send + Sync + 'static {

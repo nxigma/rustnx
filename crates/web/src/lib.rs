@@ -13,12 +13,14 @@ pub mod router;
 
 pub use app::{
     DEFAULT_MAX_BODY_SIZE_BYTES, HttpServerOptions, WebApplication, WebApplicationBuilder,
+    WebServer,
 };
 pub use context::RequestContext;
 pub use endpoint::Endpoint;
 pub use error::{
     BindingIssue, BindingSource, CustomError, REQUEST_BINDING_PROBLEM_TITLE,
-    REQUEST_BINDING_PROBLEM_TYPE, TIMEOUT_PROBLEM_TYPE, WebError, WebResult,
+    REQUEST_BINDING_PROBLEM_TYPE, TIMEOUT_PROBLEM_TYPE, VALIDATION_PROBLEM_TYPE, WebError,
+    WebResult,
 };
 pub use extract::{
     EndpointHandler, FromBody, FromHeader, FromQuery, FromRequest, FromRoute, FromServices,
@@ -34,6 +36,6 @@ pub use middleware::{Middleware, MiddlewareService, Next};
 pub use problem::{
     ExceptionHandler, ExceptionHandlerFuture, ExceptionHandlerOptions, ProblemDetailsOptions,
 };
-pub use response::{IntoResponse, Results, WebResponse};
+pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 pub use tsnx_hosting::CancellationToken;
