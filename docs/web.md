@@ -62,6 +62,8 @@ for `404` and `405` responses.
 - `:name` parameters are translated to `matchit` patterns and exposed through
   `RequestContext::param`.
 - `*rest` wildcards are also supported.
+- Percent-encoded parameter values are decoded; invalid encoding or UTF-8
+  returns `400 Bad Request`.
 - Unknown paths return `404`; known paths with an unregistered method return
   `405` with an `Allow` header.
 

@@ -63,6 +63,7 @@ enum RouteResolution {
     Found(Handler),
     MethodNotAllowed(Vec<&'static str>),
     Options(Vec<&'static str>),
+    BadRequest(String),
     NotFound,
 }
 
@@ -222,6 +223,9 @@ impl WebApplication {
                 (RouteResolution::MethodNotAllowed(allowed), HashMap::new())
             }
             RouteMatch::Options(allowed) => (RouteResolution::Options(allowed), HashMap::new()),
+            RouteMatch::BadRequest(message) => {
+                (RouteResolution::BadRequest(message), HashMap::new())
+            }
             RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new()),
         };
 
@@ -242,6 +246,7 @@ impl WebApplication {
                     RouteResolution::Found(handler) => handler(context).await,
                     RouteResolution::MethodNotAllowed(allowed) => Ok(method_not_allowed(allowed)),
                     RouteResolution::Options(allowed) => Ok(options_response(allowed)),
+                    RouteResolution::BadRequest(message) => Err(WebError::BadRequest(message)),
                     RouteResolution::NotFound => Err(WebError::NotFound(format!(
                         "no route registered for {} {}",
                         context.method(),

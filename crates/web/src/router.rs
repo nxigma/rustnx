@@ -112,6 +112,7 @@ pub enum RouteMatch<'a> {
     },
     MethodNotAllowed(Vec<&'static str>),
     Options(Vec<&'static str>),
+    BadRequest(String),
     NotFound,
 }
 
@@ -179,11 +180,16 @@ impl Router {
             return RouteMatch::MethodNotAllowed(routes.allowed());
         };
 
-        let params = matched
-            .params
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect();
+        let mut params = HashMap::with_capacity(matched.params.len());
+
+        for (name, value) in matched.params.iter() {
+            let value = match decode_param(value) {
+                Ok(value) => value,
+                Err(error) => return RouteMatch::BadRequest(error),
+            };
+
+            params.insert(name.to_string(), value);
+        }
 
         RouteMatch::Found { handler, params }
     }
@@ -208,4 +214,42 @@ pub fn normalize_path(path: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn decode_param(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return Err(format!(
+                    "incomplete percent-encoding in route parameter {value:?}"
+                ));
+            }
+
+            let high = hex_value(bytes[index + 1])
+                .ok_or_else(|| format!("invalid percent-encoding in route parameter {value:?}"))?;
+            let low = hex_value(bytes[index + 2])
+                .ok_or_else(|| format!("invalid percent-encoding in route parameter {value:?}"))?;
+
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+
+    String::from_utf8(decoded).map_err(|_| format!("route parameter is not valid UTF-8: {value:?}"))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
