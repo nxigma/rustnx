@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- **Logging (`tsnx-hosting` & `tsnx-web`)**:
+  - `LoggingOptions` reading `Logging:LogLevel` from `Configuration` (with `RUST_LOG` override support) and automatic `tracing-subscriber` initialization in `HostApplicationBuilder::build()`.
+  - `http_logging_middleware` (`WebApplication::use_http_logging` / `use_http_logging_with`) logging method, path, status code, and latency (`elapsed_ms`).
+- **Health Checks (`tsnx-health-checks`)**:
+  - `HealthCheck`, `HealthCheckService`, `HealthStatus` (`Healthy` / `Degraded` / `Unhealthy`), tag filtering, and per-check timeouts.
+  - `HealthChecksServiceCollectionExt::add_health_checks` and `HealthChecksWebApplicationExt::map_health_checks` / `map_health_checks_with`.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
