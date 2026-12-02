@@ -14,7 +14,11 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
-use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
+use tokio::sync::Mutex as AsyncMutex;
+use tsnx_hosting::{
+    CancellationToken, Configuration, Host, HostApplicationBuilder, HostApplicationBuilderSettings,
+    HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceProvider,
+};
 
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::cors::{CorsOptions, cors_middleware};
@@ -56,7 +60,7 @@ impl Default for HttpServerOptions {
 }
 
 pub struct WebApplicationBuilder {
-    services: ServiceCollection,
+    host_builder: HostApplicationBuilder,
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
     forwarded_options: ForwardedHeadersOptions,
@@ -74,8 +78,24 @@ impl Default for WebApplicationBuilder {
 
 impl WebApplicationBuilder {
     pub fn new() -> Self {
+        Self::with_host_builder(HostApplicationBuilder::new())
+    }
+
+    pub fn with_args<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::with_host_builder(HostApplicationBuilder::with_args(args))
+    }
+
+    pub fn with_settings(settings: HostApplicationBuilderSettings) -> Self {
+        Self::with_host_builder(HostApplicationBuilder::with_settings(settings))
+    }
+
+    fn with_host_builder(host_builder: HostApplicationBuilder) -> Self {
         Self {
-            services: ServiceCollection::new(),
+            host_builder,
             server_options: HttpServerOptions::default(),
             cors_options: CorsOptions::new(),
             forwarded_options: ForwardedHeadersOptions::default(),
@@ -87,7 +107,19 @@ impl WebApplicationBuilder {
     }
 
     pub fn services(&mut self) -> &mut ServiceCollection {
-        &mut self.services
+        &mut self.host_builder.services
+    }
+
+    pub fn configuration(&self) -> &Configuration {
+        &self.host_builder.configuration
+    }
+
+    pub fn environment(&self) -> &HostEnvironment {
+        &self.host_builder.environment
+    }
+
+    pub fn host(&mut self) -> &mut HostApplicationBuilder {
+        &mut self.host_builder
     }
 
     pub fn configure_server<F>(&mut self, configure: F) -> &mut Self
@@ -170,8 +202,23 @@ impl WebApplicationBuilder {
     }
 
     pub fn build(self) -> WebApplication {
-        WebApplication {
-            services: ServiceProvider::new(self.services),
+        self.try_build()
+            .expect("failed to build WebApplication host")
+    }
+
+    pub fn try_build(self) -> WebResult<WebApplication> {
+        let host = self.host_builder.build()?;
+        let services = host.services().clone();
+        let configuration = host.configuration().clone();
+        let environment = host.environment().clone();
+        let lifetime = host.lifetime().clone();
+
+        Ok(WebApplication {
+            host: Arc::new(AsyncMutex::new(host)),
+            services,
+            configuration,
+            environment,
+            lifetime,
             router: Router::new(),
             middleware: Vec::new(),
             server_options: self.server_options,
@@ -183,13 +230,17 @@ impl WebApplicationBuilder {
                 self.exception_handlers,
                 self.exception_options,
             ),
-        }
+        })
     }
 }
 
 #[derive(Clone)]
 pub struct WebApplication {
+    host: Arc<AsyncMutex<Host>>,
     services: ServiceProvider,
+    configuration: Configuration,
+    environment: HostEnvironment,
+    lifetime: HostApplicationLifetime,
     router: Router,
     middleware: Vec<Middleware>,
     server_options: HttpServerOptions,
@@ -214,8 +265,46 @@ impl WebApplication {
         WebApplicationBuilder::new()
     }
 
+    pub fn builder_with_args<I, S>(args: I) -> WebApplicationBuilder
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        WebApplicationBuilder::with_args(args)
+    }
+
+    pub fn builder_with_settings(
+        settings: HostApplicationBuilderSettings,
+    ) -> WebApplicationBuilder {
+        WebApplicationBuilder::with_settings(settings)
+    }
+
     pub fn services(&self) -> &ServiceProvider {
         &self.services
+    }
+
+    pub fn configuration(&self) -> &Configuration {
+        &self.configuration
+    }
+
+    pub fn environment(&self) -> &HostEnvironment {
+        &self.environment
+    }
+
+    pub fn lifetime(&self) -> &HostApplicationLifetime {
+        &self.lifetime
+    }
+
+    pub async fn start_host(&self) -> WebResult<()> {
+        let mut host = self.host.lock().await;
+        host.start().await?;
+        Ok(())
+    }
+
+    pub async fn stop_host(&self) -> WebResult<()> {
+        let mut host = self.host.lock().await;
+        host.stop().await?;
+        Ok(())
     }
 
     pub fn server_options(&self) -> &HttpServerOptions {
@@ -735,12 +824,16 @@ impl WebServer {
     }
 
     pub async fn run_with_shutdown(self, shutdown: CancellationToken) -> WebResult<()> {
+        self.app.start_host().await?;
+
         let drain_timeout = self.app.server_options.shutdown_drain_timeout;
         let graceful = GracefulShutdown::new();
+        let app_stopping = self.app.lifetime().application_stopping().clone();
 
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
+                _ = app_stopping.cancelled() => break,
                 accepted = self.listener.accept() => {
                     let (stream, peer_addr) = accepted?;
                     let io = TokioIo::new(stream);
@@ -784,6 +877,11 @@ impl WebServer {
                 graceful.shutdown().await;
             }
         }
-        Ok(())
+
+        let stop_res = self.app.stop_host().await;
+        if let Some(fatal) = self.app.lifetime().take_fatal_error() {
+            return Err(WebError::Service(fatal));
+        }
+        stop_res
     }
 }

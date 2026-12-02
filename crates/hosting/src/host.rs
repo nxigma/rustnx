@@ -149,7 +149,8 @@ impl HostApplicationLifetime {
         self.inner.fatal_notify.notify_waiters();
     }
 
-    fn take_fatal_error(&self) -> Option<DiError> {
+    /// Takes and clears the first fatal error reported by a background service, if any.
+    pub fn take_fatal_error(&self) -> Option<DiError> {
         self.inner
             .fatal_error
             .lock()
