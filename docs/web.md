@@ -1,0 +1,74 @@
+# TSNX Web (Core)
+
+`crates/web` is the first HTTP slice of the framework. It provides a small
+application builder, route registration, request contexts, typed responses,
+problem-details errors, and a hyper-based server with graceful shutdown.
+
+## Example
+
+```rust
+use http::StatusCode;
+use tsnx_web::{Results, WebApplication};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = WebApplication::builder().build();
+
+    app.map_get("/", |_| async {
+        Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
+    })?;
+
+    app.map_get("/hello/:name", |context| async move {
+        let name = context.param("name").unwrap_or("world");
+        Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
+    })?;
+
+    app.map_post("/echo", |context| async move {
+        let value: serde_json::Value = context.json()?;
+        Results::json(StatusCode::OK, &value)
+    })?;
+
+    app.run(([127, 0, 0, 1], 3000)).await?;
+    Ok(())
+}
+```
+
+Run the bundled example:
+
+```bash
+cargo run -p tsnx-web --example hello
+```
+
+## Routes
+
+- `map_get`, `map_post`, `map_put`, `map_patch`, and `map_delete` register
+  handlers.
+- `:name` parameters are translated to `matchit` patterns and exposed through
+  `RequestContext::param`.
+- `*rest` wildcards are also supported.
+- Unknown paths return `404`; known paths with an unregistered method return
+  `405` with an `Allow` header.
+
+## Request Context
+
+`RequestContext` exposes the method, URI, path, query string, route parameters,
+headers, body, and a scoped `ServiceProvider`. `context.json::<T>()` parses the
+request body as JSON.
+
+## Responses and Errors
+
+`Results` provides `status`, `text`, `html`, `json`, and RFC 7807 `problem`
+helpers. Handlers return `WebResult<WebResponse>`; `WebError` maps to problem
+details with the appropriate status code.
+
+## Services
+
+The application builder owns a `tsnx_hosting::ServiceCollection`. Handlers
+receive a per-request scope, so singleton, scoped, and transient services follow
+the same lifetime rules as the hosting crate.
+
+## Scope
+
+This slice intentionally covers routing, request handling, DI integration, and
+graceful shutdown. Middleware, route groups, extractors, OpenAPI metadata, and
+Scalar integration come next.

@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://crates.io/crates/tsnx-web"><img src="https://img.shields.io/crates/v/tsnx-web?color=2563eb&label=crates.io" alt="crates.io version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb.svg" alt="License: MIT" /></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.80.0-047857" alt="Rust Version" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.85.0-047857" alt="Rust Version" /></a>
   <img src="https://img.shields.io/badge/status-experimental-d97706.svg" alt="Status: Experimental" />
   <img src="https://img.shields.io/badge/OpenAPI-3.1-4d7c0f.svg" alt="OpenAPI 3.1" />
   <img src="https://img.shields.io/badge/UI-Scalar-4f46e5.svg" alt="Scalar UI" />
@@ -49,3 +49,26 @@ cargo run -p tsnx-cli -- workspace list
 ```
 
 See [docs/cli.md](./docs/cli.md) for the full command reference.
+
+## Web (Core)
+
+The first web slice lives in `crates/web` and integrates with `tsnx-hosting`
+for per-request service scopes.
+
+```rust
+use http::StatusCode;
+use tsnx_web::{Results, WebApplication};
+
+let mut app = WebApplication::builder().build();
+
+app.map_get("/hello/:name", |context| async move {
+    let name = context.param("name").unwrap_or("world");
+    Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
+})?;
+
+app.run(([127, 0, 0, 1], 3000)).await?;
+```
+
+Run the bundled example with `cargo run -p tsnx-web --example hello`.
+See [docs/web.md](./docs/web.md) for routes, request contexts, responses, and
+service lifetimes.
