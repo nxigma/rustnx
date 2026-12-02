@@ -15,6 +15,20 @@ struct Scoped;
 #[derive(Debug)]
 struct Transient;
 
+trait Greeter: Send + Sync {
+    fn greet(&self) -> &'static str;
+}
+
+struct EnglishGreeter;
+
+impl Greeter for EnglishGreeter {
+    fn greet(&self) -> &'static str {
+        "hello"
+    }
+}
+
+struct GreeterConsumer(Arc<dyn Greeter>);
+
 #[test]
 fn singleton_is_shared_across_scopes() {
     let mut services = ServiceCollection::new();
@@ -61,6 +75,44 @@ fn singleton_factory_runs_once_under_concurrency() {
     for service in &resolved[1..] {
         assert!(Arc::ptr_eq(&resolved[0], service));
     }
+}
+
+#[test]
+fn trait_service_can_be_registered_and_resolved() {
+    let mut services = ServiceCollection::new();
+    services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(EnglishGreeter)));
+
+    let provider = ServiceProvider::new(services);
+    let greeter = provider.get_arc::<dyn Greeter>().unwrap();
+
+    assert_eq!(greeter.greet(), "hello");
+}
+
+#[test]
+fn trait_service_can_be_injected_into_another_service() {
+    let mut services = ServiceCollection::new();
+    services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(EnglishGreeter)));
+    services.add_singleton::<GreeterConsumer, _>(|context| {
+        Ok(GreeterConsumer(context.get_arc::<dyn Greeter>()?))
+    });
+
+    let provider = ServiceProvider::new(services);
+    let consumer = provider.get::<GreeterConsumer>().unwrap();
+
+    assert_eq!(consumer.0.greet(), "hello");
+}
+
+#[test]
+fn trait_instance_can_be_registered_as_arc() {
+    let greeter: Arc<dyn Greeter> = Arc::new(EnglishGreeter);
+
+    let mut services = ServiceCollection::new();
+    services.add_instance_arc(greeter.clone());
+
+    let provider = ServiceProvider::new(services);
+    let resolved = provider.get_arc::<dyn Greeter>().unwrap();
+
+    assert!(Arc::ptr_eq(&greeter, &resolved));
 }
 
 #[test]

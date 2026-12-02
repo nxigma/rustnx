@@ -128,7 +128,17 @@ appropriate status code.
 
 The application builder owns a `tsnx_hosting::ServiceCollection`. Handlers
 receive a per-request scope, so singleton, scoped, and transient services follow
-the same lifetime rules as the hosting crate.
+the same lifetime rules as the hosting crate. Scoped services cannot be resolved
+from the root provider, and singleton factories cannot capture scoped services.
+
+Trait-object services can be registered with `add_singleton_arc` and resolved
+with `get_arc`:
+
+```rust
+services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(EnglishGreeter)));
+
+let greeter = context.services().get_arc::<dyn Greeter>()?;
+```
 
 ## Scope
 

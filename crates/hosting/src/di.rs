@@ -6,6 +6,8 @@ use crate::error::{DiError, Result};
 
 pub type SharedService = Arc<dyn Any + Send + Sync>;
 
+struct ArcService<T: ?Sized + Send + Sync + 'static>(Arc<T>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceLifetime {
     Singleton,
@@ -68,6 +70,55 @@ impl ServiceCollection {
                 lifetime: ServiceLifetime::Singleton,
                 factory,
             },
+        );
+
+        self
+    }
+
+    pub fn add_singleton_arc<T, F>(&mut self, factory: F) -> &mut Self
+    where
+        T: ?Sized + Send + Sync + 'static,
+        F: for<'a> Fn(&mut ResolveContext<'a>) -> Result<Arc<T>> + Send + Sync + 'static,
+    {
+        self.add_arc(ServiceLifetime::Singleton, factory)
+    }
+
+    pub fn add_scoped_arc<T, F>(&mut self, factory: F) -> &mut Self
+    where
+        T: ?Sized + Send + Sync + 'static,
+        F: for<'a> Fn(&mut ResolveContext<'a>) -> Result<Arc<T>> + Send + Sync + 'static,
+    {
+        self.add_arc(ServiceLifetime::Scoped, factory)
+    }
+
+    pub fn add_transient_arc<T, F>(&mut self, factory: F) -> &mut Self
+    where
+        T: ?Sized + Send + Sync + 'static,
+        F: for<'a> Fn(&mut ResolveContext<'a>) -> Result<Arc<T>> + Send + Sync + 'static,
+    {
+        self.add_arc(ServiceLifetime::Transient, factory)
+    }
+
+    pub fn add_instance_arc<T>(&mut self, instance: Arc<T>) -> &mut Self
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        self.add_arc(ServiceLifetime::Singleton, move |_| Ok(instance.clone()))
+    }
+
+    fn add_arc<T, F>(&mut self, lifetime: ServiceLifetime, factory: F) -> &mut Self
+    where
+        T: ?Sized + Send + Sync + 'static,
+        F: for<'a> Fn(&mut ResolveContext<'a>) -> Result<Arc<T>> + Send + Sync + 'static,
+    {
+        let factory: Factory = Arc::new(move |context| {
+            let service = factory(context)?;
+            Ok(Arc::new(ArcService(service)) as SharedService)
+        });
+
+        self.descriptors.insert(
+            TypeId::of::<ArcService<T>>(),
+            ServiceDescriptor { lifetime, factory },
         );
 
         self
@@ -136,6 +187,14 @@ impl ServiceProvider {
         self.resolve::<T>(&mut stack, None)
     }
 
+    pub fn get_arc<T>(&self) -> Result<Arc<T>>
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        let mut stack = Vec::new();
+        self.resolve_arc::<T>(&mut stack, None)
+    }
+
     fn resolve<T>(
         &self,
         stack: &mut Vec<TypeId>,
@@ -146,7 +205,35 @@ impl ServiceProvider {
     {
         let type_id = TypeId::of::<T>();
         let name = type_name::<T>();
+        let service = self.resolve_descriptor(type_id, name, stack, current_singleton)?;
 
+        Arc::downcast::<T>(service).map_err(|_| DiError::TypeMismatch(name))
+    }
+
+    fn resolve_arc<T>(
+        &self,
+        stack: &mut Vec<TypeId>,
+        current_singleton: Option<&'static str>,
+    ) -> Result<Arc<T>>
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        let type_id = TypeId::of::<ArcService<T>>();
+        let name = type_name::<T>();
+        let service = self.resolve_descriptor(type_id, name, stack, current_singleton)?;
+        let service =
+            Arc::downcast::<ArcService<T>>(service).map_err(|_| DiError::TypeMismatch(name))?;
+
+        Ok(service.0.clone())
+    }
+
+    fn resolve_descriptor(
+        &self,
+        type_id: TypeId,
+        name: &'static str,
+        stack: &mut Vec<TypeId>,
+        current_singleton: Option<&'static str>,
+    ) -> Result<SharedService> {
         let descriptor = self
             .inner
             .descriptors
@@ -158,7 +245,7 @@ impl ServiceProvider {
             return Err(DiError::CircularDependency(name));
         }
 
-        let service = match descriptor.lifetime {
+        match descriptor.lifetime {
             ServiceLifetime::Singleton => {
                 let cell = self
                     .inner
@@ -171,8 +258,8 @@ impl ServiceProvider {
                     .get_or_init(|| resolve_factory(&descriptor, self, stack, type_id, Some(name)));
 
                 match result {
-                    Ok(service) => service.clone(),
-                    Err(error) => return Err(error.clone()),
+                    Ok(service) => Ok(service.clone()),
+                    Err(error) => Err(error.clone()),
                 }
             }
             ServiceLifetime::Scoped => {
@@ -196,22 +283,20 @@ impl ServiceProvider {
                 };
 
                 if let Some(service) = cached {
-                    service
+                    Ok(service)
                 } else {
                     let service = resolve_factory(&descriptor, self, stack, type_id, None)?;
                     self.scoped
                         .lock()
                         .expect("scoped cache poisoned")
                         .insert(type_id, service.clone());
-                    service
+                    Ok(service)
                 }
             }
             ServiceLifetime::Transient => {
-                resolve_factory(&descriptor, self, stack, type_id, current_singleton)?
+                resolve_factory(&descriptor, self, stack, type_id, current_singleton)
             }
-        };
-
-        Arc::downcast::<T>(service).map_err(|_| DiError::TypeMismatch(name))
+        }
     }
 }
 
@@ -244,5 +329,12 @@ impl ResolveContext<'_> {
         T: Any + Send + Sync + 'static,
     {
         self.provider.resolve::<T>(self.stack, self.singleton)
+    }
+
+    pub fn get_arc<T>(&mut self) -> Result<Arc<T>>
+    where
+        T: ?Sized + Send + Sync + 'static,
+    {
+        self.provider.resolve_arc::<T>(self.stack, self.singleton)
     }
 }
