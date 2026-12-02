@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- **Data Access (`tsnx-data`)**:
+  - `DbPool` (`Sqlite`, `Postgres`, `Mysql` via `sqlx::AnyPool`), `DbContextOptions`, `Entity`, `ChangeTracker`, `DbSet<E>`, and fluent `DbQuery` (`filter`, `order_by`, `skip`, `take`, `as_no_tracking`, `count`, `any`).
+  - Transactional `DbContext::save_changes().await` with automatic rollback on failure and `Scoped` per-request DI registration (`add_db_context`, `add_db_context_from_configuration`).
+  - `Migrator` supporting both code-first `Migration` trait and directory-based SQL migrations (`Migrator::from_dir`, `status`), plus `DatabaseHealthCheck`.
+- **Compile-Time Migration Codegen (`tsnx-data-build`)**:
+  - `build.rs` codegen scanning `.rs` and `.up.sql`/`.down.sql` migrations, validating duplicate versions, computing checksums, and emitting `OUT_DIR/migration_registry.rs` (`tsnx_data::include_migrations!()`).
+- **CLI Database Migrations (`tsnx-cli`)**:
+  - `tsnx db add`, `tsnx db status`, `tsnx db migrate`, and `tsnx db rollback`.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "tsnx-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2086,7 +2086,7 @@ dependencies = [
 
 [[package]]
 name = "tsnx-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cargo_metadata",
  "glob",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "tsnx-data"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "http",
@@ -2118,11 +2118,11 @@ dependencies = [
 
 [[package]]
 name = "tsnx-data-build"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "tsnx-health-checks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "http",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "tsnx-hosting"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2150,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "tsnx-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytes",
  "futures-core",
