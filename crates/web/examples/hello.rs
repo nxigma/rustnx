@@ -9,24 +9,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
     })?;
 
-    app.map_get("/hello/:name", |context| async move {
-        let name = context.param("name").unwrap_or("world");
-        Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
-    })?;
+    app.use_middleware(|context, next| async move {
+        println!("--> {} {}", context.method(), context.path());
+        next.run(context).await
+    });
 
-    app.map_post("/echo", |context| async move {
-        let body = String::from_utf8_lossy(context.body()).into_owned();
+    {
+        let mut api = app.group("/api");
 
-        Results::json(
-            StatusCode::OK,
-            &serde_json::json!({
-                "method": context.method().as_str(),
-                "path": context.path(),
-                "query": context.query(),
-                "body": body,
-            }),
-        )
-    })?;
+        api.map_get("/hello/:name", |context| async move {
+            let name = context.param("name").unwrap_or("world");
+            Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
+        })?;
+
+        api.map_post("/echo", |context| async move {
+            let body = String::from_utf8_lossy(context.body()).into_owned();
+
+            Results::json(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "method": context.method().as_str(),
+                    "path": context.path(),
+                    "query": context.query(),
+                    "body": body,
+                }),
+            )
+        })?;
+    }
 
     let port = std::env::var("TSNX_PORT")
         .ok()

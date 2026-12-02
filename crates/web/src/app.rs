@@ -16,6 +16,7 @@ use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};
+use crate::group::RouteGroup;
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::{Results, WebResponse};
 use crate::router::{Handler, RouteMatch, Router};
@@ -80,6 +81,10 @@ impl WebApplication {
     {
         self.middleware.push(boxed_middleware(middleware));
         self
+    }
+
+    pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {
+        RouteGroup::new(self, prefix)
     }
 
     pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>

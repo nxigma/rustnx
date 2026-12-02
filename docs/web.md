@@ -65,6 +65,23 @@ for `404` and `405` responses.
 - Unknown paths return `404`; known paths with an unregistered method return
   `405` with an `Allow` header.
 
+## Route Groups
+
+`group` prefixes routes and lets you apply middleware to a subset of the
+application:
+
+```rust
+let mut api = app.group("/api");
+
+api.use_middleware(auth);
+api.map_get("/users/:id", get_user)?;
+api.group("/v1").map_get("/health", health)?;
+```
+
+Group paths are relative. Nested groups inherit the parent prefix and
+middleware, and group middleware applies to routes registered after it on that
+group.
+
 ## Request Context
 
 `RequestContext` exposes the method, URI, path, query string, route parameters,
@@ -85,6 +102,6 @@ the same lifetime rules as the hosting crate.
 
 ## Scope
 
-This slice intentionally covers routing, request handling, DI integration, and
-graceful shutdown. Middleware, route groups, extractors, OpenAPI metadata, and
-Scalar integration come next.
+This slice intentionally covers routing, middleware, route groups, request
+handling, DI integration, and graceful shutdown. Extractors, OpenAPI metadata,
+and Scalar integration come next.
