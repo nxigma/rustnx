@@ -1,0 +1,46 @@
+# Hosted Services & Lifecycle (`tsnx-hosting`)
+
+`HostApplicationBuilder` and `Host` coordinate configuration layering, DI validation, `HostedService` startup/shutdown, `BackgroundService` execution, signal handling (`SIGINT` / `SIGTERM`), and deterministic `AsyncDispose` cleanup.
+
+## `HostApplicationBuilder`
+
+```rust
+use tsnx_hosting::{
+    BackgroundFuture, BackgroundService, CancellationToken, HostApplicationBuilder,
+    HostServiceCollectionExt, Result,
+};
+
+struct Worker;
+
+impl BackgroundService for Worker {
+    fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture {
+        Box::pin(async move {
+            stopping_token.cancelled().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.add_background_service(|_| Ok(Worker));
+
+    let mut host = builder.build()?;
+    host.run().await
+}
+```
+
+`HostApplicationBuilder::new()` automatically layers `appsettings.json` (optional), `appsettings.<Environment>.json` (optional), environment variables, and optional CLI arguments (`HostApplicationBuilder::with_args`), and enables `validate_on_build: true`.
+
+## Lifecycle Order
+
+1. `Host::start()` runs all `StartupValidator` implementations before starting any service.
+2. Each `HostedService` starts in registration order. If a later service fails to start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
+3. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
+4. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
+5. `Host::stop()` cancels `application_stopping()`, stops all started `HostedService` instances in reverse order (bounded by `HostOptions::shutdown_timeout`, default 30s), cancels `application_stopped()`, and runs `ServiceProvider::dispose().await`.
+
+## `BackgroundService` Error Behavior
+
+By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` returned from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors.
