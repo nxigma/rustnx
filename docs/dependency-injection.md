@@ -43,6 +43,17 @@ let clock = scope.get_arc::<dyn Clock>()?;
 
 In `tsnx-web` handlers, concrete services are extracted via `FromServices<T>` and trait-object services via `FromServicesArc<dyn Trait>`.
 
+## Multi-Registration, Tokens, and Installers
+
+- **Multi-Registration**: Registering multiple implementations of the same type or trait uses last-wins semantics for `get` / `get_arc`, while `get_all` / `get_all_arc` return every registered instance in registration order.
+- **Typed Tokens (`Token<T>`)**: Use `create_token::<T>("label")` with `add_token_singleton` / `add_token_scoped` / `add_token_transient` and `get_token` when multiple independent bindings share the same Rust type.
+- **Modular Installers (`ServiceInstaller`)**: Group cohesive registrations by implementing `ServiceInstaller::install(&self, services: &mut ServiceCollection)` and applying them via `services.add_installer(&installer)`.
+
+## Eager Validation & `AsyncDispose`
+
+- **Build-Time Validation**: `services.build_with_options(ServiceProviderOptions { validate_on_build: true })` eagerly constructs singletons and validates dependency graphs (including captive dependencies) at build time.
+- **Reverse-Order Disposal**: Services registered with `add_singleton_disposable`, `add_scoped_disposable`, or `add_transient_disposable` (implementing `AsyncDispose`) are disposed in reverse creation order when `scope.dispose().await` or `provider.dispose().await` is called.
+
 ## Architectural Guards
 
 - **Scoped-from-Root Rejection**: Resolving a `Scoped` service directly from the root `ServiceProvider` fails fast with `DiError::ScopedFromRoot`.

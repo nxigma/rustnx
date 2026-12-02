@@ -1,6 +1,23 @@
+pub mod config;
 pub mod di;
 pub mod error;
+pub mod host;
+pub mod options;
 
-pub use di::{ResolveContext, ServiceCollection, ServiceLifetime, ServiceProvider};
+pub use config::{
+    CommandLineConfigurationProvider, Configuration, ConfigurationProvider, ConfigurationSection,
+    EnvironmentVariablesConfigurationProvider, JsonConfigurationProvider,
+    MemoryConfigurationProvider,
+};
+pub use di::{
+    AsyncDispose, DisposeFuture, ResolveContext, ServiceCollection, ServiceInstaller,
+    ServiceLifetime, ServiceProvider, ServiceProviderOptions, Token, create_token,
+};
 pub use error::{DiError, Result};
+pub use host::{
+    BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior, Host,
+    HostApplicationBuilder, HostApplicationBuilderSettings, HostApplicationLifetime,
+    HostEnvironment, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
+};
+pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
 pub use tokio_util::sync::CancellationToken;

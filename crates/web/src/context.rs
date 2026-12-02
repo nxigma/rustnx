@@ -49,6 +49,8 @@ struct RequestNetworkInfo {
     host: Option<String>,
 }
 
+pub type HttpContext = RequestContext;
+
 #[derive(Clone)]
 pub struct RequestContext {
     trace_identifier: Arc<str>,

@@ -86,3 +86,6 @@ Run the bundled example with `cargo run -p tsnx-web --example hello`.
 - [Responses](./docs/responses.md)
 - [Exception Handling & Problem Details](./docs/exception-handling.md)
 - [Dependency Injection](./docs/dependency-injection.md)
+- [Configuration](./docs/configuration.md)
+- [Options Pattern](./docs/options.md)
+- [Hosted Services & Lifecycle](./docs/hosted-services.md)

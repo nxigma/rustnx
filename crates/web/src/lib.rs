@@ -18,7 +18,7 @@ pub use app::{
     DEFAULT_MAX_BODY_SIZE_BYTES, HttpServerOptions, WebApplication, WebApplicationBuilder,
     WebServer,
 };
-pub use context::RequestContext;
+pub use context::{HttpContext, RequestContext};
 pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder};
 pub use endpoint::Endpoint;
 pub use error::{
