@@ -57,19 +57,29 @@ for per-request service scopes.
 
 ```rust
 use http::StatusCode;
-use tsnx_web::{Results, WebApplication};
+use tsnx_web::{FromRoute, Results, WebApplication};
 
 let mut app = WebApplication::builder().build();
 
-app.map_get("/hello/:name", |context| async move {
-    let name = context.param("name").unwrap_or("world");
-    Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
+app.map_get("/hello/:name", |FromRoute(name): FromRoute<String>| async move {
+    Results::text(StatusCode::OK, format!("Hello, {name}!"))
 })?;
 
 app.run(([127, 0, 0, 1], 3000)).await?;
 ```
 
 Run the bundled example with `cargo run -p tsnx-web --example hello`.
-See [docs/web.md](./docs/web.md) for middleware, route groups, endpoint and
-group metadata, endpoint modules, request contexts, responses, and service
-lifetimes.
+
+## Documentation
+
+- [Quick Start](./docs/quick-start.md)
+- [CLI Reference](./docs/cli.md)
+- [Routing & Endpoints](./docs/routing.md)
+- [Route Groups](./docs/route-groups.md)
+- [Declarative Binding (`From*`)](./docs/declarative-binding.md)
+- [HTTP Context & Lifecycle](./docs/http-context.md)
+- [Middleware](./docs/middleware.md)
+- [Endpoint Filters](./docs/endpoint-filters.md)
+- [Responses](./docs/responses.md)
+- [Exception Handling & Problem Details](./docs/exception-handling.md)
+- [Dependency Injection](./docs/dependency-injection.md)
