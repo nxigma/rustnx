@@ -153,6 +153,7 @@ edition = "2024"
 }
 
 fn webapi_manifest(name: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
     format!(
         r#"[package]
 name = "{name}"
@@ -163,8 +164,8 @@ edition = "2024"
 http = "1"
 serde = {{ version = "1", features = ["derive"] }}
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
-tsnx-hosting = "0.1"
-tsnx-web = "0.1"
+tsnx-hosting = "{version}"
+tsnx-web = "{version}"
 "#
     )
 }
