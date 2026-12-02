@@ -12,6 +12,12 @@ pub enum DiError {
     #[error("scoped service {0} cannot be resolved from the root provider")]
     ScopedFromRoot(&'static str),
 
+    #[error("scoped service {dependency} cannot be resolved inside singleton {singleton}")]
+    CaptiveDependency {
+        singleton: &'static str,
+        dependency: &'static str,
+    },
+
     #[error("service {0} was resolved with an unexpected concrete type")]
     TypeMismatch(&'static str),
 }

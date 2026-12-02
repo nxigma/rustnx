@@ -133,10 +133,14 @@ impl ServiceProvider {
         T: Any + Send + Sync + 'static,
     {
         let mut stack = Vec::new();
-        self.resolve::<T>(&mut stack)
+        self.resolve::<T>(&mut stack, None)
     }
 
-    fn resolve<T>(&self, stack: &mut Vec<TypeId>) -> Result<Arc<T>>
+    fn resolve<T>(
+        &self,
+        stack: &mut Vec<TypeId>,
+        current_singleton: Option<&'static str>,
+    ) -> Result<Arc<T>>
     where
         T: Any + Send + Sync + 'static,
     {
@@ -163,8 +167,8 @@ impl ServiceProvider {
                     .expect("singleton cell missing for registered service")
                     .clone();
 
-                let result =
-                    cell.get_or_init(|| resolve_factory(&descriptor, self, stack, type_id));
+                let result = cell
+                    .get_or_init(|| resolve_factory(&descriptor, self, stack, type_id, Some(name)));
 
                 match result {
                     Ok(service) => service.clone(),
@@ -172,6 +176,13 @@ impl ServiceProvider {
                 }
             }
             ServiceLifetime::Scoped => {
+                if let Some(singleton) = current_singleton {
+                    return Err(DiError::CaptiveDependency {
+                        singleton,
+                        dependency: name,
+                    });
+                }
+
                 if self.is_root {
                     return Err(DiError::ScopedFromRoot(name));
                 }
@@ -187,7 +198,7 @@ impl ServiceProvider {
                 if let Some(service) = cached {
                     service
                 } else {
-                    let service = resolve_factory(&descriptor, self, stack, type_id)?;
+                    let service = resolve_factory(&descriptor, self, stack, type_id, None)?;
                     self.scoped
                         .lock()
                         .expect("scoped cache poisoned")
@@ -195,7 +206,9 @@ impl ServiceProvider {
                     service
                 }
             }
-            ServiceLifetime::Transient => resolve_factory(&descriptor, self, stack, type_id)?,
+            ServiceLifetime::Transient => {
+                resolve_factory(&descriptor, self, stack, type_id, current_singleton)?
+            }
         };
 
         Arc::downcast::<T>(service).map_err(|_| DiError::TypeMismatch(name))
@@ -207,9 +220,14 @@ fn resolve_factory(
     provider: &ServiceProvider,
     stack: &mut Vec<TypeId>,
     type_id: TypeId,
+    singleton: Option<&'static str>,
 ) -> Result<SharedService> {
     stack.push(type_id);
-    let result = (descriptor.factory)(&mut ResolveContext { provider, stack });
+    let result = (descriptor.factory)(&mut ResolveContext {
+        provider,
+        stack,
+        singleton,
+    });
     stack.pop();
     result
 }
@@ -217,6 +235,7 @@ fn resolve_factory(
 pub struct ResolveContext<'a> {
     provider: &'a ServiceProvider,
     stack: &'a mut Vec<TypeId>,
+    singleton: Option<&'static str>,
 }
 
 impl ResolveContext<'_> {
@@ -224,6 +243,6 @@ impl ResolveContext<'_> {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.provider.resolve::<T>(self.stack)
+        self.provider.resolve::<T>(self.stack, self.singleton)
     }
 }

@@ -92,6 +92,22 @@ fn scoped_service_cannot_be_resolved_from_root() {
 }
 
 #[test]
+fn singleton_cannot_capture_scoped_service() {
+    #[derive(Debug)]
+    struct Captive(#[allow(dead_code)] Arc<Scoped>);
+
+    let mut services = ServiceCollection::new();
+    services.add_scoped::<Scoped, _>(|_| Ok(Scoped));
+    services.add_singleton::<Captive, _>(|context| Ok(Captive(context.get::<Scoped>()?)));
+
+    let provider = ServiceProvider::new(services);
+    let scope = provider.create_scope();
+    let error = scope.get::<Captive>().unwrap_err();
+
+    assert!(matches!(error, DiError::CaptiveDependency { .. }));
+}
+
+#[test]
 fn transient_service_is_created_each_time() {
     let mut services = ServiceCollection::new();
     services.add_transient::<Transient, _>(|_| Ok(Transient));
