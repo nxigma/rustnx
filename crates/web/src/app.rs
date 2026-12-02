@@ -21,7 +21,7 @@ use crate::group::RouteGroup;
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::{Results, WebResponse};
-use crate::router::{Handler, RouteId, RouteMatch, Router};
+use crate::router::{EndpointInfo, Handler, RouteId, RouteMatch, Router};
 
 pub struct WebApplicationBuilder {
     services: ServiceCollection,
@@ -80,6 +80,10 @@ impl WebApplication {
 
     pub fn metadata(&self, method: &Method, path: &str) -> Option<&RouteMetadata> {
         self.router.metadata(method, path)
+    }
+
+    pub fn endpoints(&self) -> Vec<EndpointInfo<'_>> {
+        self.router.endpoints()
     }
 
     pub fn use_middleware<F, Fut>(&mut self, middleware: F) -> &mut Self

@@ -1,20 +1,161 @@
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
 use http::StatusCode;
 
 use crate::app::WebApplication;
 use crate::error::{WebError, WebResult};
 use crate::router::RouteId;
 
+pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProblemDetails;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaMetadata {
+    type_id: Option<TypeId>,
+    name: String,
+}
+
+impl SchemaMetadata {
+    pub fn of<T: 'static>() -> Self {
+        Self {
+            type_id: Some(TypeId::of::<T>()),
+            name: std::any::type_name::<T>().to_string(),
+        }
+    }
+
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            type_id: None,
+            name: name.into(),
+        }
+    }
+
+    pub fn type_id(&self) -> Option<TypeId> {
+        self.type_id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn is<T: 'static>(&self) -> bool {
+        self.type_id == Some(TypeId::of::<T>())
+    }
+}
+
+#[derive(Clone)]
+pub struct MetadataValue(Arc<dyn Any + Send + Sync>);
+
+impl MetadataValue {
+    pub fn new<T>(value: T) -> Self
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        Self(Arc::new(value))
+    }
+
+    pub fn downcast_ref<T>(&self) -> Option<&T>
+    where
+        T: Any,
+    {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl fmt::Debug for MetadataValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("MetadataValue(..)")
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RouteMetadata {
     pub(crate) name: Option<String>,
     pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
     pub(crate) tags: Vec<String>,
     pub(crate) produces: Vec<ProducesMetadata>,
+    pub(crate) custom: HashMap<String, MetadataValue>,
+    pub(crate) typed: HashMap<TypeId, MetadataValue>,
 }
 
 impl RouteMetadata {
     pub(crate) fn add_tag(&mut self, tag: impl Into<String>) {
         push_unique_tag(&mut self.tags, tag);
+    }
+
+    pub(crate) fn add_produces(&mut self, produces: ProducesMetadata) {
+        if self
+            .produces
+            .iter()
+            .any(|existing| subsumes(existing, &produces))
+        {
+            return;
+        }
+
+        self.produces
+            .retain(|existing| !subsumes(&produces, existing));
+
+        self.produces.push(produces);
+    }
+
+    pub(crate) fn insert_metadata<T>(&mut self, key: impl Into<String>, value: T)
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.custom.insert(key.into(), MetadataValue::new(value));
+    }
+
+    pub(crate) fn insert_metadata_map<I, K, T>(&mut self, entries: I)
+    where
+        I: IntoIterator<Item = (K, T)>,
+        K: Into<String>,
+        T: Any + Send + Sync + 'static,
+    {
+        for (key, value) in entries {
+            self.insert_metadata(key, value);
+        }
+    }
+
+    pub(crate) fn insert_typed_metadata<T>(&mut self, value: T)
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.typed
+            .insert(TypeId::of::<T>(), MetadataValue::new(value));
+    }
+
+    pub(crate) fn apply_defaults_from(&mut self, parent: &RouteMetadata) {
+        if self.summary.is_none() {
+            self.summary = parent.summary.clone();
+        }
+
+        if self.description.is_none() {
+            self.description = parent.description.clone();
+        }
+
+        for tag in &parent.tags {
+            self.add_tag(tag.clone());
+        }
+
+        for produces in &parent.produces {
+            self.add_produces(produces.clone());
+        }
+
+        for (key, value) in &parent.custom {
+            self.custom
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
+
+        for (type_id, value) in &parent.typed {
+            self.typed.entry(*type_id).or_insert_with(|| value.clone());
+        }
     }
 
     pub fn name(&self) -> Option<&str> {
@@ -25,6 +166,10 @@ impl RouteMetadata {
         self.summary.as_deref()
     }
 
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
     pub fn tags(&self) -> &[String] {
         &self.tags
     }
@@ -32,12 +177,35 @@ impl RouteMetadata {
     pub fn produces(&self) -> &[ProducesMetadata] {
         &self.produces
     }
+
+    pub fn get_metadata<T>(&self, key: &str) -> Option<&T>
+    where
+        T: Any,
+    {
+        self.custom.get(key)?.downcast_ref()
+    }
+
+    pub fn custom_metadata(&self) -> &HashMap<String, MetadataValue> {
+        &self.custom
+    }
+
+    pub fn get_typed_metadata<T>(&self) -> Option<&T>
+    where
+        T: Any + 'static,
+    {
+        self.typed.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
+    pub fn typed_metadata(&self) -> &HashMap<TypeId, MetadataValue> {
+        &self.typed
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProducesMetadata {
     pub(crate) status: StatusCode,
     pub(crate) content_type: Option<String>,
+    pub(crate) schema: Option<SchemaMetadata>,
 }
 
 impl ProducesMetadata {
@@ -48,6 +216,30 @@ impl ProducesMetadata {
     pub fn content_type(&self) -> Option<&str> {
         self.content_type.as_deref()
     }
+
+    pub fn schema(&self) -> Option<&SchemaMetadata> {
+        self.schema.as_ref()
+    }
+}
+
+fn subsumes(specific: &ProducesMetadata, general: &ProducesMetadata) -> bool {
+    if specific.status != general.status {
+        return false;
+    }
+
+    let content_type_matches = match (&specific.content_type, &general.content_type) {
+        (_, None) => true,
+        (Some(a), Some(b)) => a == b,
+        (None, Some(_)) => false,
+    };
+
+    let schema_matches = match (&specific.schema, &general.schema) {
+        (_, None) => true,
+        (Some(a), Some(b)) => a == b,
+        (None, Some(_)) => false,
+    };
+
+    content_type_matches && schema_matches
 }
 
 pub struct RouteHandlerBuilder<'a> {
@@ -82,6 +274,11 @@ impl<'a> RouteHandlerBuilder<'a> {
         self
     }
 
+    pub fn with_description(&mut self, description: impl Into<String>) -> &mut Self {
+        self.app.metadata_mut(&self.id).description = Some(description.into());
+        self
+    }
+
     pub fn with_tag(&mut self, tag: impl Into<String>) -> &mut Self {
         self.app.metadata_mut(&self.id).add_tag(tag);
         self
@@ -99,13 +296,39 @@ impl<'a> RouteHandlerBuilder<'a> {
         self
     }
 
+    pub fn with_metadata<T>(&mut self, key: impl Into<String>, value: T) -> &mut Self
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.app.metadata_mut(&self.id).insert_metadata(key, value);
+        self
+    }
+
+    pub fn with_metadata_map<I, K, T>(&mut self, entries: I) -> &mut Self
+    where
+        I: IntoIterator<Item = (K, T)>,
+        K: Into<String>,
+        T: Any + Send + Sync + 'static,
+    {
+        self.app.metadata_mut(&self.id).insert_metadata_map(entries);
+        self
+    }
+
+    pub fn with_typed_metadata<T>(&mut self, value: T) -> &mut Self
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.app.metadata_mut(&self.id).insert_typed_metadata(value);
+        self
+    }
+
     pub fn produces(&mut self, status: StatusCode) -> &mut Self {
         self.app
             .metadata_mut(&self.id)
-            .produces
-            .push(ProducesMetadata {
+            .add_produces(ProducesMetadata {
                 status,
                 content_type: None,
+                schema: None,
             });
         self
     }
@@ -117,12 +340,42 @@ impl<'a> RouteHandlerBuilder<'a> {
     ) -> &mut Self {
         self.app
             .metadata_mut(&self.id)
-            .produces
-            .push(ProducesMetadata {
+            .add_produces(ProducesMetadata {
                 status,
                 content_type: Some(content_type.into()),
+                schema: None,
             });
         self
+    }
+
+    pub fn produces_schema<T: 'static>(&mut self, status: StatusCode) -> &mut Self {
+        self.app
+            .metadata_mut(&self.id)
+            .add_produces(ProducesMetadata {
+                status,
+                content_type: None,
+                schema: Some(SchemaMetadata::of::<T>()),
+            });
+        self
+    }
+
+    pub fn produces_typed<T: 'static>(
+        &mut self,
+        status: StatusCode,
+        content_type: impl Into<String>,
+    ) -> &mut Self {
+        self.app
+            .metadata_mut(&self.id)
+            .add_produces(ProducesMetadata {
+                status,
+                content_type: Some(content_type.into()),
+                schema: Some(SchemaMetadata::of::<T>()),
+            });
+        self
+    }
+
+    pub fn produces_problem(&mut self, status: StatusCode) -> &mut Self {
+        self.produces_typed::<ProblemDetails>(status, PROBLEM_JSON_CONTENT_TYPE)
     }
 }
 

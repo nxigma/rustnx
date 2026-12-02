@@ -13,7 +13,10 @@ pub use context::RequestContext;
 pub use endpoint::Endpoint;
 pub use error::{WebError, WebResult};
 pub use group::RouteGroup;
-pub use metadata::{ProducesMetadata, RouteHandlerBuilder, RouteMetadata};
+pub use metadata::{
+    MetadataValue, PROBLEM_JSON_CONTENT_TYPE, ProblemDetails, ProducesMetadata,
+    RouteHandlerBuilder, RouteMetadata, SchemaMetadata,
+};
 pub use middleware::{Middleware, Next};
 pub use response::{Results, WebResponse};
-pub use router::{Handler, RouteId, RouteMatch, Router};
+pub use router::{EndpointInfo, Handler, RouteId, RouteMatch, Router};

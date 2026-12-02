@@ -167,10 +167,32 @@ pub enum RouteMatch<'a> {
     NotFound,
 }
 
+#[derive(Clone, Debug)]
+pub struct EndpointInfo<'a> {
+    method: Method,
+    path: &'a str,
+    metadata: &'a RouteMetadata,
+}
+
+impl<'a> EndpointInfo<'a> {
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    pub fn path(&self) -> &str {
+        self.path
+    }
+
+    pub fn metadata(&self) -> &'a RouteMetadata {
+        self.metadata
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Router {
     matcher: MatchitRouter<usize>,
     patterns: HashMap<String, usize>,
+    paths: Vec<String>,
     routes: Vec<MethodRoutes>,
 }
 
@@ -199,7 +221,8 @@ impl Router {
                     source,
                 })?;
 
-            self.patterns.insert(path, index);
+            self.patterns.insert(path.clone(), index);
+            self.paths.push(path);
             self.routes.push(MethodRoutes::default());
             index
         };
@@ -281,6 +304,23 @@ impl Router {
             .endpoint_mut(&id.method)
             .expect("route endpoint missing")
             .metadata
+    }
+
+    pub fn endpoints(&self) -> Vec<EndpointInfo<'_>> {
+        self.routes
+            .iter()
+            .enumerate()
+            .flat_map(|(index, routes)| {
+                let path = self.paths[index].as_str();
+                routes
+                    .endpoints()
+                    .map(move |(method, endpoint)| EndpointInfo {
+                        method,
+                        path,
+                        metadata: &endpoint.metadata,
+                    })
+            })
+            .collect()
     }
 
     pub fn name_in_use(&self, name: &str, except: Option<&RouteId>) -> bool {
