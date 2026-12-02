@@ -3,10 +3,8 @@ use http::{HeaderValue, StatusCode, header};
 use http_body_util::Full;
 use serde::Serialize;
 
-use crate::error::{
-    BindingIssue, REQUEST_BINDING_PROBLEM_TITLE, REQUEST_BINDING_PROBLEM_TYPE, WebError, WebResult,
-    group_binding_errors,
-};
+use crate::error::{BindingIssue, WebError, WebResult};
+use crate::problem::ProblemDetails;
 
 pub type WebResponse = http::Response<Full<Bytes>>;
 
@@ -78,41 +76,17 @@ impl Results {
     }
 
     pub fn problem(status: StatusCode, title: &str, detail: impl Into<String>) -> WebResponse {
-        let payload = serde_json::json!({
-            "type": "about:blank",
-            "title": title,
-            "status": status.as_u16(),
-            "detail": detail.into(),
-        });
+        ProblemDetails::new(status, title)
+            .with_detail(detail)
+            .into_web_response()
+    }
 
-        let body = serde_json::to_vec(&payload).unwrap_or_default();
-        response(
-            status,
-            Bytes::from(body),
-            Some(HeaderValue::from_static(
-                "application/problem+json; charset=utf-8",
-            )),
-        )
+    pub fn problem_details(problem: ProblemDetails) -> WebResponse {
+        problem.into_web_response()
     }
 
     pub fn binding_problem(issues: &[BindingIssue]) -> WebResponse {
-        let errors = group_binding_errors(issues);
-        let payload = serde_json::json!({
-            "type": REQUEST_BINDING_PROBLEM_TYPE,
-            "title": REQUEST_BINDING_PROBLEM_TITLE,
-            "status": StatusCode::BAD_REQUEST.as_u16(),
-            "errors": errors,
-            "issues": issues,
-        });
-
-        let body = serde_json::to_vec(&payload).unwrap_or_default();
-        response(
-            StatusCode::BAD_REQUEST,
-            Bytes::from(body),
-            Some(HeaderValue::from_static(
-                "application/problem+json; charset=utf-8",
-            )),
-        )
+        ProblemDetails::from_binding_issues(issues).into_web_response()
     }
 }
 

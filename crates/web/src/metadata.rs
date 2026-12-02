@@ -11,13 +11,9 @@ use crate::error::{WebError, WebResult};
 use crate::filter::{
     EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
 };
+pub use crate::problem::{PROBLEM_JSON_CONTENT_TYPE, ProblemDetails};
 use crate::response::WebResponse;
 use crate::router::RouteId;
-
-pub const PROBLEM_JSON_CONTENT_TYPE: &str = "application/problem+json";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProblemDetails;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaMetadata {

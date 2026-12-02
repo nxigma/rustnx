@@ -7,15 +7,18 @@ pub mod filter;
 pub mod group;
 pub mod metadata;
 pub mod middleware;
+pub mod problem;
 pub mod response;
 pub mod router;
 
-pub use app::{WebApplication, WebApplicationBuilder};
+pub use app::{
+    DEFAULT_MAX_BODY_SIZE_BYTES, HttpServerOptions, WebApplication, WebApplicationBuilder,
+};
 pub use context::RequestContext;
 pub use endpoint::Endpoint;
 pub use error::{
-    BindingIssue, BindingSource, REQUEST_BINDING_PROBLEM_TITLE, REQUEST_BINDING_PROBLEM_TYPE,
-    WebError, WebResult,
+    BindingIssue, BindingSource, CustomError, REQUEST_BINDING_PROBLEM_TITLE,
+    REQUEST_BINDING_PROBLEM_TYPE, TIMEOUT_PROBLEM_TYPE, WebError, WebResult,
 };
 pub use extract::{
     EndpointHandler, FromBody, FromHeader, FromQuery, FromRequest, FromRoute, FromServices,
@@ -28,5 +31,9 @@ pub use metadata::{
     ProducesMetadata, RequestBindingMetadata, RouteHandlerBuilder, RouteMetadata, SchemaMetadata,
 };
 pub use middleware::{Middleware, MiddlewareService, Next};
+pub use problem::{
+    ExceptionHandler, ExceptionHandlerFuture, ExceptionHandlerOptions, ProblemDetailsOptions,
+};
 pub use response::{IntoResponse, Results, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
+pub use tsnx_hosting::CancellationToken;

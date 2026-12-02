@@ -1,16 +1,49 @@
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Uri};
 use serde::de::DeserializeOwned;
-use tsnx_hosting::ServiceProvider;
+use tsnx_hosting::{CancellationToken, ServiceProvider};
 
 use crate::error::{WebError, WebResult};
 use crate::extract::{FromBody, FromHeader, FromQuery, FromRequest, FromRoute};
+use crate::response::WebResponse;
+
+static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
+
+type SharedAny = Arc<dyn Any + Send + Sync>;
+type OnStartingSync = Box<dyn FnOnce(&mut WebResponse) + Send>;
+type OnStartingAsync = Box<
+    dyn FnOnce(WebResponse) -> Pin<Box<dyn Future<Output = WebResult<WebResponse>> + Send>> + Send,
+>;
+type OnCompletedCallback =
+    Box<dyn FnOnce(RequestContext) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+enum StartingHook {
+    Sync(OnStartingSync),
+    Async(OnStartingAsync),
+}
+
+#[derive(Default)]
+struct RequestLifecycleHooks {
+    on_starting: Vec<StartingHook>,
+    on_completed: Vec<OnCompletedCallback>,
+}
+
+#[derive(Default)]
+struct RequestItems {
+    named: HashMap<String, SharedAny>,
+    typed: HashMap<TypeId, SharedAny>,
+}
 
 #[derive(Clone)]
 pub struct RequestContext {
+    trace_identifier: Arc<str>,
     method: Method,
     uri: Uri,
     params: Arc<HashMap<String, String>>,
@@ -18,9 +51,14 @@ pub struct RequestContext {
     headers: HeaderMap,
     body: Bytes,
     services: ServiceProvider,
+    cancellation_token: CancellationToken,
+    timed_out: Arc<AtomicBool>,
+    items: Arc<Mutex<RequestItems>>,
+    hooks: Arc<Mutex<RequestLifecycleHooks>>,
 }
 
 impl RequestContext {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         method: Method,
         uri: Uri,
@@ -29,8 +67,14 @@ impl RequestContext {
         headers: HeaderMap,
         body: Bytes,
         services: ServiceProvider,
+        cancellation_token: CancellationToken,
+        timed_out: Arc<AtomicBool>,
     ) -> Self {
+        let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
+        let trace_id = format!("tsnx-{seq:016x}");
+
         Self {
+            trace_identifier: Arc::from(trace_id),
             method,
             uri,
             params: Arc::new(params),
@@ -38,7 +82,23 @@ impl RequestContext {
             headers,
             body,
             services,
+            cancellation_token,
+            timed_out,
+            items: Arc::new(Mutex::new(RequestItems::default())),
+            hooks: Arc::new(Mutex::new(RequestLifecycleHooks::default())),
         }
+    }
+
+    pub fn trace_identifier(&self) -> &str {
+        &self.trace_identifier
+    }
+
+    pub fn cancellation_token(&self) -> &CancellationToken {
+        &self.cancellation_token
+    }
+
+    pub(crate) fn is_timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::SeqCst)
     }
 
     pub fn method(&self) -> &Method {
@@ -83,6 +143,159 @@ impl RequestContext {
         &self.body
     }
 
+    pub fn insert_item<T>(&self, key: impl Into<String>, value: T)
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.items
+            .lock()
+            .expect("request items mutex poisoned")
+            .named
+            .insert(key.into(), Arc::new(value));
+    }
+
+    pub fn get_item<T>(&self, key: &str) -> Option<Arc<T>>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        let value = self
+            .items
+            .lock()
+            .expect("request items mutex poisoned")
+            .named
+            .get(key)
+            .cloned()?;
+        Arc::downcast::<T>(value).ok()
+    }
+
+    pub fn remove_item<T>(&self, key: &str) -> Option<Arc<T>>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        let value = self
+            .items
+            .lock()
+            .expect("request items mutex poisoned")
+            .named
+            .remove(key)?;
+        Arc::downcast::<T>(value).ok()
+    }
+
+    pub fn contains_item(&self, key: &str) -> bool {
+        self.items
+            .lock()
+            .expect("request items mutex poisoned")
+            .named
+            .contains_key(key)
+    }
+
+    pub fn insert_typed_item<T>(&self, value: T)
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.items
+            .lock()
+            .expect("request items mutex poisoned")
+            .typed
+            .insert(TypeId::of::<T>(), Arc::new(value));
+    }
+
+    pub fn get_typed_item<T>(&self) -> Option<Arc<T>>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        let value = self
+            .items
+            .lock()
+            .expect("request items mutex poisoned")
+            .typed
+            .get(&TypeId::of::<T>())
+            .cloned()?;
+        Arc::downcast::<T>(value).ok()
+    }
+
+    pub fn remove_typed_item<T>(&self) -> Option<Arc<T>>
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        let value = self
+            .items
+            .lock()
+            .expect("request items mutex poisoned")
+            .typed
+            .remove(&TypeId::of::<T>())?;
+        Arc::downcast::<T>(value).ok()
+    }
+
+    pub fn on_starting<F>(&self, callback: F)
+    where
+        F: FnOnce(&mut WebResponse) + Send + 'static,
+    {
+        self.hooks
+            .lock()
+            .expect("request hooks mutex poisoned")
+            .on_starting
+            .push(StartingHook::Sync(Box::new(callback)));
+    }
+
+    pub fn on_starting_async<F, Fut>(&self, callback: F)
+    where
+        F: FnOnce(WebResponse) -> Fut + Send + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.hooks
+            .lock()
+            .expect("request hooks mutex poisoned")
+            .on_starting
+            .push(StartingHook::Async(Box::new(move |response| {
+                Box::pin(callback(response))
+            })));
+    }
+
+    pub fn on_completed<F, Fut>(&self, callback: F)
+    where
+        F: FnOnce(RequestContext) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.hooks
+            .lock()
+            .expect("request hooks mutex poisoned")
+            .on_completed
+            .push(Box::new(move |ctx| Box::pin(callback(ctx))));
+    }
+
+    pub(crate) async fn run_on_starting(
+        &self,
+        mut response: WebResponse,
+    ) -> WebResult<WebResponse> {
+        let hooks = {
+            let mut guard = self.hooks.lock().expect("request hooks mutex poisoned");
+            std::mem::take(&mut guard.on_starting)
+        };
+
+        for hook in hooks {
+            match hook {
+                StartingHook::Sync(cb) => cb(&mut response),
+                StartingHook::Async(cb) => {
+                    response = cb(response).await?;
+                }
+            }
+        }
+
+        Ok(response)
+    }
+
+    pub(crate) async fn run_on_completed(&self) {
+        let hooks = {
+            let mut guard = self.hooks.lock().expect("request hooks mutex poisoned");
+            std::mem::take(&mut guard.on_completed)
+        };
+
+        for hook in hooks {
+            let _ = futures_catch_unwind(hook(self.clone())).await;
+        }
+    }
+
     pub fn json<T>(&self) -> WebResult<T>
     where
         T: DeserializeOwned,
@@ -120,5 +333,41 @@ impl RequestContext {
 
     pub fn services(&self) -> &ServiceProvider {
         &self.services
+    }
+}
+
+pub(crate) async fn futures_catch_unwind<F>(future: F) -> std::thread::Result<F::Output>
+where
+    F: Future,
+{
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::task::{Context, Poll};
+
+    struct CatchUnwind<Fut>(Fut);
+
+    impl<Fut: Future> Future for CatchUnwind<Fut> {
+        type Output = std::thread::Result<Fut::Output>;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            // SAFETY: projections from Pin<&mut CatchUnwind<Fut>> to Pin<&mut Fut> without moving Fut.
+            let inner = unsafe { self.map_unchecked_mut(|s| &mut s.0) };
+            match catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+                Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+                Ok(Poll::Pending) => Poll::Pending,
+                Err(panic_payload) => Poll::Ready(Err(panic_payload)),
+            }
+        }
+    }
+
+    CatchUnwind(future).await
+}
+
+pub(crate) fn panic_payload_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unexpected panic".to_string()
     }
 }

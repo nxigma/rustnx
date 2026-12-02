@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use http::header;
 use serde::de::DeserializeOwned;
+use tsnx_hosting::CancellationToken;
 
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};
@@ -36,6 +37,12 @@ pub trait FromRequest: Sized {
 impl FromRequest for RequestContext {
     fn from_request(context: &RequestContext) -> WebResult<Self> {
         Ok(context.clone())
+    }
+}
+
+impl FromRequest for CancellationToken {
+    fn from_request(context: &RequestContext) -> WebResult<Self> {
+        Ok(context.cancellation_token().clone())
     }
 }
 

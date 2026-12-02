@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use bytes::Bytes;
-use http::{Method, Request, StatusCode, header};
+use bytes::{Bytes, BytesMut};
+use http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body::Body;
 use http_body_util::{BodyExt, Full};
 use hyper::server::conn::http1;
@@ -14,7 +16,7 @@ use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
 use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 
-use crate::context::RequestContext;
+use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
 use crate::extract::EndpointHandler;
@@ -24,11 +26,38 @@ use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{
     Middleware, MiddlewareService, Next, boxed_middleware, compose, service_middleware,
 };
+use crate::problem::{
+    ClosureExceptionHandler, ExceptionHandler, ExceptionHandlerOptions, ExceptionHandlerPipeline,
+    ExceptionHandlerRegistration, ProblemDetailsOptions,
+};
 use crate::response::{Results, WebResponse};
 use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 
+pub const DEFAULT_MAX_BODY_SIZE_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct HttpServerOptions {
+    pub max_body_size_bytes: usize,
+    pub request_timeout: Option<Duration>,
+    pub shutdown_drain_timeout: Option<Duration>,
+}
+
+impl Default for HttpServerOptions {
+    fn default() -> Self {
+        Self {
+            max_body_size_bytes: DEFAULT_MAX_BODY_SIZE_BYTES,
+            request_timeout: None,
+            shutdown_drain_timeout: Some(Duration::from_secs(10)),
+        }
+    }
+}
+
 pub struct WebApplicationBuilder {
     services: ServiceCollection,
+    server_options: HttpServerOptions,
+    problem_options: ProblemDetailsOptions,
+    exception_options: ExceptionHandlerOptions,
+    exception_handlers: Vec<ExceptionHandlerRegistration>,
 }
 
 impl Default for WebApplicationBuilder {
@@ -41,6 +70,10 @@ impl WebApplicationBuilder {
     pub fn new() -> Self {
         Self {
             services: ServiceCollection::new(),
+            server_options: HttpServerOptions::default(),
+            problem_options: ProblemDetailsOptions::default(),
+            exception_options: ExceptionHandlerOptions::default(),
+            exception_handlers: Vec::new(),
         }
     }
 
@@ -48,11 +81,72 @@ impl WebApplicationBuilder {
         &mut self.services
     }
 
+    pub fn configure_server<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut HttpServerOptions),
+    {
+        configure(&mut self.server_options);
+        self
+    }
+
+    pub fn add_problem_details<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut ProblemDetailsOptions),
+    {
+        configure(&mut self.problem_options);
+        self
+    }
+
+    pub fn configure_exception_handler<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut ExceptionHandlerOptions),
+    {
+        configure(&mut self.exception_options);
+        self
+    }
+
+    pub fn add_exception_handler<H>(&mut self) -> &mut Self
+    where
+        H: ExceptionHandler + 'static,
+    {
+        self.exception_handlers
+            .push(ExceptionHandlerRegistration::Resolver(Arc::new(
+                |context| {
+                    let handler = context.services().get::<H>()?;
+                    Ok(handler as Arc<dyn ExceptionHandler>)
+                },
+            )));
+        self
+    }
+
+    pub fn add_exception_handler_instance<H>(&mut self, handler: H) -> &mut Self
+    where
+        H: ExceptionHandler,
+    {
+        self.exception_handlers
+            .push(ExceptionHandlerRegistration::Instance(Arc::new(handler)));
+        self
+    }
+
+    pub fn add_exception_handler_fn<F, Fut>(&mut self, handler: F) -> &mut Self
+    where
+        F: Fn(RequestContext, Arc<WebError>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<Option<WebResponse>>> + Send + 'static,
+    {
+        self.add_exception_handler_instance(ClosureExceptionHandler::new(handler))
+    }
+
     pub fn build(self) -> WebApplication {
         WebApplication {
             services: ServiceProvider::new(self.services),
             router: Router::new(),
             middleware: Vec::new(),
+            server_options: self.server_options,
+            problem_options: self.problem_options,
+            exception_pipeline: ExceptionHandlerPipeline::new(
+                self.exception_handlers,
+                self.exception_options,
+            ),
         }
     }
 }
@@ -62,6 +156,9 @@ pub struct WebApplication {
     services: ServiceProvider,
     router: Router,
     middleware: Vec<Middleware>,
+    server_options: HttpServerOptions,
+    problem_options: ProblemDetailsOptions,
+    exception_pipeline: ExceptionHandlerPipeline,
 }
 
 #[derive(Clone)]
@@ -80,6 +177,26 @@ impl WebApplication {
 
     pub fn services(&self) -> &ServiceProvider {
         &self.services
+    }
+
+    pub fn server_options(&self) -> &HttpServerOptions {
+        &self.server_options
+    }
+
+    pub fn configure_server<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut HttpServerOptions),
+    {
+        configure(&mut self.server_options);
+        self
+    }
+
+    pub fn add_problem_details<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut ProblemDetailsOptions),
+    {
+        configure(&mut self.problem_options);
+        self
     }
 
     pub fn metadata(&self, method: &Method, path: &str) -> Option<&RouteMetadata> {
@@ -215,6 +332,7 @@ impl WebApplication {
         shutdown: CancellationToken,
     ) -> WebResult<()> {
         let listener = TcpListener::bind(addr.into()).await?;
+        let drain_timeout = self.server_options.shutdown_drain_timeout;
         let application = Arc::new(self);
         let graceful = GracefulShutdown::new();
 
@@ -225,11 +343,15 @@ impl WebApplication {
                     let (stream, _) = accepted?;
                     let io = TokioIo::new(stream);
                     let application = application.clone();
+                    let conn_shutdown = shutdown.clone();
 
                     let service = service_fn(move |request| {
                         let application = application.clone();
+                        let req_shutdown = conn_shutdown.clone();
                         async move {
-                            Ok::<_, std::convert::Infallible>(application.handle(request).await)
+                            Ok::<_, std::convert::Infallible>(
+                                application.handle_with_shutdown(request, &req_shutdown).await,
+                            )
                         }
                     });
 
@@ -246,7 +368,14 @@ impl WebApplication {
         }
 
         drop(listener);
-        graceful.shutdown().await;
+        match drain_timeout {
+            Some(timeout) => {
+                let _ = tokio::time::timeout(timeout, graceful.shutdown()).await;
+            }
+            None => {
+                graceful.shutdown().await;
+            }
+        }
         Ok(())
     }
 
@@ -255,16 +384,23 @@ impl WebApplication {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: std::fmt::Debug,
     {
+        let shutdown = CancellationToken::new();
+        self.handle_with_shutdown(request, &shutdown).await
+    }
+
+    pub async fn handle_with_shutdown<B>(
+        &self,
+        request: Request<B>,
+        parent_shutdown: &CancellationToken,
+    ) -> WebResponse
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Debug,
+    {
         let (parts, body) = request.into_parts();
         let is_head = parts.method == Method::HEAD;
-
-        let body = match body.collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(error) => {
-                return WebError::BadRequest(format!("failed to read request body: {error:?}"))
-                    .into_response();
-            }
-        };
+        let request_token = parent_shutdown.child_token();
+        let timed_out = Arc::new(AtomicBool::new(false));
 
         let (route, params, ordered_params) =
             match self.router.route(&parts.method, parts.uri.path()) {
@@ -291,46 +427,113 @@ impl WebApplication {
                 RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new(), Vec::new()),
             };
 
+        let body_result = collect_bounded_body(
+            body,
+            &parts.headers,
+            self.server_options.max_body_size_bytes,
+        )
+        .await;
+
+        let body_bytes = match &body_result {
+            Ok(bytes) => bytes.clone(),
+            Err(_) => Bytes::new(),
+        };
+
         let context = RequestContext::new(
             parts.method,
             parts.uri,
             params,
             ordered_params,
             parts.headers,
-            body,
+            body_bytes,
             self.services.create_scope(),
+            request_token.clone(),
+            timed_out.clone(),
         );
 
-        let terminal: Handler = Arc::new(move |context| {
-            let route = route.clone();
+        let pipeline_result: WebResult<WebResponse> = match body_result {
+            Err(body_err) => Err(body_err),
+            Ok(_) => {
+                let terminal: Handler = Arc::new(move |context| {
+                    let route = route.clone();
 
-            Box::pin(async move {
-                match route {
-                    RouteResolution::Found(handler) => handler(context).await,
-                    RouteResolution::MethodNotAllowed(allowed) => Ok(method_not_allowed(allowed)),
-                    RouteResolution::Options(allowed) => Ok(options_response(allowed)),
-                    RouteResolution::BadRequest(message) => Err(WebError::BadRequest(message)),
-                    RouteResolution::NotFound => Err(WebError::NotFound(format!(
-                        "no route registered for {} {}",
-                        context.method(),
-                        context.path()
-                    ))),
+                    Box::pin(async move {
+                        match route {
+                            RouteResolution::Found(handler) => handler(context).await,
+                            RouteResolution::MethodNotAllowed(allowed) => {
+                                Err(WebError::MethodNotAllowed(allowed))
+                            }
+                            RouteResolution::Options(allowed) => Ok(options_response(allowed)),
+                            RouteResolution::BadRequest(message) => {
+                                Err(WebError::BadRequest(message))
+                            }
+                            RouteResolution::NotFound => Err(WebError::NotFound(format!(
+                                "no route registered for {} {}",
+                                context.method(),
+                                context.path()
+                            ))),
+                        }
+                    })
+                });
+
+                let pipeline = compose(terminal, &self.middleware);
+                let execution = futures_catch_unwind(pipeline(context.clone()));
+
+                match self.server_options.request_timeout {
+                    Some(timeout_duration) => {
+                        let mut execution = std::pin::pin!(execution);
+                        tokio::select! {
+                            biased;
+                            outcome = &mut execution => match outcome {
+                                Ok(result) => result,
+                                Err(panic_payload) => {
+                                    Err(WebError::Panic(panic_payload_message(panic_payload)))
+                                }
+                            },
+                            () = tokio::time::sleep(timeout_duration) => {
+                                timed_out.store(true, Ordering::SeqCst);
+                                request_token.cancel();
+                                Err(WebError::Timeout)
+                            }
+                        }
+                    }
+                    None => match execution.await {
+                        Ok(result) => result,
+                        Err(panic_payload) => {
+                            Err(WebError::Panic(panic_payload_message(panic_payload)))
+                        }
+                    },
                 }
-            })
-        });
-
-        let pipeline = compose(terminal, &self.middleware);
-
-        let response = match pipeline(context).await {
-            Ok(response) => response,
-            Err(error) => error.into_response(),
+            }
         };
 
-        if is_head {
+        let response = match pipeline_result {
+            Ok(response) => response,
+            Err(error) => {
+                self.exception_pipeline
+                    .handle(&context, error, &self.problem_options)
+                    .await
+            }
+        };
+
+        let response = match context.run_on_starting(response).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.exception_pipeline
+                    .handle(&context, error, &self.problem_options)
+                    .await
+            }
+        };
+
+        let final_response = if is_head {
             without_body(response)
         } else {
             response
-        }
+        };
+
+        context.run_on_completed().await;
+
+        final_response
     }
 
     fn map<H, Args>(
@@ -368,10 +571,6 @@ impl WebApplication {
         Ok(id)
     }
 
-    pub(crate) fn add_route_filter(&mut self, id: &RouteId, filter: EndpointFilterRegistration) {
-        self.router.add_filter(id, filter);
-    }
-
     pub(crate) fn metadata_by_id(&self, id: &RouteId) -> &RouteMetadata {
         self.router.metadata_by_id(id)
     }
@@ -380,20 +579,48 @@ impl WebApplication {
         self.router.metadata_mut(id)
     }
 
+    pub(crate) fn add_route_filter(&mut self, id: &RouteId, filter: EndpointFilterRegistration) {
+        self.router.add_filter(id, filter);
+    }
+
     pub(crate) fn route_name_in_use(&self, name: &str, except: &RouteId) -> bool {
         self.router.name_in_use(name, Some(except))
     }
 }
 
-fn method_not_allowed(allowed: Vec<&'static str>) -> WebResponse {
-    let mut response = Results::problem(
-        StatusCode::METHOD_NOT_ALLOWED,
-        "Method Not Allowed",
-        format!("allowed methods: {}", allowed.join(", ")),
-    );
+async fn collect_bounded_body<B>(body: B, headers: &HeaderMap, max_bytes: usize) -> WebResult<Bytes>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: std::fmt::Debug,
+{
+    if let Some(raw_len) = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        && let Ok(declared_len) = raw_len.trim().parse::<usize>()
+        && declared_len > max_bytes
+    {
+        return Err(WebError::PayloadTooLarge(format!(
+            "Payload Too Large: exceeded maximum size of {max_bytes} bytes"
+        )));
+    }
 
-    set_allow_header(&mut response, &allowed);
-    response
+    let mut body = std::pin::pin!(body);
+    let mut buffer = BytesMut::new();
+    while let Some(frame_result) = body.frame().await {
+        let frame = frame_result.map_err(|error| {
+            WebError::BadRequest(format!("failed to read request body: {error:?}"))
+        })?;
+        if let Ok(chunk) = frame.into_data() {
+            if buffer.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(WebError::PayloadTooLarge(format!(
+                    "Payload Too Large: exceeded maximum size of {max_bytes} bytes"
+                )));
+            }
+            buffer.extend_from_slice(&chunk);
+        }
+    }
+
+    Ok(buffer.freeze())
 }
 
 fn options_response(allowed: Vec<&'static str>) -> WebResponse {
