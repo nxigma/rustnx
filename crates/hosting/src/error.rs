@@ -9,6 +9,9 @@ pub enum DiError {
     #[error("service factory for {0} failed: {1}")]
     Factory(&'static str, String),
 
+    #[error("scoped service {0} cannot be resolved from the root provider")]
+    ScopedFromRoot(&'static str),
+
     #[error("service {0} was resolved with an unexpected concrete type")]
     TypeMismatch(&'static str),
 }

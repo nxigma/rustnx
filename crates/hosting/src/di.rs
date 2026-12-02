@@ -99,6 +99,7 @@ struct ProviderInner {
 pub struct ServiceProvider {
     inner: Arc<ProviderInner>,
     scoped: Arc<Mutex<HashMap<TypeId, SharedService>>>,
+    is_root: bool,
 }
 
 impl ServiceProvider {
@@ -115,6 +116,7 @@ impl ServiceProvider {
                 singletons,
             }),
             scoped: Arc::new(Mutex::new(HashMap::new())),
+            is_root: true,
         }
     }
 
@@ -122,6 +124,7 @@ impl ServiceProvider {
         Self {
             inner: self.inner.clone(),
             scoped: Arc::new(Mutex::new(HashMap::new())),
+            is_root: false,
         }
     }
 
@@ -169,6 +172,10 @@ impl ServiceProvider {
                 }
             }
             ServiceLifetime::Scoped => {
+                if self.is_root {
+                    return Err(DiError::ScopedFromRoot(name));
+                }
+
                 let cached = {
                     self.scoped
                         .lock()

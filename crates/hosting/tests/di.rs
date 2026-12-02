@@ -81,6 +81,17 @@ fn scoped_service_is_shared_within_scope_only() {
 }
 
 #[test]
+fn scoped_service_cannot_be_resolved_from_root() {
+    let mut services = ServiceCollection::new();
+    services.add_scoped::<Scoped, _>(|_| Ok(Scoped));
+
+    let provider = ServiceProvider::new(services);
+    let error = provider.get::<Scoped>().unwrap_err();
+
+    assert!(matches!(error, DiError::ScopedFromRoot(_)));
+}
+
+#[test]
 fn transient_service_is_created_each_time() {
     let mut services = ServiceCollection::new();
     services.add_transient::<Transient, _>(|_| Ok(Transient));
