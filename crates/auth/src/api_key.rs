@@ -1,0 +1,78 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use tsnx_web::RequestContext;
+
+use crate::claims::ClaimsPrincipal;
+use crate::scheme::{AuthFuture, AuthenticationHandler, AuthenticationResult};
+
+/// Default scheme name for API key authentication.
+pub const API_KEY_SCHEME: &str = "ApiKey";
+
+type ApiKeyValidator = Arc<
+    dyn Fn(&str) -> Pin<Box<dyn Future<Output = Option<ClaimsPrincipal>> + Send>> + Send + Sync,
+>;
+
+/// Configuration for [`ApiKeyHandler`].
+#[derive(Clone)]
+pub struct ApiKeyOptions {
+    pub scheme_name: String,
+    pub header_name: String,
+    validator: ApiKeyValidator,
+}
+
+impl ApiKeyOptions {
+    /// Creates options validating the API key header with `validator`.
+    pub fn new<F, Fut>(validator: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Option<ClaimsPrincipal>> + Send + 'static,
+    {
+        Self {
+            scheme_name: API_KEY_SCHEME.to_string(),
+            header_name: "X-Api-Key".to_string(),
+            validator: Arc::new(move |key| Box::pin(validator(key.to_string()))),
+        }
+    }
+
+    pub fn with_header(mut self, header_name: impl Into<String>) -> Self {
+        self.header_name = header_name.into();
+        self
+    }
+}
+
+/// Validates an API key header (default `X-Api-Key`).
+pub struct ApiKeyHandler {
+    options: ApiKeyOptions,
+}
+
+impl ApiKeyHandler {
+    pub fn new(options: ApiKeyOptions) -> Self {
+        Self { options }
+    }
+}
+
+impl AuthenticationHandler for ApiKeyHandler {
+    fn name(&self) -> &str {
+        &self.options.scheme_name
+    }
+
+    fn authenticate(&self, context: &RequestContext) -> AuthFuture<'_> {
+        let key = context
+            .headers()
+            .get(&self.options.header_name)
+            .and_then(|v| v.to_str().ok())
+            .map(ToOwned::to_owned);
+
+        Box::pin(async move {
+            let Some(key) = key else {
+                return AuthenticationResult::NoResult;
+            };
+            match (self.options.validator)(&key).await {
+                Some(principal) => AuthenticationResult::Success(principal),
+                None => AuthenticationResult::Fail("invalid API key".to_string()),
+            }
+        })
+    }
+}
