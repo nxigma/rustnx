@@ -1,5 +1,5 @@
 use http::StatusCode;
-use tsnx_web::{Endpoint, Results, WebApplication, WebResult};
+use tsnx_web::{Endpoint, FromRoute, RequestContext, Results, WebApplication, WebResult};
 
 struct DemoEndpoints;
 
@@ -8,16 +8,18 @@ impl Endpoint for DemoEndpoints {
         let mut api = app.group("/api");
         api.with_tags(["Demo"]);
 
-        api.map_get("/hello/:name", |context| async move {
-            let name = context.param("name").unwrap_or("world");
-            Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
-        })?
+        api.map_get(
+            "/hello/:name",
+            |FromRoute(name): FromRoute<String>| async move {
+                Ok(Results::text(StatusCode::OK, format!("Hello, {name}!")))
+            },
+        )?
         .with_name("Hello")?
         .with_summary("Say hello")
         .with_tag("Hello")
         .produces(StatusCode::OK);
 
-        api.map_post("/echo", |context| async move {
+        api.map_post("/echo", |context: RequestContext| async move {
             let body = String::from_utf8_lossy(context.body()).into_owned();
 
             Results::json(
@@ -39,7 +41,7 @@ impl Endpoint for DemoEndpoints {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/", |_| async {
+    app.map_get("/", || async {
         Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
     })?;
 

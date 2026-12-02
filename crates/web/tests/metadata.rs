@@ -17,7 +17,7 @@ fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
 async fn metadata_is_stored_for_a_route() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "items"))
     })
     .unwrap()
@@ -50,7 +50,7 @@ async fn metadata_is_stored_for_group_routes() {
 
     {
         let mut api = app.group("/api");
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -73,7 +73,7 @@ async fn group_tags_are_applied_and_deduplicated() {
         let mut api = app.group("/api");
         api.with_tags(["Api", "Shared"]);
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -96,7 +96,7 @@ async fn nested_group_tags_are_inherited() {
         let mut v1 = api.group("/v1");
         v1.with_tag("V1");
 
-        v1.map_get("/status", |_| async {
+        v1.map_get("/status", || async {
             Ok(Results::text(StatusCode::OK, "ok"))
         })
         .unwrap()
@@ -117,7 +117,7 @@ async fn group_summary_and_description_are_defaults() {
         api.with_summary("Api summary")
             .with_description("Api description");
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap();
@@ -138,7 +138,7 @@ async fn route_summary_and_description_override_group() {
         api.with_summary("Group summary")
             .with_description("Group description");
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -165,7 +165,7 @@ async fn nested_group_summary_and_description_override_parent() {
         v1.with_summary("V1 summary")
             .with_description("V1 description");
 
-        v1.map_get("/status", |_| async {
+        v1.map_get("/status", || async {
             Ok(Results::text(StatusCode::OK, "ok"))
         })
         .unwrap();
@@ -186,7 +186,7 @@ async fn group_produces_are_merged_and_most_specific_wins() {
         api.produces(StatusCode::OK);
         api.produces_with_content_type(StatusCode::BAD_REQUEST, "application/problem+json");
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -235,7 +235,7 @@ async fn custom_metadata_is_inherited_and_overridden() {
         let mut v1 = api.group("/v1");
         v1.with_metadata("feature", String::from("v1"));
 
-        v1.map_get("/items", |_| async {
+        v1.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -269,7 +269,7 @@ async fn custom_metadata_is_inherited_and_overridden() {
 async fn duplicate_endpoint_names_are_rejected() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/first", |_| async {
+    app.map_get("/first", || async {
         Ok(Results::text(StatusCode::OK, "first"))
     })
     .unwrap()
@@ -277,7 +277,7 @@ async fn duplicate_endpoint_names_are_rejected() {
     .unwrap();
 
     let mut second = app
-        .map_get("/second", |_| async {
+        .map_get("/second", || async {
             Ok(Results::text(StatusCode::OK, "second"))
         })
         .unwrap();
@@ -321,7 +321,7 @@ async fn metadata_map_and_typed_metadata_are_inherited_and_overridden() {
             })
             .with_typed_metadata(AuthScope("api:read"));
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -359,7 +359,7 @@ async fn produces_schema_and_problem_dedupe_most_specific_wins() {
             .produces_schema::<ItemDto>(StatusCode::OK)
             .produces_problem(StatusCode::BAD_REQUEST);
 
-        api.map_get("/items", |_| async {
+        api.map_get("/items", || async {
             Ok(Results::text(StatusCode::OK, "items"))
         })
         .unwrap()
@@ -407,7 +407,7 @@ async fn produces_schema_and_problem_dedupe_most_specific_wins() {
 async fn app_endpoints_exposes_registered_routes_and_metadata() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/health", |_| async {
+    app.map_get("/health", || async {
         Ok(Results::text(StatusCode::OK, "ok"))
     })
     .unwrap()
@@ -418,7 +418,7 @@ async fn app_endpoints_exposes_registered_routes_and_metadata() {
     {
         let mut api = app.group("/api");
         api.with_tag("Items");
-        api.map_post("/items/:id", |_| async {
+        api.map_post("/items/:id", || async {
             Ok(Results::text(StatusCode::CREATED, "created"))
         })
         .unwrap()

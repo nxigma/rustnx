@@ -160,6 +160,7 @@ pub enum RouteMatch<'a> {
     Found {
         handler: &'a Handler,
         params: HashMap<String, String>,
+        ordered_params: Vec<(String, String)>,
     },
     MethodNotAllowed(Vec<&'static str>),
     Options(Vec<&'static str>),
@@ -272,6 +273,7 @@ impl Router {
         };
 
         let mut params = HashMap::with_capacity(matched.params.len());
+        let mut ordered_params = Vec::with_capacity(matched.params.len());
 
         for (name, value) in matched.params.iter() {
             let value = match decode_param(value) {
@@ -279,10 +281,16 @@ impl Router {
                 Err(error) => return RouteMatch::BadRequest(error),
             };
 
-            params.insert(name.to_string(), value);
+            let key = name.to_string();
+            ordered_params.push((key.clone(), value.clone()));
+            params.insert(key, value);
         }
 
-        RouteMatch::Found { handler, params }
+        RouteMatch::Found {
+            handler,
+            params,
+            ordered_params,
+        }
     }
 
     pub fn metadata(&self, method: &Method, path: &str) -> Option<&RouteMetadata> {
@@ -360,6 +368,10 @@ pub fn normalize_path(path: &str) -> String {
 }
 
 fn decode_param(value: &str) -> Result<String, String> {
+    decode_percent(value, false)
+}
+
+pub(crate) fn decode_percent(value: &str, plus_as_space: bool) -> Result<String, String> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -379,6 +391,9 @@ fn decode_param(value: &str) -> Result<String, String> {
 
             decoded.push((high << 4) | low);
             index += 3;
+        } else if plus_as_space && bytes[index] == b'+' {
+            decoded.push(b' ');
+            index += 1;
         } else {
             decoded.push(bytes[index]);
             index += 1;

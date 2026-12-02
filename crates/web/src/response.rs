@@ -3,9 +3,28 @@ use http::{HeaderValue, StatusCode, header};
 use http_body_util::Full;
 use serde::Serialize;
 
-use crate::error::{WebError, WebResult};
+use crate::error::{
+    BindingIssue, REQUEST_BINDING_PROBLEM_TITLE, REQUEST_BINDING_PROBLEM_TYPE, WebError, WebResult,
+    group_binding_errors,
+};
 
 pub type WebResponse = http::Response<Full<Bytes>>;
+
+pub trait IntoResponse {
+    fn into_response(self) -> WebResult<WebResponse>;
+}
+
+impl IntoResponse for WebResponse {
+    fn into_response(self) -> WebResult<WebResponse> {
+        Ok(self)
+    }
+}
+
+impl IntoResponse for WebResult<WebResponse> {
+    fn into_response(self) -> WebResult<WebResponse> {
+        self
+    }
+}
 
 pub struct Results;
 
@@ -69,6 +88,26 @@ impl Results {
         let body = serde_json::to_vec(&payload).unwrap_or_default();
         response(
             status,
+            Bytes::from(body),
+            Some(HeaderValue::from_static(
+                "application/problem+json; charset=utf-8",
+            )),
+        )
+    }
+
+    pub fn binding_problem(issues: &[BindingIssue]) -> WebResponse {
+        let errors = group_binding_errors(issues);
+        let payload = serde_json::json!({
+            "type": REQUEST_BINDING_PROBLEM_TYPE,
+            "title": REQUEST_BINDING_PROBLEM_TITLE,
+            "status": StatusCode::BAD_REQUEST.as_u16(),
+            "errors": errors,
+            "issues": issues,
+        });
+
+        let body = serde_json::to_vec(&payload).unwrap_or_default();
+        response(
+            StatusCode::BAD_REQUEST,
             Bytes::from(body),
             Some(HeaderValue::from_static(
                 "application/problem+json; charset=utf-8",

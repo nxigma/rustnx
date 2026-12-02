@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{Results, WebApplication};
+use tsnx_web::{RequestContext, Results, WebApplication};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -25,7 +25,7 @@ async fn group_prefixes_registered_routes() {
 
     {
         let mut api = app.group("/api");
-        api.map_get("/hello/:name", |context| async move {
+        api.map_get("/hello/:name", |context: RequestContext| async move {
             let name = context.param("name").unwrap_or("world");
             Ok(Results::text(StatusCode::OK, format!("hello {name}")))
         })
@@ -47,7 +47,7 @@ async fn nested_groups_combine_prefixes() {
     {
         let mut api = app.group("/api");
         let mut v1 = api.group("/v1");
-        v1.map_get("/status", |_| async {
+        v1.map_get("/status", || async {
             Ok(Results::text(StatusCode::OK, "ok"))
         })
         .unwrap();
@@ -76,13 +76,13 @@ async fn group_middleware_only_applies_to_group_routes() {
             }
         });
 
-        api.map_get("/ping", |_| async {
+        api.map_get("/ping", || async {
             Ok(Results::text(StatusCode::OK, "pong"))
         })
         .unwrap();
     }
 
-    app.map_get("/outside", |_| async {
+    app.map_get("/outside", || async {
         Ok(Results::text(StatusCode::OK, "outside"))
     })
     .unwrap();
@@ -128,7 +128,7 @@ async fn global_middleware_wraps_group_middleware() {
             }
         });
 
-        api.map_get("/ping", |_| async {
+        api.map_get("/ping", || async {
             Ok(Results::text(StatusCode::OK, "pong"))
         })
         .unwrap();

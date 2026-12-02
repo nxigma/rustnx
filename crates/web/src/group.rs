@@ -1,19 +1,18 @@
 use std::any::Any;
 use std::future::Future;
-use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
 use crate::app::WebApplication;
 use crate::context::RequestContext;
 use crate::error::WebResult;
+use crate::extract::EndpointHandler;
 use crate::metadata::{
     PROBLEM_JSON_CONTENT_TYPE, ProblemDetails, ProducesMetadata, RouteHandlerBuilder,
     RouteMetadata, SchemaMetadata,
 };
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::WebResponse;
-use crate::router::Handler;
 
 pub struct RouteGroup<'a> {
     app: &'a mut WebApplication,
@@ -155,92 +154,94 @@ impl<'a> RouteGroup<'a> {
         }
     }
 
-    pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_get<H, Args>(&mut self, path: &str, handler: H) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::GET, path, handler)
     }
 
-    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_head<H, Args>(
+        &mut self,
+        path: &str,
+        handler: H,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::HEAD, path, handler)
     }
 
-    pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_post<H, Args>(
+        &mut self,
+        path: &str,
+        handler: H,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::POST, path, handler)
     }
 
-    pub fn map_put<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_put<H, Args>(&mut self, path: &str, handler: H) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::PUT, path, handler)
     }
 
-    pub fn map_patch<F, Fut>(
+    pub fn map_patch<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::PATCH, path, handler)
     }
 
-    pub fn map_options<F, Fut>(
+    pub fn map_options<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::OPTIONS, path, handler)
     }
 
-    pub fn map_delete<F, Fut>(
+    pub fn map_delete<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::DELETE, path, handler)
     }
 
-    fn map<F, Fut>(
+    fn map<H, Args>(
         &mut self,
         method: Method,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
-        let handler: Handler = Arc::new(move |context| Box::pin(handler(context)));
+        let mut route_metadata = RouteMetadata::default();
+        H::describe_request(&mut route_metadata)?;
+        route_metadata.apply_defaults_from(&self.metadata);
+
+        let handler = handler.into_handler();
         let handler = compose(handler, &self.middleware);
         let path = join_path(&self.prefix, path);
-        let id = self.app.register(method, &path, handler)?;
-
-        self.app
-            .metadata_mut(&id)
-            .apply_defaults_from(&self.metadata);
+        let id = self
+            .app
+            .register_with_metadata(method, &path, handler, route_metadata)?;
 
         Ok(RouteHandlerBuilder::new(&mut *self.app, id))
     }

@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{Results, WebApplication};
+use tsnx_web::{RequestContext, Results, WebApplication};
 
 fn request(uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -19,7 +19,7 @@ fn body_text(response: &tsnx_web::WebResponse) -> String {
 fn application() -> WebApplication {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/hello/:name", |context| async move {
+    app.map_get("/hello/:name", |context: RequestContext| async move {
         let name = context.param("name").unwrap_or("world");
         Ok(Results::text(StatusCode::OK, format!("hello {name}")))
     })

@@ -73,12 +73,53 @@ impl fmt::Debug for MetadataValue {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterSource {
+    Route,
+    Query,
+    Header,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptsMetadata {
+    pub(crate) content_type: String,
+    pub(crate) schema: SchemaMetadata,
+}
+
+impl AcceptsMetadata {
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+
+    pub fn schema(&self) -> &SchemaMetadata {
+        &self.schema
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestBindingMetadata {
+    pub(crate) source: ParameterSource,
+    pub(crate) schema: SchemaMetadata,
+}
+
+impl RequestBindingMetadata {
+    pub fn source(&self) -> ParameterSource {
+        self.source
+    }
+
+    pub fn schema(&self) -> &SchemaMetadata {
+        &self.schema
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RouteMetadata {
     pub(crate) name: Option<String>,
     pub(crate) summary: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) tags: Vec<String>,
+    pub(crate) accepts: Option<AcceptsMetadata>,
+    pub(crate) bindings: Vec<RequestBindingMetadata>,
     pub(crate) produces: Vec<ProducesMetadata>,
     pub(crate) custom: HashMap<String, MetadataValue>,
     pub(crate) typed: HashMap<TypeId, MetadataValue>,
@@ -130,6 +171,21 @@ impl RouteMetadata {
             .insert(TypeId::of::<T>(), MetadataValue::new(value));
     }
 
+    pub(crate) fn set_body_binding(&mut self, accepts: AcceptsMetadata) -> WebResult<()> {
+        if self.accepts.is_some() {
+            return Err(WebError::Internal(
+                "endpoint cannot bind the request body more than once".to_string(),
+            ));
+        }
+
+        self.accepts = Some(accepts);
+        Ok(())
+    }
+
+    pub(crate) fn add_binding(&mut self, binding: RequestBindingMetadata) {
+        self.bindings.push(binding);
+    }
+
     pub(crate) fn apply_defaults_from(&mut self, parent: &RouteMetadata) {
         if self.summary.is_none() {
             self.summary = parent.summary.clone();
@@ -172,6 +228,14 @@ impl RouteMetadata {
 
     pub fn tags(&self) -> &[String] {
         &self.tags
+    }
+
+    pub fn accepts(&self) -> Option<&AcceptsMetadata> {
+        self.accepts.as_ref()
+    }
+
+    pub fn bindings(&self) -> &[RequestBindingMetadata] {
+        &self.bindings
     }
 
     pub fn produces(&self) -> &[ProducesMetadata] {
@@ -376,6 +440,14 @@ impl<'a> RouteHandlerBuilder<'a> {
 
     pub fn produces_problem(&mut self, status: StatusCode) -> &mut Self {
         self.produces_typed::<ProblemDetails>(status, PROBLEM_JSON_CONTENT_TYPE)
+    }
+
+    pub fn accepts<T: 'static>(&mut self, content_type: impl Into<String>) -> &mut Self {
+        self.app.metadata_mut(&self.id).accepts = Some(AcceptsMetadata {
+            content_type: content_type.into(),
+            schema: SchemaMetadata::of::<T>(),
+        });
+        self
     }
 }
 

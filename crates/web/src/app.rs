@@ -17,6 +17,7 @@ use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 use crate::context::RequestContext;
 use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
+use crate::extract::EndpointHandler;
 use crate::group::RouteGroup;
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
@@ -115,70 +116,71 @@ impl WebApplication {
         Ok(())
     }
 
-    pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_get<H, Args>(&mut self, path: &str, handler: H) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::GET, path, handler)
     }
 
-    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_head<H, Args>(
+        &mut self,
+        path: &str,
+        handler: H,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::HEAD, path, handler)
     }
 
-    pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_post<H, Args>(
+        &mut self,
+        path: &str,
+        handler: H,
+    ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::POST, path, handler)
     }
 
-    pub fn map_put<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<RouteHandlerBuilder<'_>>
+    pub fn map_put<H, Args>(&mut self, path: &str, handler: H) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::PUT, path, handler)
     }
 
-    pub fn map_patch<F, Fut>(
+    pub fn map_patch<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::PATCH, path, handler)
     }
 
-    pub fn map_delete<F, Fut>(
+    pub fn map_delete<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::DELETE, path, handler)
     }
 
-    pub fn map_options<F, Fut>(
+    pub fn map_options<H, Args>(
         &mut self,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
         self.map(Method::OPTIONS, path, handler)
     }
@@ -253,24 +255,40 @@ impl WebApplication {
             }
         };
 
-        let (route, params) = match self.router.route(&parts.method, parts.uri.path()) {
-            RouteMatch::Found { handler, params } => {
-                (RouteResolution::Found(handler.clone()), params)
-            }
-            RouteMatch::MethodNotAllowed(allowed) => {
-                (RouteResolution::MethodNotAllowed(allowed), HashMap::new())
-            }
-            RouteMatch::Options(allowed) => (RouteResolution::Options(allowed), HashMap::new()),
-            RouteMatch::BadRequest(message) => {
-                (RouteResolution::BadRequest(message), HashMap::new())
-            }
-            RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new()),
-        };
+        let (route, params, ordered_params) =
+            match self.router.route(&parts.method, parts.uri.path()) {
+                RouteMatch::Found {
+                    handler,
+                    params,
+                    ordered_params,
+                } => (
+                    RouteResolution::Found(handler.clone()),
+                    params,
+                    ordered_params,
+                ),
+                RouteMatch::MethodNotAllowed(allowed) => (
+                    RouteResolution::MethodNotAllowed(allowed),
+                    HashMap::new(),
+                    Vec::new(),
+                ),
+                RouteMatch::Options(allowed) => (
+                    RouteResolution::Options(allowed),
+                    HashMap::new(),
+                    Vec::new(),
+                ),
+                RouteMatch::BadRequest(message) => (
+                    RouteResolution::BadRequest(message),
+                    HashMap::new(),
+                    Vec::new(),
+                ),
+                RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new(), Vec::new()),
+            };
 
         let context = RequestContext::new(
             parts.method,
             parts.uri,
             params,
+            ordered_params,
             parts.headers,
             body,
             self.services.create_scope(),
@@ -308,31 +326,37 @@ impl WebApplication {
         }
     }
 
-    fn map<F, Fut>(
+    fn map<H, Args>(
         &mut self,
         method: Method,
         path: &str,
-        handler: F,
+        handler: H,
     ) -> WebResult<RouteHandlerBuilder<'_>>
     where
-        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+        H: EndpointHandler<Args>,
     {
-        let handler: Handler = Arc::new(move |context| Box::pin(handler(context)));
-        let id = self.register(method, path, handler)?;
+        let mut metadata = RouteMetadata::default();
+        H::describe_request(&mut metadata)?;
+
+        let handler = handler.into_handler();
+        let id = self.register_with_metadata(method, path, handler, metadata)?;
 
         Ok(RouteHandlerBuilder::new(self, id))
     }
 
-    pub(crate) fn register(
+    pub(crate) fn register_with_metadata(
         &mut self,
         method: Method,
         path: &str,
         handler: Handler,
+        metadata: RouteMetadata,
     ) -> WebResult<RouteId> {
-        self.router
+        let id = self
+            .router
             .add(method, path, handler)
-            .map_err(|error| WebError::Internal(error.to_string()))
+            .map_err(|error| WebError::Internal(error.to_string()))?;
+        *self.router.metadata_mut(&id) = metadata;
+        Ok(id)
     }
 
     pub(crate) fn metadata_by_id(&self, id: &RouteId) -> &RouteMetadata {

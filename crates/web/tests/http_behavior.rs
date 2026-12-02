@@ -20,7 +20,7 @@ fn body_text(response: &tsnx_web::WebResponse) -> String {
 async fn head_falls_back_to_get_without_a_body() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "items"))
     })
     .unwrap();
@@ -39,12 +39,12 @@ async fn head_falls_back_to_get_without_a_body() {
 async fn explicit_head_route_overrides_get() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "get"))
     })
     .unwrap();
 
-    app.map_head("/items", |_| async {
+    app.map_head("/items", || async {
         let mut response = Results::status(StatusCode::NO_CONTENT);
         response
             .headers_mut()
@@ -64,11 +64,11 @@ async fn explicit_head_route_overrides_get() {
 async fn options_returns_no_content_and_allow_header() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "items"))
     })
     .unwrap();
-    app.map_post("/items", |_| async {
+    app.map_post("/items", || async {
         Ok(Results::status(StatusCode::CREATED))
     })
     .unwrap();
@@ -84,11 +84,11 @@ async fn options_returns_no_content_and_allow_header() {
 async fn explicit_options_route_overrides_automatic_handling() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "items"))
     })
     .unwrap();
-    app.map_options("/items", |_| async {
+    app.map_options("/items", || async {
         Ok(Results::text(StatusCode::OK, "custom options"))
     })
     .unwrap();
@@ -103,7 +103,7 @@ async fn explicit_options_route_overrides_automatic_handling() {
 async fn method_not_allowed_includes_head_and_options() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/items", |_| async {
+    app.map_get("/items", || async {
         Ok(Results::text(StatusCode::OK, "items"))
     })
     .unwrap();

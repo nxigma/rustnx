@@ -19,7 +19,7 @@ impl Endpoint for CatalogEndpoints {
         catalog.with_tags(["Catalog"]);
 
         catalog
-            .map_get("/items", |_| async {
+            .map_get("/items", || async {
                 Ok(Results::text(StatusCode::OK, "items"))
             })?
             .with_name("ListCatalogItems")?
@@ -33,7 +33,7 @@ struct HealthEndpoints;
 
 impl Endpoint for HealthEndpoints {
     fn map(&self, app: &mut WebApplication) -> WebResult<()> {
-        app.map_get("/health", |_| async {
+        app.map_get("/health", || async {
             Ok(Results::text(StatusCode::OK, "ok"))
         })?;
 

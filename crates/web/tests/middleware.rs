@@ -34,7 +34,7 @@ async fn middleware_runs_in_registration_order() {
         });
     }
 
-    app.map_get("/", |_| async { Ok(Results::text(StatusCode::OK, "ok")) })
+    app.map_get("/", || async { Ok(Results::text(StatusCode::OK, "ok")) })
         .unwrap();
 
     let response = app.handle(request("GET", "/")).await;
@@ -61,7 +61,7 @@ async fn middleware_can_short_circuit() {
     });
 
     let handler_called = called.clone();
-    app.map_get("/", move |_| {
+    app.map_get("/", move || {
         let handler_called = handler_called.clone();
 
         async move {
@@ -89,7 +89,7 @@ async fn middleware_can_modify_the_response() {
         Ok(response)
     });
 
-    app.map_get("/", |_| async { Ok(Results::text(StatusCode::OK, "ok")) })
+    app.map_get("/", || async { Ok(Results::text(StatusCode::OK, "ok")) })
         .unwrap();
 
     let response = app.handle(request("GET", "/")).await;
@@ -108,7 +108,7 @@ async fn middleware_can_handle_handler_errors() {
         }
     });
 
-    app.map_get("/fail", |_| async {
+    app.map_get("/fail", || async {
         Err::<_, WebError>(WebError::Internal("boom".to_string()))
     })
     .unwrap();

@@ -21,7 +21,7 @@ fn body_text(response: &tsnx_web::WebResponse) -> String {
 async fn created_returns_201_with_location_and_json_body() {
     let mut app = WebApplication::builder().build();
 
-    app.map_post("/items", |_| async {
+    app.map_post("/items", || async {
         Results::created("/items/1", &json!({ "id": 1, "name": "ada" }))
     })
     .unwrap();

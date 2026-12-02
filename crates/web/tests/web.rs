@@ -2,7 +2,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
 use serde_json::Value;
-use tsnx_web::{Results, WebApplication, WebError};
+use tsnx_web::{RequestContext, Results, WebApplication, WebError};
 
 fn request(method: &str, uri: &str, body: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -21,7 +21,7 @@ fn body_text(response: &tsnx_web::WebResponse) -> String {
 fn application() -> WebApplication {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/hello/:name", |context| async move {
+    app.map_get("/hello/:name", |context: RequestContext| async move {
         let name = context.param("name").unwrap_or("world");
         let query = context.query().unwrap_or_default();
 
@@ -32,7 +32,7 @@ fn application() -> WebApplication {
     })
     .unwrap();
 
-    app.map_post("/echo", |context| async move {
+    app.map_post("/echo", |context: RequestContext| async move {
         let value: Value = context.json()?;
         Results::json(StatusCode::OK, &value)
     })
@@ -90,7 +90,7 @@ async fn rejects_invalid_json_with_bad_request() {
 async fn handler_errors_become_problem_details() {
     let mut app = WebApplication::builder().build();
 
-    app.map_get("/fail", |_| async {
+    app.map_get("/fail", || async {
         Err::<_, WebError>(WebError::Internal("boom".to_string()))
     })
     .unwrap();
@@ -118,7 +118,7 @@ async fn handlers_can_resolve_scoped_services() {
         .add_singleton::<Greeter, _>(|_| Ok(Greeter { name: "tsnx" }));
 
     let mut app = builder.build();
-    app.map_get("/greet", |context| async move {
+    app.map_get("/greet", |context: RequestContext| async move {
         let greeter = context.services().get::<Greeter>()?;
         Ok(Results::text(
             StatusCode::OK,
