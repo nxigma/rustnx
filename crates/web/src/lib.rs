@@ -10,7 +10,7 @@ pub mod router;
 
 pub use app::{WebApplication, WebApplicationBuilder};
 pub use context::RequestContext;
-pub use endpoint::IEndpoint;
+pub use endpoint::Endpoint;
 pub use error::{WebError, WebResult};
 pub use group::RouteGroup;
 pub use metadata::{ProducesMetadata, RouteHandlerBuilder, RouteMetadata};

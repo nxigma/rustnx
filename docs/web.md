@@ -106,15 +106,15 @@ without duplicates.
 
 ## Endpoint Modules
 
-Group related routes into an `IEndpoint` implementation and map it with
+Group related routes into an `Endpoint` implementation and map it with
 `map_endpoint` or `map_endpoints`:
 
 ```rust
-use tsnx_web::{IEndpoint, WebApplication, WebResult};
+use tsnx_web::{Endpoint, WebApplication, WebResult};
 
 struct CatalogEndpoints;
 
-impl IEndpoint for CatalogEndpoints {
+impl Endpoint for CatalogEndpoints {
     fn map(&self, app: &mut WebApplication) -> WebResult<()> {
         let mut catalog = app.group("/catalog");
         catalog.with_tags(["Catalog"]);
@@ -126,7 +126,7 @@ impl IEndpoint for CatalogEndpoints {
 app.map_endpoints([CatalogEndpoints])?;
 ```
 
-Use `Vec<Box<dyn IEndpoint>>` when the endpoints have different concrete
+Use `Vec<Box<dyn Endpoint>>` when the endpoints have different concrete
 types.
 
 ## Endpoint Metadata

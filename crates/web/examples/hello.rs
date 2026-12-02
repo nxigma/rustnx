@@ -1,9 +1,9 @@
 use http::StatusCode;
-use tsnx_web::{IEndpoint, Results, WebApplication, WebResult};
+use tsnx_web::{Endpoint, Results, WebApplication, WebResult};
 
 struct DemoEndpoints;
 
-impl IEndpoint for DemoEndpoints {
+impl Endpoint for DemoEndpoints {
     fn map(&self, app: &mut WebApplication) -> WebResult<()> {
         let mut api = app.group("/api");
         api.with_tags(["Demo"]);

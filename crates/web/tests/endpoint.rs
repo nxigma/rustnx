@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{IEndpoint, Results, WebApplication, WebResult};
+use tsnx_web::{Endpoint, Results, WebApplication, WebResult};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -13,7 +13,7 @@ fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
 
 struct CatalogEndpoints;
 
-impl IEndpoint for CatalogEndpoints {
+impl Endpoint for CatalogEndpoints {
     fn map(&self, app: &mut WebApplication) -> WebResult<()> {
         let mut catalog = app.group("/catalog");
         catalog.with_tags(["Catalog"]);
@@ -31,7 +31,7 @@ impl IEndpoint for CatalogEndpoints {
 
 struct HealthEndpoints;
 
-impl IEndpoint for HealthEndpoints {
+impl Endpoint for HealthEndpoints {
     fn map(&self, app: &mut WebApplication) -> WebResult<()> {
         app.map_get("/health", |_| async {
             Ok(Results::text(StatusCode::OK, "ok"))
@@ -59,7 +59,7 @@ async fn endpoint_maps_routes_and_metadata() {
 async fn map_endpoints_accepts_boxed_endpoints() {
     let mut app = WebApplication::builder().build();
 
-    let endpoints: Vec<Box<dyn IEndpoint>> =
+    let endpoints: Vec<Box<dyn Endpoint>> =
         vec![Box::new(CatalogEndpoints), Box::new(HealthEndpoints)];
 
     app.map_endpoints(endpoints).unwrap();

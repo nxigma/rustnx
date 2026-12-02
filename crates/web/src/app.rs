@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 
 use crate::context::RequestContext;
-use crate::endpoint::IEndpoint;
+use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
 use crate::group::RouteGroup;
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
@@ -95,14 +95,14 @@ impl WebApplication {
         RouteGroup::new(self, prefix)
     }
 
-    pub fn map_endpoint(&mut self, endpoint: impl IEndpoint) -> WebResult<()> {
+    pub fn map_endpoint(&mut self, endpoint: impl Endpoint) -> WebResult<()> {
         endpoint.map(self)
     }
 
     pub fn map_endpoints<I, E>(&mut self, endpoints: I) -> WebResult<()>
     where
         I: IntoIterator<Item = E>,
-        E: IEndpoint,
+        E: Endpoint,
     {
         for endpoint in endpoints {
             endpoint.map(self)?;
