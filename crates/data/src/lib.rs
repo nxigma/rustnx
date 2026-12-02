@@ -12,7 +12,10 @@ pub use context::{DataServiceCollectionExt, DbContext};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};
 pub use health::DatabaseHealthCheck;
-pub use migration::{Migration, MigrationFuture, Migrator, SchemaManager};
+pub use migration::{
+    Migration, MigrationFuture, MigrationStatus, Migrator, SchemaManager, SqlFileMigration,
+    scaffold_sql_migration,
+};
 pub use query::{DbQuery, DbSet};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;

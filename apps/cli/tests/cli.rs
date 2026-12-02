@@ -240,8 +240,88 @@ fn check_restore_and_watch_commands_parse_and_check_runs() {
         String::from_utf8_lossy(&check_out.stderr)
     );
 
-    for cmd in ["restore", "watch"] {
+    for cmd in ["restore", "watch", "db"] {
         let help = tsnx().args([cmd, "--help"]).output().unwrap();
         assert!(help.status.success(), "{cmd} --help failed");
     }
+}
+
+#[test]
+fn db_add_status_migrate_and_rollback_workflow() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    let db_path = root.join("app.db");
+    let conn_url = format!("sqlite://{}?mode=rwc", db_path.display());
+    fs::write(
+        root.join("appsettings.json"),
+        format!(r#"{{"Database":{{"ConnectionString":"{conn_url}"}}}}"#),
+    )
+    .unwrap();
+
+    let add_out = tsnx()
+        .current_dir(root)
+        .args(["db", "add", "create_items"])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+
+    let up_file = fs::read_dir(root.join("migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with(".up.sql"))
+        .unwrap();
+    let down_file = fs::read_dir(root.join("migrations"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with(".down.sql"))
+        .unwrap();
+
+    fs::write(
+        &up_file,
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);",
+    )
+    .unwrap();
+    fs::write(&down_file, "DROP TABLE items;").unwrap();
+
+    let status_before = tsnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(status_before.status.success());
+    assert!(String::from_utf8_lossy(&status_before.stdout).contains("[pending]"));
+
+    let migrate_out = tsnx()
+        .current_dir(root)
+        .args(["db", "migrate"])
+        .output()
+        .unwrap();
+    assert!(
+        migrate_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&migrate_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&migrate_out.stdout).contains("Applied migration"));
+
+    let status_after = tsnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&status_after.stdout).contains("[applied]"));
+
+    let rollback_out = tsnx()
+        .current_dir(root)
+        .args(["db", "rollback"])
+        .output()
+        .unwrap();
+    assert!(rollback_out.status.success());
+    assert!(String::from_utf8_lossy(&rollback_out.stdout).contains("Rolled back migration"));
 }

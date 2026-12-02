@@ -2078,7 +2078,10 @@ dependencies = [
  "clap",
  "serde_json",
  "tempfile",
+ "tokio",
  "tsnx-core",
+ "tsnx-data",
+ "tsnx-hosting",
 ]
 
 [[package]]

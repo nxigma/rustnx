@@ -287,3 +287,39 @@ async fn web_application_resolves_scoped_db_context_and_health_check() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json[0]["customer"], "WebUser");
 }
+
+#[tokio::test]
+async fn sql_file_migrator_from_dir_status_migrate_and_rollback() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("tsnx_data_mig_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let (up, down) = tsnx_data::scaffold_sql_migration(&dir, "CreateUsers").unwrap();
+    std::fs::write(
+        &up,
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+    )
+    .unwrap();
+    std::fs::write(&down, "DROP TABLE users;").unwrap();
+
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::from_dir(pool.clone(), &dir).unwrap();
+
+    let before = migrator.status().await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(!before[0].applied);
+
+    let applied = migrator.migrate().await.unwrap();
+    assert_eq!(applied.len(), 1);
+
+    let after = migrator.status().await.unwrap();
+    assert!(after[0].applied);
+
+    migrator.rollback_last().await.unwrap();
+    assert!(!migrator.status().await.unwrap()[0].applied);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

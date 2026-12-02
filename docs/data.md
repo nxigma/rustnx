@@ -32,5 +32,6 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 
 ## Migrations & Health Checks
 
-- Implement `Migration` (`id`, `up`, `down`) using `SchemaManager` (`create_table`, `drop_table`, `execute`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__tsnx_migrations`).
+- **Code-first**: Implement `Migration` (`id`, `up`, `down`) using `SchemaManager` (`create_table`, `drop_table`, `execute`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__tsnx_migrations`).
+- **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` or manage them from the terminal with `tsnx db add <name>`, `tsnx db status`, `tsnx db migrate`, and `tsnx db rollback`.
 - Register `DatabaseHealthCheck::new(pool)` with `tsnx-health-checks` for `SELECT 1` readiness probes.

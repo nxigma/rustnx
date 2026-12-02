@@ -1,12 +1,16 @@
+use std::collections::BTreeMap;
+use std::fs;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sea_query::{ColumnDef, Expr, Order, Query, Table, TableCreateStatement, TableDropStatement};
 use sqlx::{Executor, Row};
 
 use crate::backend::DbPool;
 use crate::entity::col;
-use crate::error::Result;
+use crate::error::{DataError, Result};
 
 pub type MigrationFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
@@ -148,4 +152,168 @@ impl Migrator {
 
         Ok(Some(last_id))
     }
+
+    /// Loads `<id>.up.sql` (and optional `<id>.down.sql`) migrations from `dir`.
+    pub fn from_dir(pool: DbPool, dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref();
+        if !dir.exists() {
+            return Ok(Self::new(pool, Vec::new()));
+        }
+
+        let entries = fs::read_dir(dir).map_err(|err| {
+            DataError::Migration(format!(
+                "failed to read migrations directory {}: {err}",
+                dir.display()
+            ))
+        })?;
+
+        let mut pairs: BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> = BTreeMap::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| DataError::Migration(err.to_string()))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(id) = file_name.strip_suffix(".up.sql") {
+                let id = id.to_string();
+                pairs.entry(id).or_default().0 = Some(path);
+            } else if let Some(id) = file_name.strip_suffix(".down.sql") {
+                let id = id.to_string();
+                pairs.entry(id).or_default().1 = Some(path);
+            }
+        }
+
+        let mut migrations: Vec<Box<dyn Migration>> = Vec::new();
+        for (id, (up_path, down_path)) in pairs {
+            let Some(up_path) = up_path else {
+                continue;
+            };
+            let up_sql = fs::read_to_string(&up_path).map_err(|err| {
+                DataError::Migration(format!("failed to read {}: {err}", up_path.display()))
+            })?;
+            let down_sql = match down_path {
+                Some(path) => Some(fs::read_to_string(&path).map_err(|err| {
+                    DataError::Migration(format!("failed to read {}: {err}", path.display()))
+                })?),
+                None => None,
+            };
+            migrations.push(Box::new(SqlFileMigration {
+                id,
+                up_sql,
+                down_sql,
+            }));
+        }
+
+        Ok(Self::new(pool, migrations))
+    }
+
+    /// Returns the status (`applied: true/false`) of every migration known to this migrator.
+    pub async fn status(&self) -> Result<Vec<MigrationStatus>> {
+        let applied = self.applied_migrations().await?;
+        Ok(self
+            .migrations
+            .iter()
+            .map(|m| {
+                let id = m.id().to_string();
+                let is_applied = applied.iter().any(|a| a == &id);
+                MigrationStatus {
+                    id,
+                    applied: is_applied,
+                }
+            })
+            .collect())
+    }
+}
+
+/// Status of a migration in [`Migrator::status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrationStatus {
+    pub id: String,
+    pub applied: bool,
+}
+
+/// A SQL-file-backed [`Migration`] (`<id>.up.sql` / `<id>.down.sql`).
+pub struct SqlFileMigration {
+    id: String,
+    up_sql: String,
+    down_sql: Option<String>,
+}
+
+impl Migration for SqlFileMigration {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+        Box::pin(async move {
+            if !self.up_sql.trim().is_empty() {
+                schema.execute(&self.up_sql).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+        Box::pin(async move {
+            let Some(down_sql) = &self.down_sql else {
+                return Err(DataError::Migration(format!(
+                    "migration '{}' has no .down.sql file",
+                    self.id
+                )));
+            };
+            if !down_sql.trim().is_empty() {
+                schema.execute(down_sql).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Scaffolds a timestamped `<id>.up.sql` and `<id>.down.sql` pair in `dir`.
+pub fn scaffold_sql_migration(dir: impl AsRef<Path>, name: &str) -> Result<(PathBuf, PathBuf)> {
+    let dir = dir.as_ref();
+    fs::create_dir_all(dir).map_err(|err| {
+        DataError::Migration(format!(
+            "failed to create migrations directory {}: {err}",
+            dir.display()
+        ))
+    })?;
+
+    let sanitized: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches('_');
+    if sanitized.is_empty() {
+        return Err(DataError::Migration(
+            "migration name must contain alphanumeric characters".to_string(),
+        ));
+    }
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let id = format!("{ts}_{sanitized}");
+    let up_path = dir.join(format!("{id}.up.sql"));
+    let down_path = dir.join(format!("{id}.down.sql"));
+
+    fs::write(&up_path, format!("-- Migration {id} (up)\n")).map_err(|err| {
+        DataError::Migration(format!("failed to write {}: {err}", up_path.display()))
+    })?;
+    fs::write(&down_path, format!("-- Migration {id} (down)\n")).map_err(|err| {
+        DataError::Migration(format!("failed to write {}: {err}", down_path.display()))
+    })?;
+
+    Ok((up_path, down_path))
 }

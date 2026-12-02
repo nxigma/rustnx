@@ -45,6 +45,8 @@ enum Commands {
     Workspace(WorkspaceArgs),
     /// Manage inter-crate dependencies in the workspace
     Ref(RefArgs),
+    /// Manage SQL database migrations
+    Db(DbArgs),
 }
 
 #[derive(Debug, Args)]
@@ -226,6 +228,51 @@ struct RefArgs {
     command: RefCommand,
 }
 
+#[derive(Debug, Args)]
+struct DbArgs {
+    #[command(subcommand)]
+    command: DbCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum DbCommand {
+    /// Scaffold a new timestamped .up.sql / .down.sql migration pair
+    Add {
+        /// Migration name (e.g. create_orders)
+        name: String,
+        /// Migrations directory (defaults to ./migrations)
+        #[arg(short, long, default_value = "migrations")]
+        dir: PathBuf,
+    },
+    /// Apply all pending SQL migrations
+    Migrate {
+        /// Migrations directory (defaults to ./migrations)
+        #[arg(short, long, default_value = "migrations")]
+        dir: PathBuf,
+        /// Database connection URL (defaults to Database:ConnectionString in appsettings.json)
+        #[arg(short, long)]
+        connection: Option<String>,
+    },
+    /// Roll back the most recently applied SQL migration
+    Rollback {
+        /// Migrations directory (defaults to ./migrations)
+        #[arg(short, long, default_value = "migrations")]
+        dir: PathBuf,
+        /// Database connection URL (defaults to Database:ConnectionString in appsettings.json)
+        #[arg(short, long)]
+        connection: Option<String>,
+    },
+    /// Show applied and pending SQL migrations
+    Status {
+        /// Migrations directory (defaults to ./migrations)
+        #[arg(short, long, default_value = "migrations")]
+        dir: PathBuf,
+        /// Database connection URL (defaults to Database:ConnectionString in appsettings.json)
+        #[arg(short, long)]
+        connection: Option<String>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum RefCommand {
     /// Add a path dependency from one workspace package to another
@@ -276,6 +323,7 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Graph(args) => run_graph(args),
         Commands::Workspace(args) => run_workspace(args),
         Commands::Ref(args) => run_ref(args),
+        Commands::Db(args) => run_db(args),
     }
 }
 
@@ -726,4 +774,94 @@ fn resolve_path(cwd: &Path, path: PathBuf) -> PathBuf {
 fn absolute_path(path: &Path) -> Result<PathBuf> {
     let path = resolve_path(&current_dir()?, path.to_path_buf());
     Ok(path.canonicalize().unwrap_or(path))
+}
+
+fn run_db(args: DbArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+
+    match args.command {
+        DbCommand::Add { name, dir } => {
+            let migrations_dir = resolve_path(&cwd, dir);
+            let (up_path, down_path) = tsnx_data::scaffold_sql_migration(&migrations_dir, &name)?;
+            println!(
+                "Created migration:\n  {}\n  {}",
+                up_path.display(),
+                down_path.display()
+            );
+            Ok(0)
+        }
+        DbCommand::Migrate { dir, connection } => {
+            let migrations_dir = resolve_path(&cwd, dir);
+            let conn = resolve_connection_string(&cwd, connection)?;
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async move {
+                let pool =
+                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                let applied = migrator.migrate().await?;
+                if applied.is_empty() {
+                    println!("Database is up to date.");
+                } else {
+                    for id in applied {
+                        println!("Applied migration {id}");
+                    }
+                }
+                Ok::<_, anyhow::Error>(0)
+            })
+        }
+        DbCommand::Rollback { dir, connection } => {
+            let migrations_dir = resolve_path(&cwd, dir);
+            let conn = resolve_connection_string(&cwd, connection)?;
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async move {
+                let pool =
+                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                match migrator.rollback_last().await? {
+                    Some(id) => println!("Rolled back migration {id}"),
+                    None => println!("No applied migrations to roll back."),
+                }
+                Ok::<_, anyhow::Error>(0)
+            })
+        }
+        DbCommand::Status { dir, connection } => {
+            let migrations_dir = resolve_path(&cwd, dir);
+            let conn = resolve_connection_string(&cwd, connection)?;
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async move {
+                let pool =
+                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                let statuses = migrator.status().await?;
+                if statuses.is_empty() {
+                    println!("No migrations found in {}.", migrations_dir.display());
+                } else {
+                    for entry in statuses {
+                        let label = if entry.applied { "applied" } else { "pending" };
+                        println!("  [{label}] {}", entry.id);
+                    }
+                }
+                Ok::<_, anyhow::Error>(0)
+            })
+        }
+    }
+}
+
+fn resolve_connection_string(cwd: &Path, explicit: Option<String>) -> Result<String> {
+    if let Some(conn) = explicit {
+        return Ok(conn);
+    }
+
+    let builder = tsnx_hosting::HostApplicationBuilder::with_settings(
+        tsnx_hosting::HostApplicationBuilderSettings {
+            content_root_path: Some(cwd.to_path_buf()),
+            ..Default::default()
+        },
+    );
+
+    builder
+        .configuration
+        .get_string("Database:ConnectionString")
+        .or_else(|| builder.configuration.get_string("ConnectionStrings:Default"))
+        .context("no database connection string found; pass --connection <url> or set Database:ConnectionString in appsettings.json")
 }
