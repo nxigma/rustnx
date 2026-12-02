@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
 use http_body::Body;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Full};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -62,6 +62,7 @@ pub struct WebApplication {
 enum RouteResolution {
     Found(Handler),
     MethodNotAllowed(Vec<&'static str>),
+    Options(Vec<&'static str>),
     NotFound,
 }
 
@@ -95,6 +96,14 @@ impl WebApplication {
         self.map(Method::GET, path, handler)
     }
 
+    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    where
+        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.map(Method::HEAD, path, handler)
+    }
+
     pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
@@ -125,6 +134,14 @@ impl WebApplication {
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
         self.map(Method::DELETE, path, handler)
+    }
+
+    pub fn map_options<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    where
+        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.map(Method::OPTIONS, path, handler)
     }
 
     pub async fn run(self, addr: impl Into<SocketAddr>) -> WebResult<()> {
@@ -187,6 +204,7 @@ impl WebApplication {
         B::Error: std::fmt::Debug,
     {
         let (parts, body) = request.into_parts();
+        let is_head = parts.method == Method::HEAD;
 
         let body = match body.collect().await {
             Ok(collected) => collected.to_bytes(),
@@ -203,6 +221,7 @@ impl WebApplication {
             RouteMatch::MethodNotAllowed(allowed) => {
                 (RouteResolution::MethodNotAllowed(allowed), HashMap::new())
             }
+            RouteMatch::Options(allowed) => (RouteResolution::Options(allowed), HashMap::new()),
             RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new()),
         };
 
@@ -222,6 +241,7 @@ impl WebApplication {
                 match route {
                     RouteResolution::Found(handler) => handler(context).await,
                     RouteResolution::MethodNotAllowed(allowed) => Ok(method_not_allowed(allowed)),
+                    RouteResolution::Options(allowed) => Ok(options_response(allowed)),
                     RouteResolution::NotFound => Err(WebError::NotFound(format!(
                         "no route registered for {} {}",
                         context.method(),
@@ -233,9 +253,15 @@ impl WebApplication {
 
         let pipeline = compose(terminal, &self.middleware);
 
-        match pipeline(context).await {
+        let response = match pipeline(context).await {
             Ok(response) => response,
             Err(error) => error.into_response(),
+        };
+
+        if is_head {
+            without_body(response)
+        } else {
+            response
         }
     }
 
@@ -269,9 +295,23 @@ fn method_not_allowed(allowed: Vec<&'static str>) -> WebResponse {
         format!("allowed methods: {}", allowed.join(", ")),
     );
 
+    set_allow_header(&mut response, &allowed);
+    response
+}
+
+fn options_response(allowed: Vec<&'static str>) -> WebResponse {
+    let mut response = Results::status(StatusCode::NO_CONTENT);
+    set_allow_header(&mut response, &allowed);
+    response
+}
+
+fn set_allow_header(response: &mut WebResponse, allowed: &[&'static str]) {
     if let Ok(value) = header::HeaderValue::from_str(&allowed.join(", ")) {
         response.headers_mut().insert(header::ALLOW, value);
     }
+}
 
+fn without_body(mut response: WebResponse) -> WebResponse {
+    *response.body_mut() = Full::new(Bytes::new());
     response
 }

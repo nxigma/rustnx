@@ -54,6 +54,14 @@ impl<'a> RouteGroup<'a> {
         self.map(Method::GET, path, handler)
     }
 
+    pub fn map_head<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    where
+        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.map(Method::HEAD, path, handler)
+    }
+
     pub fn map_post<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
     where
         F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
@@ -76,6 +84,14 @@ impl<'a> RouteGroup<'a> {
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
         self.map(Method::PATCH, path, handler)
+    }
+
+    pub fn map_options<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
+    where
+        F: Fn(RequestContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.map(Method::OPTIONS, path, handler)
     }
 
     pub fn map_delete<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>

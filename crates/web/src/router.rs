@@ -29,16 +29,20 @@ pub enum RouterError {
 #[derive(Clone, Default)]
 struct MethodRoutes {
     get: Option<Handler>,
+    head: Option<Handler>,
     post: Option<Handler>,
     put: Option<Handler>,
     patch: Option<Handler>,
     delete: Option<Handler>,
+    options: Option<Handler>,
 }
 
 impl MethodRoutes {
     fn slot(&mut self, method: &Method) -> Option<&mut Option<Handler>> {
         if method == Method::GET {
             Some(&mut self.get)
+        } else if method == Method::HEAD {
+            Some(&mut self.head)
         } else if method == Method::POST {
             Some(&mut self.post)
         } else if method == Method::PUT {
@@ -47,6 +51,8 @@ impl MethodRoutes {
             Some(&mut self.patch)
         } else if method == Method::DELETE {
             Some(&mut self.delete)
+        } else if method == Method::OPTIONS {
+            Some(&mut self.options)
         } else {
             None
         }
@@ -55,6 +61,8 @@ impl MethodRoutes {
     fn handler(&self, method: &Method) -> Option<&Handler> {
         if method == Method::GET {
             self.get.as_ref()
+        } else if method == Method::HEAD {
+            self.head.as_ref()
         } else if method == Method::POST {
             self.post.as_ref()
         } else if method == Method::PUT {
@@ -63,6 +71,8 @@ impl MethodRoutes {
             self.patch.as_ref()
         } else if method == Method::DELETE {
             self.delete.as_ref()
+        } else if method == Method::OPTIONS {
+            self.options.as_ref()
         } else {
             None
         }
@@ -73,6 +83,9 @@ impl MethodRoutes {
 
         if self.get.is_some() {
             allowed.push("GET");
+        }
+        if self.head.is_some() || self.get.is_some() {
+            allowed.push("HEAD");
         }
         if self.post.is_some() {
             allowed.push("POST");
@@ -87,6 +100,7 @@ impl MethodRoutes {
             allowed.push("DELETE");
         }
 
+        allowed.push("OPTIONS");
         allowed
     }
 }
@@ -97,6 +111,7 @@ pub enum RouteMatch<'a> {
         params: HashMap<String, String>,
     },
     MethodNotAllowed(Vec<&'static str>),
+    Options(Vec<&'static str>),
     NotFound,
 }
 
@@ -148,7 +163,19 @@ impl Router {
             return RouteMatch::NotFound;
         };
 
-        let Some(handler) = routes.handler(method) else {
+        let handler = if method == Method::HEAD {
+            routes.head.as_ref().or(routes.get.as_ref())
+        } else if method == Method::OPTIONS {
+            routes.options.as_ref()
+        } else {
+            routes.handler(method)
+        };
+
+        let Some(handler) = handler else {
+            if method == Method::OPTIONS {
+                return RouteMatch::Options(routes.allowed());
+            }
+
             return RouteMatch::MethodNotAllowed(routes.allowed());
         };
 

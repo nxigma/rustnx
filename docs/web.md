@@ -57,13 +57,21 @@ for `404` and `405` responses.
 
 ## Routes
 
-- `map_get`, `map_post`, `map_put`, `map_patch`, and `map_delete` register
-  handlers.
+- `map_get`, `map_post`, `map_put`, `map_patch`, `map_delete`, `map_head`, and
+  `map_options` register handlers.
 - `:name` parameters are translated to `matchit` patterns and exposed through
   `RequestContext::param`.
 - `*rest` wildcards are also supported.
 - Unknown paths return `404`; known paths with an unregistered method return
   `405` with an `Allow` header.
+
+## HTTP Behavior
+
+- `HEAD` uses an explicit `HEAD` route when present, otherwise falls back to the
+  matching `GET` route. Response bodies are suppressed for `HEAD`.
+- `OPTIONS` on a known path returns `204 No Content` with an `Allow` header
+  unless an explicit `OPTIONS` route is registered.
+- `Allow` headers include `HEAD` for `GET` routes and always include `OPTIONS`.
 
 ## Route Groups
 

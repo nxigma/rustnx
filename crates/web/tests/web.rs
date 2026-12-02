@@ -74,7 +74,7 @@ async fn returns_method_not_allowed_with_allow_header() {
     let response = application().handle(request("PUT", "/echo", "")).await;
 
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers()["allow"], "POST");
+    assert_eq!(response.headers()["allow"], "POST, OPTIONS");
 }
 
 #[tokio::test]
