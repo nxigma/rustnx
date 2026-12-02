@@ -28,6 +28,7 @@ use crate::extract::EndpointHandler;
 use crate::filter::EndpointFilterRegistration;
 use crate::forwarded::{ForwardedHeadersOptions, forwarded_headers_middleware};
 use crate::group::RouteGroup;
+use crate::logging::{HttpLoggingOptions, http_logging_middleware};
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{
     Middleware, MiddlewareService, Next, boxed_middleware, compose, service_middleware,
@@ -368,6 +369,15 @@ impl WebApplication {
     pub fn use_forwarded_headers(&mut self) -> &mut Self {
         let options = self.forwarded_options.clone();
         self.middleware.push(forwarded_headers_middleware(options));
+        self
+    }
+
+    pub fn use_http_logging(&mut self) -> &mut Self {
+        self.use_http_logging_with(HttpLoggingOptions::default())
+    }
+
+    pub fn use_http_logging_with(&mut self, options: HttpLoggingOptions) -> &mut Self {
+        self.middleware.push(http_logging_middleware(options));
         self
     }
 

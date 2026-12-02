@@ -138,3 +138,32 @@ async fn global_middleware_runs_for_not_found() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(seen.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn http_logging_middleware_preserves_responses_and_skips_configured_paths() {
+    let mut app = WebApplication::builder().build();
+    app.use_http_logging_with(tsnx_web::HttpLoggingOptions {
+        include_query: true,
+        skip_paths: vec!["/health".to_string()],
+    });
+
+    app.map_get("/ok", || async { Results::text(StatusCode::OK, "ok") })
+        .unwrap();
+    app.map_get("/health", || async {
+        Results::text(StatusCode::OK, "healthy")
+    })
+    .unwrap();
+
+    assert_eq!(
+        app.handle(request("GET", "/ok?a=1")).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.handle(request("GET", "/health")).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.handle(request("GET", "/missing")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}

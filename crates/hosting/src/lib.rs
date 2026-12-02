@@ -2,6 +2,7 @@ pub mod config;
 pub mod di;
 pub mod error;
 pub mod host;
+pub mod logging;
 pub mod options;
 
 pub use config::{
@@ -19,5 +20,6 @@ pub use host::{
     HostApplicationBuilder, HostApplicationBuilderSettings, HostApplicationLifetime,
     HostEnvironment, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
 };
+pub use logging::{LoggingOptions, init_logging, init_logging_from_config};
 pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
 pub use tokio_util::sync::CancellationToken;
