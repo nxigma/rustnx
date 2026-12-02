@@ -1,0 +1,37 @@
+<p align="center">
+  <img src="./assets/logo.png" alt="TSNX Logo" width="140" />
+</p>
+
+<h1 align="center">TSNX</h1>
+
+<p align="center">
+  <strong>Enterprise Web Application Framework and Modular Workspace System for Rust</strong>
+</p>
+
+<p align="center">
+  <a href="https://crates.io/crates/tsnx-web"><img src="https://img.shields.io/crates/v/tsnx-web?color=2563eb&label=crates.io" alt="crates.io version" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb.svg" alt="License: MIT" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.80.0-047857" alt="Rust Version" /></a>
+  <img src="https://img.shields.io/badge/status-experimental-d97706.svg" alt="Status: Experimental" />
+  <img src="https://img.shields.io/badge/OpenAPI-3.1-4d7c0f.svg" alt="OpenAPI 3.1" />
+  <img src="https://img.shields.io/badge/UI-Scalar-4f46e5.svg" alt="Scalar UI" />
+</p>
+
+<p align="center">
+  <a href="./docs/quick-start.md"><strong>Explore Official Documentation &amp; Quick Start &rarr;</strong></a>
+</p>
+
+---
+
+## Overview
+
+TSNX is a backend application framework and workspace orchestration system designed for building structured, maintainable, and high-throughput services in Rust.
+
+### Core Architectural Pillars
+
+- **Modular Workspace System**: Cargo workspaces with DAG-driven incremental compilation, strict crate boundary enforcement, and structured inter-crate dependency wiring.
+- **Enterprise Dependency Injection**: Structured lifetime semantics (`Singleton`, `Scoped`, `Transient`) with isolated per-request lifecycles, circular dependency diagnostics, and deterministic reverse-order drop/cleanup.
+- **High-Performance Web API**: Layered middleware pipeline, hierarchical route grouping, declarative parameter extraction with compile-time type safety, and RFC 7807 Problem Details error handling.
+- **Integrated API Documentation**: First-class OpenAPI 3.1 metadata extraction (`tsnx-openapi`) and embedded, zero-configuration interactive reference documentation powered by Scalar (`tsnx-scalar`).
+- **Coordinated Lifecycle & Resilience**: Predictable graceful shutdown orchestration, asynchronous cooperative cancellation via `CancellationToken`, and request execution deadline enforcement.
+- **Unified Developer Tooling**: Comprehensive command-line interface for project scaffolding, compilation, execution, testing, and continuous watch-mode development.
