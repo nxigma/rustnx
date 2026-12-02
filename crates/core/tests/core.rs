@@ -50,6 +50,29 @@ fn creates_library_project() {
 }
 
 #[test]
+fn creates_webapi_project() {
+    let temp = tempdir().unwrap();
+    let target = temp.path().join("orders-api");
+
+    create_project(CreateProjectOptions {
+        name: "orders-api".to_string(),
+        template: ProjectTemplate::WebApi,
+        target_dir: target.clone(),
+        workspace_root: None,
+    })
+    .unwrap();
+
+    let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("tsnx-web"));
+    assert!(manifest.contains("tsnx-hosting"));
+    assert!(target.join("appsettings.json").is_file());
+
+    let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("WebApplication::builder_with_args"));
+    assert!(main_rs.contains("Hello from orders-api!"));
+}
+
+#[test]
 fn rejects_non_empty_target() {
     let temp = tempdir().unwrap();
     let target = temp.path().join("existing");

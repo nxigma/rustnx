@@ -38,7 +38,7 @@ enum Commands {
 #[derive(Debug, Args)]
 struct NewArgs {
     /// Project template
-    #[arg(value_parser = ["console", "library", "lib"])]
+    #[arg(value_parser = ["console", "library", "lib", "webapi", "web"])]
     template: String,
 
     /// Project name
@@ -192,7 +192,7 @@ fn run_new(args: NewArgs) -> Result<i32> {
     }
 
     match template {
-        ProjectTemplate::Console => {
+        ProjectTemplate::Console | ProjectTemplate::WebApi => {
             println!("\nNext steps:\n  cd {}\n  cargo run", created.display());
         }
         ProjectTemplate::Library => {
