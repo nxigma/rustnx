@@ -89,3 +89,5 @@ Run the bundled example with `cargo run -p tsnx-web --example hello`.
 - [Configuration](./docs/configuration.md)
 - [Options Pattern](./docs/options.md)
 - [Hosted Services & Lifecycle](./docs/hosted-services.md)
+- [Logging](./docs/logging.md)
+- [Health Checks](./docs/health-checks.md)
