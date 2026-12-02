@@ -1,6 +1,7 @@
 pub mod config;
 pub mod di;
 pub mod error;
+pub mod options;
 
 pub use config::{
     CommandLineConfigurationProvider, Configuration, ConfigurationProvider, ConfigurationSection,
@@ -12,4 +13,5 @@ pub use di::{
     ServiceLifetime, ServiceProvider, ServiceProviderOptions, Token, create_token,
 };
 pub use error::{DiError, Result};
+pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
 pub use tokio_util::sync::CancellationToken;
