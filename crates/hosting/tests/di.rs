@@ -1,8 +1,11 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tsnx_hosting::{DiError, ServiceCollection, ServiceProvider};
+use tsnx_hosting::{
+    AsyncDispose, DiError, DisposeFuture, ServiceCollection, ServiceInstaller, ServiceProvider,
+    ServiceProviderOptions, create_token,
+};
 
 #[derive(Debug)]
 struct Singleton {
@@ -208,4 +211,164 @@ fn circular_dependency_is_detected() {
     };
 
     assert!(matches!(error, DiError::CircularDependency(_)));
+}
+
+#[test]
+fn multi_registration_supports_get_last_and_get_all() {
+    let mut services = ServiceCollection::new();
+    services.add_instance(Singleton { value: 1 });
+    services.add_instance(Singleton { value: 2 });
+    services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(EnglishGreeter)));
+
+    struct FrenchGreeter;
+    impl Greeter for FrenchGreeter {
+        fn greet(&self) -> &'static str {
+            "bonjour"
+        }
+    }
+    services.add_singleton_arc::<dyn Greeter, _>(|_| Ok(Arc::new(FrenchGreeter)));
+
+    let provider = services.build();
+
+    assert_eq!(provider.get::<Singleton>().unwrap().value, 2);
+    let all_values: Vec<u8> = provider
+        .get_all::<Singleton>()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.value)
+        .collect();
+    assert_eq!(all_values, vec![1, 2]);
+
+    assert_eq!(
+        provider.get_arc::<dyn Greeter>().unwrap().greet(),
+        "bonjour"
+    );
+    let greetings: Vec<&str> = provider
+        .get_all_arc::<dyn Greeter>()
+        .unwrap()
+        .into_iter()
+        .map(|g| g.greet())
+        .collect();
+    assert_eq!(greetings, vec!["hello", "bonjour"]);
+
+    assert!(provider.get_optional::<Scoped>().unwrap().is_none());
+}
+
+#[test]
+fn tokens_and_service_installers_isolate_registrations() {
+    let primary = create_token::<String>("PrimaryConn");
+    let replica = create_token::<String>("ReplicaConn");
+    let missing = create_token::<String>("Missing");
+
+    struct DatabaseInstaller;
+    impl ServiceInstaller for DatabaseInstaller {
+        fn install(self, services: &mut ServiceCollection) {
+            services.add_singleton(|_| Ok(Singleton { value: 99 }));
+        }
+    }
+
+    let mut services = ServiceCollection::new();
+    services.install(DatabaseInstaller);
+    services.add_token_instance(primary, "postgres://primary".to_string());
+    services.add_token_singleton(replica, |_| Ok("postgres://replica-1".to_string()));
+    services.add_token_singleton(replica, |_| Ok("postgres://replica-2".to_string()));
+
+    let provider = services.build();
+
+    assert_eq!(provider.get::<Singleton>().unwrap().value, 99);
+    assert_eq!(*provider.get_token(primary).unwrap(), "postgres://primary");
+    assert_eq!(
+        *provider.get_token(replica).unwrap(),
+        "postgres://replica-2"
+    );
+    assert_eq!(
+        provider
+            .get_token_all(replica)
+            .unwrap()
+            .into_iter()
+            .map(|s| (*s).clone())
+            .collect::<Vec<_>>(),
+        vec!["postgres://replica-1", "postgres://replica-2"]
+    );
+    assert!(provider.get_token_optional(missing).unwrap().is_none());
+}
+
+#[test]
+fn validate_on_build_detects_captive_dependency_eagerly() {
+    let mut services = ServiceCollection::new();
+    services.add_scoped(|_| Ok(Scoped));
+    services.add_singleton(|ctx| {
+        let _ = ctx.get::<Scoped>()?;
+        Ok(Singleton { value: 1 })
+    });
+
+    let err = match services.build_with_options(ServiceProviderOptions {
+        validate_on_build: true,
+    }) {
+        Ok(_) => panic!("validate_on_build should fail on captive dependency"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, DiError::CaptiveDependency { .. }));
+}
+
+#[tokio::test]
+async fn async_dispose_runs_in_reverse_creation_order_and_blocks_after_disposal() {
+    struct Resource {
+        name: &'static str,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl AsyncDispose for Resource {
+        fn dispose(&self) -> DisposeFuture<'_> {
+            Box::pin(async move {
+                self.log.lock().unwrap().push(self.name);
+                Ok(())
+            })
+        }
+    }
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut services = ServiceCollection::new();
+
+    let log_s = log.clone();
+    services.add_singleton_disposable(move |_| {
+        Ok(Resource {
+            name: "singleton",
+            log: log_s.clone(),
+        })
+    });
+
+    let log_sc = log.clone();
+    services.add_scoped_disposable(move |_| {
+        Ok(Resource {
+            name: "scoped",
+            log: log_sc.clone(),
+        })
+    });
+
+    let log_tr = log.clone();
+    services.add_transient_disposable(move |_| {
+        Ok(Resource {
+            name: "transient",
+            log: log_tr.clone(),
+        })
+    });
+
+    let root = services.build();
+    let scope = root.create_scope();
+
+    let _ = scope.get_all::<Resource>().unwrap();
+    scope.dispose().await.unwrap();
+
+    // Scope owns scoped + transient (in reverse order: transient, then scoped)
+    assert_eq!(*log.lock().unwrap(), vec!["transient", "scoped"]);
+    assert!(matches!(scope.get::<Resource>(), Err(DiError::Disposed)));
+
+    // Root still owns singleton until root.dispose()
+    root.dispose().await.unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["transient", "scoped", "singleton"]
+    );
+    assert!(matches!(root.get::<Resource>(), Err(DiError::Disposed)));
 }

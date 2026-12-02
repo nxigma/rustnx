@@ -20,6 +20,12 @@ pub enum DiError {
 
     #[error("service {0} was resolved with an unexpected concrete type")]
     TypeMismatch(&'static str),
+
+    #[error("service provider has already been disposed")]
+    Disposed,
+
+    #[error("one or more errors occurred while disposing services: {0}")]
+    DisposeFailed(String),
 }
 
 pub type Result<T> = std::result::Result<T, DiError>;
