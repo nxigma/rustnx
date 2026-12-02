@@ -7,6 +7,7 @@ pub mod extract;
 pub mod filter;
 pub mod forwarded;
 pub mod group;
+pub mod logging;
 pub mod metadata;
 pub mod middleware;
 pub mod problem;
@@ -33,6 +34,7 @@ pub use extract::{
 pub use filter::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
 pub use forwarded::{ForwardedHeaders, ForwardedHeadersOptions, is_ip_in_cidr, is_proxy_trusted};
 pub use group::RouteGroup;
+pub use logging::{HttpLoggingOptions, http_logging_middleware};
 pub use metadata::{
     AcceptsMetadata, MetadataValue, PROBLEM_JSON_CONTENT_TYPE, ParameterSource, ProblemDetails,
     ProducesMetadata, RequestBindingMetadata, RouteHandlerBuilder, RouteMetadata, SchemaMetadata,

@@ -15,6 +15,7 @@ use crate::config::{
 };
 use crate::di::{ResolveContext, ServiceCollection, ServiceProvider, ServiceProviderOptions};
 use crate::error::{DiError, Result};
+use crate::logging::{LoggingOptions, init_logging};
 use crate::options::{Options, OptionsServiceCollectionExt, StartupValidator};
 
 /// Boxed future returned by [`HostedService`] lifecycle methods.
@@ -403,6 +404,10 @@ impl HostApplicationBuilder {
     /// Builds the [`Host`] after registering core host services and validating DI registrations.
     pub fn build(mut self) -> Result<Host> {
         let lifetime = HostApplicationLifetime::new();
+        let logging_options = LoggingOptions::from_configuration(&self.configuration);
+        let _ = init_logging(&logging_options);
+
+        self.services.add_instance(logging_options);
         self.services.add_instance(self.configuration.clone());
         self.services.add_instance(self.environment.clone());
         self.services.add_instance(lifetime.clone());
