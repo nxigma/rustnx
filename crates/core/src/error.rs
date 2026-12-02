@@ -52,6 +52,12 @@ pub enum Error {
 
     #[error("dependency cycle detected: {0}")]
     DependencyCycle(String),
+
+    #[error("package {0:?} not found in workspace")]
+    PackageNotFound(String),
+
+    #[error("invalid package reference: {0}")]
+    InvalidReference(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

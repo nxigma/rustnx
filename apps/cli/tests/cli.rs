@@ -151,3 +151,66 @@ fn new_with_relative_path_registers_workspace_member() {
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("apps/domain"));
 }
+
+#[test]
+fn workspace_init_and_ref_workflow() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    let init_out = tsnx()
+        .current_dir(root)
+        .args(["workspace", "init"])
+        .output()
+        .unwrap();
+    assert!(
+        init_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+
+    assert!(
+        tsnx()
+            .current_dir(root)
+            .args(["new", "library", "domain", "--path", "crates/domain"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        tsnx()
+            .current_dir(root)
+            .args(["new", "console", "api", "--path", "apps/api"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let add_ref = tsnx()
+        .current_dir(root)
+        .args(["ref", "add", "domain", "--project", "api"])
+        .output()
+        .unwrap();
+    assert!(
+        add_ref.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add_ref.stderr)
+    );
+
+    let list_ref = tsnx()
+        .current_dir(root)
+        .args(["ref", "list", "api"])
+        .output()
+        .unwrap();
+    assert!(list_ref.status.success());
+    let stdout = String::from_utf8_lossy(&list_ref.stdout);
+    assert!(stdout.contains("domain"));
+
+    let remove_ref = tsnx()
+        .current_dir(root)
+        .args(["ref", "remove", "domain", "--project", "api"])
+        .output()
+        .unwrap();
+    assert!(remove_ref.status.success());
+}

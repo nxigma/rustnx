@@ -33,6 +33,8 @@ enum Commands {
     Graph(GraphArgs),
     /// Manage the Cargo workspace
     Workspace(WorkspaceArgs),
+    /// Manage inter-crate dependencies in the workspace
+    Ref(RefArgs),
 }
 
 #[derive(Debug, Args)]
@@ -132,12 +134,57 @@ struct WorkspaceArgs {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
+    /// Initialize a new Cargo workspace manifest
+    Init {
+        /// Directory to initialize (defaults to current directory)
+        #[arg(short, long)]
+        path: Option<PathBuf>,
+        /// Initial member globs or paths
+        #[arg(short, long)]
+        members: Vec<String>,
+    },
     /// List workspace packages
     List,
     /// Add a package directory to the workspace
     Add {
         /// Path to the package directory
         path: PathBuf,
+    },
+    /// Remove a package directory from [workspace].members
+    Remove {
+        /// Path to the package directory
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct RefArgs {
+    #[command(subcommand)]
+    command: RefCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum RefCommand {
+    /// Add a path dependency from one workspace package to another
+    Add {
+        /// Target package name to reference
+        target: String,
+        /// Source package name (defaults to package in current directory)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Remove a dependency from a workspace package
+    Remove {
+        /// Target package name to remove
+        target: String,
+        /// Source package name (defaults to package in current directory)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// List dependencies of a workspace package
+    List {
+        /// Package name (defaults to package in current directory)
+        project: Option<String>,
     },
 }
 
@@ -162,6 +209,7 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Clean(args) => run_clean(args),
         Commands::Graph(args) => run_graph(args),
         Commands::Workspace(args) => run_workspace(args),
+        Commands::Ref(args) => run_ref(args),
     }
 }
 
@@ -173,10 +221,7 @@ fn run_new(args: NewArgs) -> Result<i32> {
         None => cwd.join(&args.name),
     };
 
-    let workspace_root = Workspace::discover(&cwd)
-        .ok()
-        .filter(Workspace::is_workspace)
-        .map(|workspace| workspace.root().to_path_buf());
+    let workspace_root = find_enclosing_workspace_root(&cwd);
 
     let created = create_project(CreateProjectOptions {
         name: args.name.clone(),
@@ -301,10 +346,22 @@ fn run_graph(args: GraphArgs) -> Result<i32> {
 
 fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
     let cwd = current_dir()?;
+
+    if let WorkspaceCommand::Init { path, members } = args.command {
+        let root = match path {
+            Some(path) => resolve_path(&cwd, path),
+            None => cwd,
+        };
+        let manifest = tsnx_core::manifest::init_workspace(&root, &members)?;
+        println!("Initialized Cargo workspace at {}", manifest.display());
+        return Ok(0);
+    }
+
     let workspace = Workspace::discover(&cwd)
         .context("no Cargo workspace found; run this command inside a workspace")?;
 
     match args.command {
+        WorkspaceCommand::Init { .. } => unreachable!(),
         WorkspaceCommand::List => {
             println!(
                 "Workspace: {} ({})",
@@ -358,7 +415,93 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
 
             Ok(0)
         }
+        WorkspaceCommand::Remove { path } => {
+            if !workspace.is_workspace() {
+                bail!(
+                    "{} is not a Cargo workspace; add a [workspace] table to Cargo.toml first",
+                    workspace.root().display()
+                );
+            }
+
+            let member = absolute_path(&path)?;
+            match tsnx_core::manifest::remove_workspace_member(workspace.root(), &member)? {
+                tsnx_core::manifest::RemoveMemberResult::Removed(member) => {
+                    println!("Removed {member} from the workspace.");
+                }
+                tsnx_core::manifest::RemoveMemberResult::NotPresent(member) => {
+                    println!("{member} is not listed in [workspace].members.");
+                }
+            }
+            Ok(0)
+        }
     }
+}
+
+fn run_ref(args: RefArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let workspace = Workspace::discover(&cwd)
+        .context("no Cargo workspace found; run this command inside a workspace")?;
+
+    let resolve_project = |project: Option<&str>| -> Result<String> {
+        if let Some(name) = project {
+            return Ok(name.to_string());
+        }
+        workspace
+            .package_for_dir(&cwd)
+            .map(|pkg| pkg.name.to_string())
+            .context("could not infer package from current directory; pass --project <name>")
+    };
+
+    match args.command {
+        RefCommand::Add { target, project } => {
+            let from = resolve_project(project.as_deref())?;
+            if workspace.add_reference(&from, &target)? {
+                println!("Added reference {from} -> {target}");
+            } else {
+                println!("{from} already references {target}");
+            }
+            Ok(0)
+        }
+        RefCommand::Remove { target, project } => {
+            let from = resolve_project(project.as_deref())?;
+            if workspace.remove_reference(&from, &target)? {
+                println!("Removed reference {from} -> {target}");
+            } else {
+                println!("{from} does not reference {target}");
+            }
+            Ok(0)
+        }
+        RefCommand::List { project } => {
+            let name = resolve_project(project.as_deref())?;
+            let package = workspace
+                .package(&name)
+                .with_context(|| format!("package {name:?} not found in workspace"))?;
+            let deps = tsnx_core::manifest::list_dependencies(package.manifest_path.as_std_path())?;
+
+            println!("References for {name}:");
+            if deps.is_empty() {
+                println!("  (none)");
+            } else {
+                for (dep, path) in deps {
+                    match path {
+                        Some(path) => println!("  {dep} (path = {path})"),
+                        None => println!("  {dep}"),
+                    }
+                }
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn find_enclosing_workspace_root(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find_map(|dir| {
+        let manifest = dir.join("Cargo.toml");
+        tsnx_core::manifest::has_workspace_table(&manifest)
+            .ok()
+            .filter(|has_ws| *has_ws)
+            .map(|_| dir.to_path_buf())
+    })
 }
 
 fn current_dir() -> Result<PathBuf> {

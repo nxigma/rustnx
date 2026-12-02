@@ -149,4 +149,71 @@ impl Workspace {
 
         DependencyGraph::new(nodes, edges, names, paths)
     }
+
+    pub fn add_reference(&self, from_package: &str, target_package: &str) -> Result<bool> {
+        if from_package == target_package {
+            return Err(Error::InvalidReference(format!(
+                "package {from_package:?} cannot reference itself"
+            )));
+        }
+
+        let from = self
+            .package(from_package)
+            .ok_or_else(|| Error::PackageNotFound(from_package.to_string()))?;
+        let target = self
+            .package(target_package)
+            .ok_or_else(|| Error::PackageNotFound(target_package.to_string()))?;
+
+        let graph = self.graph()?;
+        if reaches(&graph, target_package, from_package) {
+            return Err(Error::DependencyCycle(format!(
+                "{from_package} -> {target_package}"
+            )));
+        }
+
+        let target_dir = target
+            .manifest_path
+            .parent()
+            .map(|p| p.as_std_path())
+            .ok_or_else(|| {
+                Error::MissingPackageManifest(target.manifest_path.as_std_path().to_path_buf())
+            })?;
+
+        manifest::add_path_dependency(
+            from.manifest_path.as_std_path(),
+            target.name.as_ref(),
+            target_dir,
+        )
+    }
+
+    pub fn remove_reference(&self, from_package: &str, target_package: &str) -> Result<bool> {
+        let from = self
+            .package(from_package)
+            .ok_or_else(|| Error::PackageNotFound(from_package.to_string()))?;
+        let target_name = self
+            .package(target_package)
+            .map(|p| p.name.as_ref())
+            .unwrap_or(target_package);
+
+        manifest::remove_path_dependency(from.manifest_path.as_std_path(), target_name)
+    }
+}
+
+fn reaches(graph: &DependencyGraph, start: &str, goal: &str) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = vec![start.to_string()];
+
+    while let Some(current) = stack.pop() {
+        if current == goal {
+            return true;
+        }
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        for dep in graph.dependencies(&current) {
+            stack.push(dep);
+        }
+    }
+
+    false
 }
