@@ -13,6 +13,7 @@ use crate::filter::{
     EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
 };
 pub use crate::problem::{PROBLEM_JSON_CONTENT_TYPE, ProblemDetails};
+use crate::rate_limit::RateLimitEndpointMetadata;
 use crate::response::WebResponse;
 use crate::router::RouteId;
 
@@ -490,6 +491,18 @@ impl<'a> RouteHandlerBuilder<'a> {
 
     pub fn disable_cors(&mut self) -> &mut Self {
         self.with_typed_metadata(CorsEndpointMetadata::Disabled)
+    }
+
+    pub fn require_rate_limiting(&mut self) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Enabled(None))
+    }
+
+    pub fn require_rate_limiting_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Enabled(Some(policy_name.into())))
+    }
+
+    pub fn disable_rate_limiting(&mut self) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Disabled)
     }
 }
 

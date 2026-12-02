@@ -18,6 +18,7 @@ use crate::metadata::{
 use crate::middleware::{
     Middleware, MiddlewareService, Next, boxed_middleware, service_middleware,
 };
+use crate::rate_limit::RateLimitEndpointMetadata;
 use crate::response::WebResponse;
 
 pub struct RouteGroup<'a> {
@@ -199,6 +200,18 @@ impl<'a> RouteGroup<'a> {
 
     pub fn disable_cors(&mut self) -> &mut Self {
         self.with_typed_metadata(CorsEndpointMetadata::Disabled)
+    }
+
+    pub fn require_rate_limiting(&mut self) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Enabled(None))
+    }
+
+    pub fn require_rate_limiting_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Enabled(Some(policy_name.into())))
+    }
+
+    pub fn disable_rate_limiting(&mut self) -> &mut Self {
+        self.with_typed_metadata(RateLimitEndpointMetadata::Disabled)
     }
 
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {

@@ -10,6 +10,7 @@ pub mod group;
 pub mod metadata;
 pub mod middleware;
 pub mod problem;
+pub mod rate_limit;
 pub mod response;
 pub mod router;
 
@@ -39,6 +40,11 @@ pub use metadata::{
 pub use middleware::{Middleware, MiddlewareService, Next};
 pub use problem::{
     ExceptionHandler, ExceptionHandlerFuture, ExceptionHandlerOptions, ProblemDetailsOptions,
+};
+pub use rate_limit::{
+    ConcurrencyLimiter, ConcurrencyOptions, FixedWindowLimiter, FixedWindowOptions, RateLimitLease,
+    RateLimitPolicy, RateLimiter, RateLimiterOptions, SlidingWindowLimiter, SlidingWindowOptions,
+    TokenBucketLimiter, TokenBucketOptions,
 };
 pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};

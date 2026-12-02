@@ -32,6 +32,7 @@ use crate::problem::{
     ClosureExceptionHandler, ExceptionHandler, ExceptionHandlerOptions, ExceptionHandlerPipeline,
     ExceptionHandlerRegistration, ProblemDetailsOptions,
 };
+use crate::rate_limit::{RateLimiterOptions, rate_limiter_middleware};
 use crate::response::{Results, WebBody, WebResponse};
 use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 
@@ -59,6 +60,7 @@ pub struct WebApplicationBuilder {
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
     forwarded_options: ForwardedHeadersOptions,
+    rate_limiter_options: RateLimiterOptions,
     problem_options: ProblemDetailsOptions,
     exception_options: ExceptionHandlerOptions,
     exception_handlers: Vec<ExceptionHandlerRegistration>,
@@ -77,6 +79,7 @@ impl WebApplicationBuilder {
             server_options: HttpServerOptions::default(),
             cors_options: CorsOptions::new(),
             forwarded_options: ForwardedHeadersOptions::default(),
+            rate_limiter_options: RateLimiterOptions::new(),
             problem_options: ProblemDetailsOptions::default(),
             exception_options: ExceptionHandlerOptions::default(),
             exception_handlers: Vec::new(),
@@ -108,6 +111,14 @@ impl WebApplicationBuilder {
         F: FnOnce(&mut ForwardedHeadersOptions),
     {
         configure(&mut self.forwarded_options);
+        self
+    }
+
+    pub fn add_rate_limiter<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut RateLimiterOptions),
+    {
+        configure(&mut self.rate_limiter_options);
         self
     }
 
@@ -166,6 +177,7 @@ impl WebApplicationBuilder {
             server_options: self.server_options,
             cors_options: self.cors_options,
             forwarded_options: self.forwarded_options,
+            rate_limiter_options: self.rate_limiter_options,
             problem_options: self.problem_options,
             exception_pipeline: ExceptionHandlerPipeline::new(
                 self.exception_handlers,
@@ -183,6 +195,7 @@ pub struct WebApplication {
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
     forwarded_options: ForwardedHeadersOptions,
+    rate_limiter_options: RateLimiterOptions,
     problem_options: ProblemDetailsOptions,
     exception_pipeline: ExceptionHandlerPipeline,
 }
@@ -266,6 +279,12 @@ impl WebApplication {
     pub fn use_forwarded_headers(&mut self) -> &mut Self {
         let options = self.forwarded_options.clone();
         self.middleware.push(forwarded_headers_middleware(options));
+        self
+    }
+
+    pub fn use_rate_limiter(&mut self) -> &mut Self {
+        let options = self.rate_limiter_options.clone();
+        self.middleware.push(rate_limiter_middleware(options));
         self
     }
 
