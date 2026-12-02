@@ -16,8 +16,8 @@ jsonwebtoken = "9.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
-tsnx-hosting = { version = "0.3.0", path = "../hosting" }
-tsnx-web = { version = "0.3.0", path = "../web" }
+tsnx-hosting = { version = "0.4.0", path = "../hosting" }
+tsnx-web = { version = "0.4.0", path = "../web" }
 
 [dev-dependencies]
 bytes = "1.12.2"
