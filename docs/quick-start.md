@@ -75,3 +75,5 @@ cargo run -p tsnx-web --example hello
 - Explore [Routing & Endpoints](./routing.md) and [Route Groups](./route-groups.md)
 - Learn typed request extraction in [Declarative Binding (`From*`)](./declarative-binding.md)
 - Configure DI lifetimes in [Dependency Injection](./dependency-injection.md)
+- Load layered settings in [Configuration](./configuration.md) and [Options Pattern](./options.md)
+- Run background workers and graceful shutdown in [Hosted Services & Lifecycle](./hosted-services.md)

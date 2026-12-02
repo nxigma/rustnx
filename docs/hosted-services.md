@@ -44,3 +44,32 @@ async fn main() -> Result<()> {
 ## `BackgroundService` Error Behavior
 
 By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` returned from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors.
+
+## `WebApplication` Integration
+
+`WebApplicationBuilder` is backed by `HostApplicationBuilder`, and `WebServer` coordinates the full `Host` lifecycle around the HTTP server:
+
+```rust
+use tsnx_hosting::{HostServiceCollectionExt, OptionsServiceCollectionExt};
+use tsnx_web::WebApplication;
+
+let mut builder = WebApplication::builder_with_args(std::env::args().skip(1));
+let env_name = builder.environment().environment_name.clone();
+let port = builder
+    .configuration()
+    .get_string("Server:Port")
+    .and_then(|p| p.parse::<u16>().ok())
+    .unwrap_or(3000);
+
+builder
+    .services()
+    .add_options::<ServerOptions>()
+    .bind_configuration("Server")
+    .validate_on_start();
+builder.services().add_background_service(|_| Ok(Worker));
+
+let mut app = builder.try_build()?;
+// `run()` / `bind().await?.run()` runs Host::start(), serves HTTP requests,
+// and runs Host::stop() + AsyncDispose on shutdown.
+app.run(([127, 0, 0, 1], port)).await?;
+```
