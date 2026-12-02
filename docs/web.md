@@ -39,6 +39,22 @@ Run the bundled example:
 cargo run -p tsnx-web --example hello
 ```
 
+## Middleware
+
+Register middleware with `use_middleware`. The first middleware registered runs
+first and wraps the rest of the pipeline:
+
+```rust
+app.use_middleware(|context, next| async move {
+    println!("--> {} {}", context.method(), context.path());
+    next.run(context).await
+});
+```
+
+Middleware can short-circuit by returning a response without calling `next`, or
+inspect and modify the response returned by `next`. Global middleware also runs
+for `404` and `405` responses.
+
 ## Routes
 
 - `map_get`, `map_post`, `map_put`, `map_patch`, and `map_delete` register

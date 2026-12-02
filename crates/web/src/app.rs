@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use tsnx_hosting::{CancellationToken, ServiceCollection, ServiceProvider};
 
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};
+use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::{Results, WebResponse};
 use crate::router::{Handler, RouteMatch, Router};
 
@@ -43,6 +45,7 @@ impl WebApplicationBuilder {
         WebApplication {
             services: ServiceProvider::new(self.services),
             router: Router::new(),
+            middleware: Vec::new(),
         }
     }
 }
@@ -51,6 +54,14 @@ impl WebApplicationBuilder {
 pub struct WebApplication {
     services: ServiceProvider,
     router: Router,
+    middleware: Vec<Middleware>,
+}
+
+#[derive(Clone)]
+enum RouteResolution {
+    Found(Handler),
+    MethodNotAllowed(Vec<&'static str>),
+    NotFound,
 }
 
 impl WebApplication {
@@ -60,6 +71,15 @@ impl WebApplication {
 
     pub fn services(&self) -> &ServiceProvider {
         &self.services
+    }
+
+    pub fn use_middleware<F, Fut>(&mut self, middleware: F) -> &mut Self
+    where
+        F: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
+    {
+        self.middleware.push(boxed_middleware(middleware));
+        self
     }
 
     pub fn map_get<F, Fut>(&mut self, path: &str, handler: F) -> WebResult<&mut Self>
@@ -171,19 +191,14 @@ impl WebApplication {
             }
         };
 
-        let (handler, params) = match self.router.route(&parts.method, parts.uri.path()) {
-            RouteMatch::Found { handler, params } => (handler.clone(), params),
+        let (route, params) = match self.router.route(&parts.method, parts.uri.path()) {
+            RouteMatch::Found { handler, params } => {
+                (RouteResolution::Found(handler.clone()), params)
+            }
             RouteMatch::MethodNotAllowed(allowed) => {
-                return method_not_allowed(allowed);
+                (RouteResolution::MethodNotAllowed(allowed), HashMap::new())
             }
-            RouteMatch::NotFound => {
-                return WebError::NotFound(format!(
-                    "no route registered for {} {}",
-                    parts.method,
-                    parts.uri.path()
-                ))
-                .into_response();
-            }
+            RouteMatch::NotFound => (RouteResolution::NotFound, HashMap::new()),
         };
 
         let context = RequestContext::new(
@@ -195,7 +210,25 @@ impl WebApplication {
             self.services.create_scope(),
         );
 
-        match handler(context).await {
+        let terminal: Handler = Arc::new(move |context| {
+            let route = route.clone();
+
+            Box::pin(async move {
+                match route {
+                    RouteResolution::Found(handler) => handler(context).await,
+                    RouteResolution::MethodNotAllowed(allowed) => Ok(method_not_allowed(allowed)),
+                    RouteResolution::NotFound => Err(WebError::NotFound(format!(
+                        "no route registered for {} {}",
+                        context.method(),
+                        context.path()
+                    ))),
+                }
+            })
+        });
+
+        let pipeline = compose(terminal, &self.middleware);
+
+        match pipeline(context).await {
             Ok(response) => response,
             Err(error) => error.into_response(),
         }
@@ -208,11 +241,19 @@ impl WebApplication {
     {
         let handler: Handler = Arc::new(move |context| Box::pin(handler(context)));
 
+        self.register(method, path, handler)?;
+        Ok(self)
+    }
+
+    pub(crate) fn register(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: Handler,
+    ) -> WebResult<()> {
         self.router
             .add(method, path, handler)
-            .map_err(|error| WebError::Internal(error.to_string()))?;
-
-        Ok(self)
+            .map_err(|error| WebError::Internal(error.to_string()))
     }
 }
 
