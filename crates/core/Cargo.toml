@@ -1,5 +1,6 @@
 [package]
 name = "tsnx-core"
+description = "Workspace discovery, dependency graph, and project scaffolding core for TSNX"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

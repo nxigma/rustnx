@@ -1,5 +1,6 @@
 [package]
 name = "tsnx-web"
+description = "HTTP web application framework with routing, declarative extractors, middleware, and Problem Details"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
