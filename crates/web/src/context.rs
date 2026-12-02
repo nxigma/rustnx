@@ -42,6 +42,13 @@ struct RequestItems {
     typed: HashMap<TypeId, SharedAny>,
 }
 
+#[derive(Default)]
+struct RequestNetworkInfo {
+    client_ip: Option<String>,
+    scheme: String,
+    host: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct RequestContext {
     trace_identifier: Arc<str>,
@@ -55,6 +62,7 @@ pub struct RequestContext {
     endpoint_metadata: Option<Arc<RouteMetadata>>,
     cancellation_token: CancellationToken,
     timed_out: Arc<AtomicBool>,
+    network: Arc<Mutex<RequestNetworkInfo>>,
     items: Arc<Mutex<RequestItems>>,
     hooks: Arc<Mutex<RequestLifecycleHooks>>,
 }
@@ -70,11 +78,17 @@ impl RequestContext {
         body: Bytes,
         services: ServiceProvider,
         endpoint_metadata: Option<Arc<RouteMetadata>>,
+        client_ip: Option<String>,
         cancellation_token: CancellationToken,
         timed_out: Arc<AtomicBool>,
     ) -> Self {
         let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
         let trace_id = format!("tsnx-{seq:016x}");
+        let host = headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| uri.host().map(str::to_string));
 
         Self {
             trace_identifier: Arc::from(trace_id),
@@ -88,9 +102,63 @@ impl RequestContext {
             endpoint_metadata,
             cancellation_token,
             timed_out,
+            network: Arc::new(Mutex::new(RequestNetworkInfo {
+                client_ip,
+                scheme: "http".to_string(),
+                host,
+            })),
             items: Arc::new(Mutex::new(RequestItems::default())),
             hooks: Arc::new(Mutex::new(RequestLifecycleHooks::default())),
         }
+    }
+
+    pub fn client_ip(&self) -> Option<String> {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .client_ip
+            .clone()
+    }
+
+    pub fn set_client_ip(&self, ip: impl Into<String>) {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .client_ip = Some(ip.into());
+    }
+
+    pub fn scheme(&self) -> String {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .scheme
+            .clone()
+    }
+
+    pub fn set_scheme(&self, scheme: impl Into<String>) {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .scheme = scheme.into();
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.scheme().eq_ignore_ascii_case("https")
+    }
+
+    pub fn host(&self) -> Option<String> {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .host
+            .clone()
+    }
+
+    pub fn set_host(&self, host: impl Into<String>) {
+        self.network
+            .lock()
+            .expect("request network mutex poisoned")
+            .host = Some(host.into());
     }
 
     pub fn endpoint_metadata(&self) -> Option<&RouteMetadata> {

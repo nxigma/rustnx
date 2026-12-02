@@ -22,6 +22,7 @@ use crate::endpoint::Endpoint;
 use crate::error::{WebError, WebResult};
 use crate::extract::EndpointHandler;
 use crate::filter::EndpointFilterRegistration;
+use crate::forwarded::{ForwardedHeadersOptions, forwarded_headers_middleware};
 use crate::group::RouteGroup;
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{
@@ -57,6 +58,7 @@ pub struct WebApplicationBuilder {
     services: ServiceCollection,
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
+    forwarded_options: ForwardedHeadersOptions,
     problem_options: ProblemDetailsOptions,
     exception_options: ExceptionHandlerOptions,
     exception_handlers: Vec<ExceptionHandlerRegistration>,
@@ -74,6 +76,7 @@ impl WebApplicationBuilder {
             services: ServiceCollection::new(),
             server_options: HttpServerOptions::default(),
             cors_options: CorsOptions::new(),
+            forwarded_options: ForwardedHeadersOptions::default(),
             problem_options: ProblemDetailsOptions::default(),
             exception_options: ExceptionHandlerOptions::default(),
             exception_handlers: Vec::new(),
@@ -97,6 +100,14 @@ impl WebApplicationBuilder {
         F: FnOnce(&mut CorsOptions),
     {
         configure(&mut self.cors_options);
+        self
+    }
+
+    pub fn configure_forwarded_headers<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut ForwardedHeadersOptions),
+    {
+        configure(&mut self.forwarded_options);
         self
     }
 
@@ -154,6 +165,7 @@ impl WebApplicationBuilder {
             middleware: Vec::new(),
             server_options: self.server_options,
             cors_options: self.cors_options,
+            forwarded_options: self.forwarded_options,
             problem_options: self.problem_options,
             exception_pipeline: ExceptionHandlerPipeline::new(
                 self.exception_handlers,
@@ -170,6 +182,7 @@ pub struct WebApplication {
     middleware: Vec<Middleware>,
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
+    forwarded_options: ForwardedHeadersOptions,
     problem_options: ProblemDetailsOptions,
     exception_pipeline: ExceptionHandlerPipeline,
 }
@@ -247,6 +260,12 @@ impl WebApplication {
         let options = self.cors_options.clone();
         self.middleware
             .push(cors_middleware(Some(policy_name.into()), options));
+        self
+    }
+
+    pub fn use_forwarded_headers(&mut self) -> &mut Self {
+        let options = self.forwarded_options.clone();
+        self.middleware.push(forwarded_headers_middleware(options));
         self
     }
 
@@ -377,12 +396,27 @@ impl WebApplication {
         B::Error: std::fmt::Debug,
     {
         let shutdown = CancellationToken::new();
-        self.handle_with_shutdown(request, &shutdown).await
+        self.handle_with_peer_and_shutdown(request, None, &shutdown)
+            .await
     }
 
     pub async fn handle_with_shutdown<B>(
         &self,
         request: Request<B>,
+        parent_shutdown: &CancellationToken,
+    ) -> WebResponse
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Debug,
+    {
+        self.handle_with_peer_and_shutdown(request, None, parent_shutdown)
+            .await
+    }
+
+    pub async fn handle_with_peer_and_shutdown<B>(
+        &self,
+        request: Request<B>,
+        peer_addr: Option<SocketAddr>,
         parent_shutdown: &CancellationToken,
     ) -> WebResponse
     where
@@ -442,6 +476,14 @@ impl WebApplication {
             Err(_) => Bytes::new(),
         };
 
+        let client_ip = peer_addr.map(|addr| addr.ip().to_string()).or_else(|| {
+            parts
+                .headers
+                .get("x-remote-addr")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        });
+
         let context = RequestContext::new(
             parts.method,
             parts.uri,
@@ -451,6 +493,7 @@ impl WebApplication {
             body_bytes,
             self.services.create_scope(),
             endpoint_metadata,
+            client_ip,
             request_token.clone(),
             timed_out.clone(),
         );
@@ -680,7 +723,7 @@ impl WebServer {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
                 accepted = self.listener.accept() => {
-                    let (stream, _) = accepted?;
+                    let (stream, peer_addr) = accepted?;
                     let io = TokioIo::new(stream);
                     let application = self.app.clone();
                     let conn_shutdown = shutdown.clone();
@@ -690,7 +733,13 @@ impl WebServer {
                         let req_shutdown = conn_shutdown.clone();
                         async move {
                             Ok::<_, std::convert::Infallible>(
-                                application.handle_with_shutdown(request, &req_shutdown).await,
+                                application
+                                    .handle_with_peer_and_shutdown(
+                                        request,
+                                        Some(peer_addr),
+                                        &req_shutdown,
+                                    )
+                                    .await,
                             )
                         }
                     });

@@ -5,6 +5,7 @@ pub mod endpoint;
 pub mod error;
 pub mod extract;
 pub mod filter;
+pub mod forwarded;
 pub mod group;
 pub mod metadata;
 pub mod middleware;
@@ -29,6 +30,7 @@ pub use extract::{
     FromServicesArc, JSON_CONTENT_TYPE,
 };
 pub use filter::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
+pub use forwarded::{ForwardedHeaders, ForwardedHeadersOptions, is_ip_in_cidr, is_proxy_trusted};
 pub use group::RouteGroup;
 pub use metadata::{
     AcceptsMetadata, MetadataValue, PROBLEM_JSON_CONTENT_TYPE, ParameterSource, ProblemDetails,
