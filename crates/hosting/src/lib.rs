@@ -1,6 +1,7 @@
 pub mod config;
 pub mod di;
 pub mod error;
+pub mod host;
 pub mod options;
 
 pub use config::{
@@ -13,5 +14,10 @@ pub use di::{
     ServiceLifetime, ServiceProvider, ServiceProviderOptions, Token, create_token,
 };
 pub use error::{DiError, Result};
+pub use host::{
+    BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior, Host,
+    HostApplicationBuilder, HostApplicationBuilderSettings, HostApplicationLifetime,
+    HostEnvironment, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
+};
 pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
 pub use tokio_util::sync::CancellationToken;
