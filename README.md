@@ -91,3 +91,4 @@ Run the bundled example with `cargo run -p tsnx-web --example hello`.
 - [Hosted Services & Lifecycle](./docs/hosted-services.md)
 - [Logging](./docs/logging.md)
 - [Health Checks](./docs/health-checks.md)
+- [Data Access (`tsnx-data`)](./docs/data.md)

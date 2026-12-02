@@ -1,0 +1,25 @@
+use thiserror::Error;
+use tsnx_hosting::DiError;
+
+#[derive(Debug, Error)]
+pub enum DataError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error("entity not found")]
+    NotFound,
+
+    #[error("concurrency conflict: {0}")]
+    ConcurrencyConflict(String),
+
+    #[error("invalid entity configuration: {0}")]
+    InvalidEntity(String),
+
+    #[error("migration error: {0}")]
+    Migration(String),
+
+    #[error("dependency injection error: {0}")]
+    Di(#[from] DiError),
+}
+
+pub type Result<T> = std::result::Result<T, DataError>;

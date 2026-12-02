@@ -1,0 +1,325 @@
+use http::{Method, Request, StatusCode};
+use http_body_util::{BodyExt, Empty};
+use serde::Serialize;
+use tsnx_data::{
+    ColumnDef, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
+    DbContextOptions, DbPool, Entity, Expr, Migration, MigrationFuture, Migrator, Order, Result,
+    Row, SchemaManager, Table, col,
+};
+use tsnx_health_checks::{HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt};
+use tsnx_web::{FromServices, Results, WebApplication};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OrderItem {
+    id: i64,
+    customer: String,
+    total_cents: i64,
+}
+
+impl Entity for OrderItem {
+    type Key = i64;
+    const TABLE_NAME: &'static str = "orders";
+    const KEY_COLUMN: &'static str = "id";
+
+    fn key(&self) -> Self::Key {
+        self.id
+    }
+
+    fn key_value(key: &Self::Key) -> sea_query::Value {
+        (*key).into()
+    }
+
+    fn columns() -> &'static [&'static str] {
+        &["id", "customer", "total_cents"]
+    }
+
+    fn to_values(&self) -> Vec<sea_query::Value> {
+        vec![
+            self.id.into(),
+            self.customer.clone().into(),
+            self.total_cents.into(),
+        ]
+    }
+
+    fn from_row(row: &sqlx::any::AnyRow) -> Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            customer: row.try_get("customer")?,
+            total_cents: row.try_get("total_cents")?,
+        })
+    }
+}
+
+struct CreateOrdersTable;
+
+impl Migration for CreateOrdersTable {
+    fn id(&self) -> &str {
+        "20261203_001_create_orders"
+    }
+
+    fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+        Box::pin(async move {
+            let stmt = Table::create()
+                .table(col("orders"))
+                .if_not_exists()
+                .col(
+                    ColumnDef::new(col("id"))
+                        .big_integer()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(ColumnDef::new(col("customer")).string().not_null())
+                .col(ColumnDef::new(col("total_cents")).big_integer().not_null())
+                .take();
+            schema.create_table(&stmt).await
+        })
+    }
+
+    fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+        Box::pin(async move {
+            let stmt = Table::drop().table(col("orders")).if_exists().take();
+            schema.drop_table(&stmt).await
+        })
+    }
+}
+
+async fn setup_sqlite_pool() -> DbPool {
+    let opts = DbContextOptions {
+        connection_string: "sqlite::memory:".to_string(),
+        max_connections: 1,
+        min_connections: 1,
+        acquire_timeout_secs: 5,
+    };
+    DbPool::connect(&opts).await.unwrap()
+}
+
+#[tokio::test]
+async fn migrator_applies_and_rolls_back_migrations() {
+    let pool = setup_sqlite_pool().await;
+    assert_eq!(pool.backend(), DbBackend::Sqlite);
+
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    let applied = migrator.migrate().await.unwrap();
+    assert_eq!(applied, vec!["20261203_001_create_orders"]);
+    assert!(migrator.migrate().await.unwrap().is_empty());
+
+    let rolled_back = migrator.rollback_last().await.unwrap();
+    assert_eq!(rolled_back.as_deref(), Some("20261203_001_create_orders"));
+    assert!(migrator.applied_migrations().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn db_context_crud_query_and_save_changes_work_end_to_end() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "Alice".to_string(),
+        total_cents: 1500,
+    });
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 2,
+        customer: "Bob".to_string(),
+        total_cents: 3200,
+    });
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 3,
+        customer: "Charlie".to_string(),
+        total_cents: 2100,
+    });
+    assert_eq!(db.pending_changes(), 3);
+
+    let affected = db.save_changes().await.unwrap();
+    assert_eq!(affected, 3);
+    assert_eq!(db.pending_changes(), 0);
+
+    // Query with filter + order + pagination
+    let filtered = db
+        .set::<OrderItem>()
+        .query()
+        .filter(Expr::col(col("total_cents")).gte(2000))
+        .order_by("total_cents", Order::Desc)
+        .take(1)
+        .to_list()
+        .await
+        .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].customer, "Bob");
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 3);
+
+    // Find, update, and remove
+    let mut alice = db.set::<OrderItem>().find(1).await.unwrap().unwrap();
+    alice.total_cents = 1999;
+    db.set::<OrderItem>().update(&alice);
+    db.set::<OrderItem>().remove_by_key(&3);
+    db.save_changes().await.unwrap();
+
+    let updated_alice = db
+        .set::<OrderItem>()
+        .query()
+        .as_no_tracking()
+        .filter(Expr::col(col("id")).eq(1))
+        .first_or_default()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_alice.total_cents, 1999);
+    assert!(db.set::<OrderItem>().find(3).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn save_changes_rolls_back_transaction_on_error() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 10,
+        customer: "First".to_string(),
+        total_cents: 100,
+    });
+    db.save_changes().await.unwrap();
+
+    // Batch with a valid new row (id=11) + duplicate primary key (id=10)
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 11,
+        customer: "ShouldRollback".to_string(),
+        total_cents: 200,
+    });
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 10,
+        customer: "Duplicate".to_string(),
+        total_cents: 300,
+    });
+
+    assert!(db.save_changes().await.is_err());
+    // id=11 must NOT exist because the transaction rolled back
+    assert!(db.set::<OrderItem>().find(11).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn web_application_resolves_scoped_db_context_and_health_check() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_db_context(DbContextOptions {
+        connection_string: "sqlite::memory:".to_string(),
+        max_connections: 1,
+        min_connections: 1,
+        acquire_timeout_secs: 5,
+    });
+    builder
+        .services()
+        .add_health_checks()
+        .add_check_factory(|ctx| {
+            let pool = ctx.get::<DbPool>()?;
+            Ok(tsnx_health_checks::HealthCheckRegistration::new(
+                "database",
+                std::sync::Arc::new(DatabaseHealthCheck::new((*pool).clone())),
+            ))
+        });
+
+    let mut app = builder.build();
+    {
+        let pool = app.services().get::<DbPool>().unwrap();
+        let migrator = Migrator::new((*pool).clone(), vec![Box::new(CreateOrdersTable)]);
+        migrator.migrate().await.unwrap();
+    }
+
+    app.map_health_checks("/health").unwrap();
+    app.map_post(
+        "/orders",
+        |FromServices(db): FromServices<DbContext>| async move {
+            db.set::<OrderItem>().add(&OrderItem {
+                id: 1,
+                customer: "WebUser".to_string(),
+                total_cents: 4200,
+            });
+            db.save_changes().await.unwrap();
+            Results::text(StatusCode::CREATED, "created")
+        },
+    )
+    .unwrap();
+    app.map_get(
+        "/orders",
+        |FromServices(db): FromServices<DbContext>| async move {
+            let items = db.set::<OrderItem>().to_list().await.unwrap();
+            Results::json(StatusCode::OK, &items)
+        },
+    )
+    .unwrap();
+
+    let health = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/health")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let created = app
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/orders")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let list_res = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/orders")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(list_res.status(), StatusCode::OK);
+    let body = list_res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json[0]["customer"], "WebUser");
+}
+
+#[tokio::test]
+async fn sql_file_migrator_from_dir_status_migrate_and_rollback() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("tsnx_data_mig_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let (up, down) = tsnx_data::scaffold_sql_migration(&dir, "CreateUsers").unwrap();
+    std::fs::write(
+        &up,
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+    )
+    .unwrap();
+    std::fs::write(&down, "DROP TABLE users;").unwrap();
+
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::from_dir(pool.clone(), &dir).unwrap();
+
+    let before = migrator.status().await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(!before[0].applied);
+
+    let applied = migrator.migrate().await.unwrap();
+    assert_eq!(applied.len(), 1);
+
+    let after = migrator.status().await.unwrap();
+    assert!(after[0].applied);
+
+    migrator.rollback_last().await.unwrap();
+    assert!(!migrator.status().await.unwrap()[0].applied);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

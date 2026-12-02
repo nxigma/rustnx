@@ -45,6 +45,11 @@ tsnx workspace remove crates/domain
 tsnx ref add domain --project orders-api
 tsnx ref list orders-api
 tsnx ref remove domain --project orders-api
+
+tsnx db add create_orders
+tsnx db status
+tsnx db migrate
+tsnx db rollback
 ```
 
 ## Behavior
@@ -55,3 +60,4 @@ tsnx ref remove domain --project orders-api
 - `graph` reads the resolved Cargo dependency graph and prints the topological build order (`--json` for tooling).
 - `workspace` initializes (`init`), lists (`list`), adds (`add`), and removes (`remove`) workspace members using `toml_edit`, respecting existing member globs such as `crates/*`.
 - `ref` adds, removes, and lists inter-crate path dependencies in `Cargo.toml` and rejects changes that would introduce a dependency cycle.
+- `db` scaffolds timestamped `.up.sql` / `.down.sql` migrations (`add`) and runs `status`, `migrate`, and `rollback` using `--connection` or `Database:ConnectionString` from `appsettings.json`.
