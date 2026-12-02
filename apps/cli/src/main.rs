@@ -1,6 +1,10 @@
+use std::collections::BTreeMap;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -29,6 +33,12 @@ enum Commands {
     Test(TestArgs),
     /// Remove build artifacts
     Clean(CleanArgs),
+    /// Check the current package or workspace without producing binaries
+    Check(CheckArgs),
+    /// Fetch and cache dependencies (cargo fetch)
+    Restore(RestoreArgs),
+    /// Watch source files and re-run a cargo command on changes
+    Watch(WatchArgs),
     /// Print the workspace dependency graph
     Graph(GraphArgs),
     /// Manage the Cargo workspace
@@ -115,6 +125,59 @@ struct CleanArgs {
     workspace: bool,
 
     /// Additional arguments passed to cargo clean
+    #[arg(last = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct CheckArgs {
+    /// Package to check
+    #[arg(short, long)]
+    package: Option<String>,
+
+    /// Check all workspace members
+    #[arg(long)]
+    workspace: bool,
+
+    /// Check all targets (tests, benches, examples)
+    #[arg(long)]
+    all_targets: bool,
+
+    /// Additional arguments passed to cargo check
+    #[arg(last = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct RestoreArgs {
+    /// Require Cargo.lock to be up to date
+    #[arg(long)]
+    locked: bool,
+
+    /// Additional arguments passed to cargo fetch
+    #[arg(last = true, allow_hyphen_values = true)]
+    args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct WatchArgs {
+    /// Cargo subcommand to run on change
+    #[arg(default_value = "run", value_parser = ["run", "test", "build", "check"])]
+    action: String,
+
+    /// Package to watch
+    #[arg(short, long)]
+    package: Option<String>,
+
+    /// Watch all workspace members
+    #[arg(long)]
+    workspace: bool,
+
+    /// Poll interval in milliseconds
+    #[arg(long, default_value_t = 350)]
+    interval_ms: u64,
+
+    /// Additional arguments passed to the cargo subcommand
     #[arg(last = true, allow_hyphen_values = true)]
     args: Vec<String>,
 }
@@ -207,6 +270,9 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Run(args) => run_run(args),
         Commands::Test(args) => run_test(args),
         Commands::Clean(args) => run_clean(args),
+        Commands::Check(args) => run_check(args),
+        Commands::Restore(args) => run_restore(args),
+        Commands::Watch(args) => run_watch(args),
         Commands::Graph(args) => run_graph(args),
         Commands::Workspace(args) => run_workspace(args),
         Commands::Ref(args) => run_ref(args),
@@ -291,6 +357,121 @@ fn run_clean(args: CleanArgs) -> Result<i32> {
     cargo_args.extend(args.args);
 
     run_cargo("clean", &cwd, cargo_args)
+}
+
+fn run_check(args: CheckArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let mut cargo_args = package_args(args.package.as_deref(), args.workspace);
+    if args.all_targets {
+        cargo_args.push("--all-targets".to_string());
+    }
+    cargo_args.extend(args.args);
+
+    run_cargo("check", &cwd, cargo_args)
+}
+
+fn run_restore(args: RestoreArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let mut cargo_args = Vec::new();
+    if args.locked {
+        cargo_args.push("--locked".to_string());
+    }
+    cargo_args.extend(args.args);
+
+    run_cargo("fetch", &cwd, cargo_args)
+}
+
+fn run_watch(args: WatchArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let mut cargo_args = package_args(
+        args.package.as_deref(),
+        args.workspace && args.action != "run",
+    );
+    if args.action == "run" && !args.args.is_empty() {
+        cargo_args.push("--".to_string());
+        cargo_args.extend(args.args.clone());
+    } else {
+        cargo_args.extend(args.args.clone());
+    }
+
+    let interval = Duration::from_millis(args.interval_ms.max(50));
+    let mut last_snapshot = snapshot_watched_files(&cwd);
+    let mut child = Some(spawn_cargo(&args.action, &cwd, &cargo_args)?);
+
+    loop {
+        thread::sleep(interval);
+
+        if let Some(proc) = child.as_mut()
+            && let Some(status) = proc.try_wait()?
+        {
+            eprintln!(
+                "[tsnx watch] `cargo {}` exited with status {}",
+                args.action, status
+            );
+            child = None;
+        }
+
+        let next_snapshot = snapshot_watched_files(&cwd);
+        if next_snapshot != last_snapshot {
+            last_snapshot = next_snapshot;
+            if let Some(mut proc) = child.take() {
+                let _ = proc.kill();
+                let _ = proc.wait();
+            }
+            eprintln!(
+                "[tsnx watch] change detected, running `cargo {}`...",
+                args.action
+            );
+            child = Some(spawn_cargo(&args.action, &cwd, &cargo_args)?);
+        }
+    }
+}
+
+fn spawn_cargo(subcommand: &str, cwd: &Path, args: &[String]) -> Result<Child> {
+    Command::new("cargo")
+        .arg(subcommand)
+        .args(args)
+        .current_dir(cwd)
+        .spawn()
+        .with_context(|| format!("failed to spawn `cargo {subcommand}`"))
+}
+
+fn snapshot_watched_files(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
+    let mut files = BTreeMap::new();
+    collect_watched_files(root, &mut files);
+    files
+}
+
+fn collect_watched_files(dir: &Path, out: &mut BTreeMap<PathBuf, SystemTime>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+
+        if path.is_dir() {
+            if matches!(name.as_ref(), "target" | ".git" | "node_modules") {
+                continue;
+            }
+            collect_watched_files(&path, out);
+            continue;
+        }
+
+        let is_watched = name.ends_with(".rs")
+            || name == "Cargo.toml"
+            || name == "Cargo.lock"
+            || (name.starts_with("appsettings") && name.ends_with(".json"));
+
+        if is_watched
+            && let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+        {
+            out.insert(path, modified);
+        }
+    }
 }
 
 fn run_graph(args: GraphArgs) -> Result<i32> {

@@ -214,3 +214,34 @@ fn workspace_init_and_ref_workflow() {
         .unwrap();
     assert!(remove_ref.status.success());
 }
+
+#[test]
+fn check_restore_and_watch_commands_parse_and_check_runs() {
+    let temp = tempdir().unwrap();
+
+    assert!(
+        tsnx()
+            .current_dir(temp.path())
+            .args(["new", "console", "hello"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let check_out = tsnx()
+        .current_dir(temp.path().join("hello"))
+        .args(["check"])
+        .output()
+        .unwrap();
+    assert!(
+        check_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    for cmd in ["restore", "watch"] {
+        let help = tsnx().args([cmd, "--help"]).output().unwrap();
+        assert!(help.status.success(), "{cmd} --help failed");
+    }
+}
