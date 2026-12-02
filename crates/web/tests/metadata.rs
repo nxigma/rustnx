@@ -65,6 +65,49 @@ async fn metadata_is_stored_for_group_routes() {
 }
 
 #[tokio::test]
+async fn group_tags_are_applied_and_deduplicated() {
+    let mut app = WebApplication::builder().build();
+
+    {
+        let mut api = app.group("/api");
+        api.with_tags(["Api", "Shared"]);
+
+        api.map_get("/items", |_| async {
+            Ok(Results::text(StatusCode::OK, "items"))
+        })
+        .unwrap()
+        .with_tags(["Shared", "Items"]);
+    }
+
+    let metadata = app.metadata(&Method::GET, "/api/items").unwrap();
+
+    assert_eq!(metadata.tags(), ["Api", "Shared", "Items"]);
+}
+
+#[tokio::test]
+async fn nested_group_tags_are_inherited() {
+    let mut app = WebApplication::builder().build();
+
+    {
+        let mut api = app.group("/api");
+        api.with_tag("Api");
+
+        let mut v1 = api.group("/v1");
+        v1.with_tag("V1");
+
+        v1.map_get("/status", |_| async {
+            Ok(Results::text(StatusCode::OK, "ok"))
+        })
+        .unwrap()
+        .with_tag("Status");
+    }
+
+    let metadata = app.metadata(&Method::GET, "/api/v1/status").unwrap();
+
+    assert_eq!(metadata.tags(), ["Api", "V1", "Status"]);
+}
+
+#[tokio::test]
 async fn duplicate_endpoint_names_are_rejected() {
     let mut app = WebApplication::builder().build();
 

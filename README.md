@@ -70,5 +70,5 @@ app.run(([127, 0, 0, 1], 3000)).await?;
 ```
 
 Run the bundled example with `cargo run -p tsnx-web --example hello`.
-See [docs/web.md](./docs/web.md) for middleware, route groups, endpoint
-metadata, request contexts, responses, and service lifetimes.
+See [docs/web.md](./docs/web.md) for middleware, route groups, endpoint and
+group metadata, request contexts, responses, and service lifetimes.

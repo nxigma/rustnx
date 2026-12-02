@@ -13,6 +13,10 @@ pub struct RouteMetadata {
 }
 
 impl RouteMetadata {
+    pub(crate) fn add_tag(&mut self, tag: impl Into<String>) {
+        push_unique_tag(&mut self.tags, tag);
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -79,7 +83,7 @@ impl<'a> RouteHandlerBuilder<'a> {
     }
 
     pub fn with_tag(&mut self, tag: impl Into<String>) -> &mut Self {
-        self.app.metadata_mut(&self.id).tags.push(tag.into());
+        self.app.metadata_mut(&self.id).add_tag(tag);
         self
     }
 
@@ -88,10 +92,10 @@ impl<'a> RouteHandlerBuilder<'a> {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.app
-            .metadata_mut(&self.id)
-            .tags
-            .extend(tags.into_iter().map(Into::into));
+        for tag in tags {
+            self.app.metadata_mut(&self.id).add_tag(tag);
+        }
+
         self
     }
 
@@ -119,5 +123,13 @@ impl<'a> RouteHandlerBuilder<'a> {
                 content_type: Some(content_type.into()),
             });
         self
+    }
+}
+
+pub(crate) fn push_unique_tag(tags: &mut Vec<String>, tag: impl Into<String>) {
+    let tag = tag.into();
+
+    if !tags.iter().any(|existing| existing == &tag) {
+        tags.push(tag);
     }
 }

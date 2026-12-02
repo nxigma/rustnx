@@ -16,6 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let mut api = app.group("/api");
+        api.with_tags(["Demo"]);
 
         api.map_get("/hello/:name", |context| async move {
             let name = context.param("name").unwrap_or("world");
@@ -23,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?
         .with_name("Hello")?
         .with_summary("Say hello")
-        .with_tags(["Demo"])
+        .with_tag("Hello")
         .produces(StatusCode::OK);
 
         api.map_post("/echo", |context| async move {

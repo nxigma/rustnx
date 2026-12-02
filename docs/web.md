@@ -88,9 +88,21 @@ api.map_get("/users/:id", get_user)?;
 api.group("/v1").map_get("/health", health)?;
 ```
 
-Group paths are relative. Nested groups inherit the parent prefix and
-middleware, and group middleware applies to routes registered after it on that
-group.
+Group paths are relative. Nested groups inherit the parent prefix, middleware,
+and tags. Group middleware applies to routes registered after it on that group.
+
+Groups can carry tags that are applied to every route:
+
+```rust
+let mut api = app.group("/api");
+api.with_tags(["Api"]);
+
+api.map_get("/items", list_items)?
+    .with_tag("Items");
+```
+
+Nested groups inherit parent tags, and route tags are merged with group tags
+without duplicates.
 
 ## Endpoint Metadata
 
@@ -105,7 +117,8 @@ app.map_get("/items", list_items)?
 ```
 
 - `with_name` must be unique; duplicates return an error.
-- `with_tag` adds one tag, while `with_tags` adds multiple.
+- `with_tag` adds one tag, while `with_tags` adds multiple. Route tags are
+  deduplicated against tags inherited from route groups.
 - `produces` records a response status; `produces_with_content_type` also
   records a content type.
 - Read metadata with `app.metadata(&Method::GET, "/items")`.
@@ -149,5 +162,5 @@ let greeter = context.services().get_arc::<dyn Greeter>()?;
 ## Scope
 
 This slice intentionally covers routing, middleware, route groups, endpoint
-metadata, request handling, DI integration, and graceful shutdown. Extractors,
+metadata, group metadata, request handling, DI integration, and graceful shutdown. Extractors,
 OpenAPI generation, and Scalar integration come next.

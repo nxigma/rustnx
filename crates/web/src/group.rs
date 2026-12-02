@@ -6,7 +6,7 @@ use http::Method;
 use crate::app::WebApplication;
 use crate::context::RequestContext;
 use crate::error::WebResult;
-use crate::metadata::RouteHandlerBuilder;
+use crate::metadata::{RouteHandlerBuilder, push_unique_tag};
 use crate::middleware::{Middleware, Next, boxed_middleware, compose};
 use crate::response::WebResponse;
 use crate::router::Handler;
@@ -15,6 +15,7 @@ pub struct RouteGroup<'a> {
     app: &'a mut WebApplication,
     prefix: String,
     middleware: Vec<Middleware>,
+    tags: Vec<String>,
 }
 
 impl<'a> RouteGroup<'a> {
@@ -23,6 +24,7 @@ impl<'a> RouteGroup<'a> {
             app,
             prefix: normalize_prefix(prefix),
             middleware: Vec::new(),
+            tags: Vec::new(),
         }
     }
 
@@ -39,11 +41,29 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
+    pub fn with_tag(&mut self, tag: impl Into<String>) -> &mut Self {
+        push_unique_tag(&mut self.tags, tag);
+        self
+    }
+
+    pub fn with_tags<I, S>(&mut self, tags: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for tag in tags {
+            self.with_tag(tag);
+        }
+
+        self
+    }
+
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {
         RouteGroup {
             app: &mut *self.app,
             prefix: join_path(&self.prefix, &normalize_prefix(prefix)),
             middleware: self.middleware.clone(),
+            tags: self.tags.clone(),
         }
     }
 
@@ -129,6 +149,10 @@ impl<'a> RouteGroup<'a> {
         let handler = compose(handler, &self.middleware);
         let path = join_path(&self.prefix, path);
         let id = self.app.register(method, &path, handler)?;
+
+        for tag in &self.tags {
+            self.app.metadata_mut(&id).add_tag(tag.clone());
+        }
 
         Ok(RouteHandlerBuilder::new(&mut *self.app, id))
     }
