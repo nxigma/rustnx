@@ -1,6 +1,6 @@
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{DiError, Result};
 
@@ -92,7 +92,7 @@ impl ServiceCollection {
 
 struct ProviderInner {
     descriptors: HashMap<TypeId, ServiceDescriptor>,
-    singletons: Mutex<HashMap<TypeId, SharedService>>,
+    singletons: HashMap<TypeId, Arc<OnceLock<Result<SharedService>>>>,
 }
 
 #[derive(Clone)]
@@ -103,10 +103,16 @@ pub struct ServiceProvider {
 
 impl ServiceProvider {
     pub fn new(collection: ServiceCollection) -> Self {
+        let descriptors = collection.descriptors;
+        let singletons = descriptors
+            .keys()
+            .map(|type_id| (*type_id, Arc::new(OnceLock::new())))
+            .collect();
+
         Self {
             inner: Arc::new(ProviderInner {
-                descriptors: collection.descriptors,
-                singletons: Mutex::new(HashMap::new()),
+                descriptors,
+                singletons,
             }),
             scoped: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -147,25 +153,19 @@ impl ServiceProvider {
 
         let service = match descriptor.lifetime {
             ServiceLifetime::Singleton => {
-                let cached = {
-                    self.inner
-                        .singletons
-                        .lock()
-                        .expect("singleton cache poisoned")
-                        .get(&type_id)
-                        .cloned()
-                };
+                let cell = self
+                    .inner
+                    .singletons
+                    .get(&type_id)
+                    .expect("singleton cell missing for registered service")
+                    .clone();
 
-                if let Some(service) = cached {
-                    service
-                } else {
-                    let service = resolve_factory(&descriptor, self, stack, type_id)?;
-                    self.inner
-                        .singletons
-                        .lock()
-                        .expect("singleton cache poisoned")
-                        .insert(type_id, service.clone());
-                    service
+                let result =
+                    cell.get_or_init(|| resolve_factory(&descriptor, self, stack, type_id));
+
+                match result {
+                    Ok(service) => service.clone(),
+                    Err(error) => return Err(error.clone()),
                 }
             }
             ServiceLifetime::Scoped => {

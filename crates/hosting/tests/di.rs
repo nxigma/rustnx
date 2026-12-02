@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use tsnx_hosting::{DiError, ServiceCollection, ServiceProvider};
 
@@ -28,6 +30,37 @@ fn singleton_is_shared_across_scopes() {
     assert!(Arc::ptr_eq(&first, &second));
     assert!(Arc::ptr_eq(&first, &third));
     assert_eq!(first.value, 7);
+}
+
+#[test]
+fn singleton_factory_runs_once_under_concurrency() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+
+    let mut services = ServiceCollection::new();
+    services.add_singleton::<Singleton, _>(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(20));
+        Ok(Singleton { value: 9 })
+    });
+
+    let provider = Arc::new(ServiceProvider::new(services));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let provider = provider.clone();
+            std::thread::spawn(move || provider.get::<Singleton>().unwrap())
+        })
+        .collect();
+
+    let resolved: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for service in &resolved[1..] {
+        assert!(Arc::ptr_eq(&resolved[0], service));
+    }
 }
 
 #[test]

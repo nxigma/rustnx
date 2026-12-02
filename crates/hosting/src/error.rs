@@ -1,4 +1,4 @@
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum DiError {
     #[error("service {0} is not registered")]
     NotRegistered(&'static str),
