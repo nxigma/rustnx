@@ -104,6 +104,31 @@ api.map_get("/items", list_items)?
 Nested groups inherit parent tags, and route tags are merged with group tags
 without duplicates.
 
+## Endpoint Modules
+
+Group related routes into an `IEndpoint` implementation and map it with
+`map_endpoint` or `map_endpoints`:
+
+```rust
+use tsnx_web::{IEndpoint, WebApplication, WebResult};
+
+struct CatalogEndpoints;
+
+impl IEndpoint for CatalogEndpoints {
+    fn map(&self, app: &mut WebApplication) -> WebResult<()> {
+        let mut catalog = app.group("/catalog");
+        catalog.with_tags(["Catalog"]);
+        catalog.map_get("/items", list_items)?;
+        Ok(())
+    }
+}
+
+app.map_endpoints([CatalogEndpoints])?;
+```
+
+Use `Vec<Box<dyn IEndpoint>>` when the endpoints have different concrete
+types.
+
 ## Endpoint Metadata
 
 `map_*` returns a `RouteHandlerBuilder` for chainable endpoint metadata:
@@ -162,5 +187,6 @@ let greeter = context.services().get_arc::<dyn Greeter>()?;
 ## Scope
 
 This slice intentionally covers routing, middleware, route groups, endpoint
-metadata, group metadata, request handling, DI integration, and graceful shutdown. Extractors,
+metadata, group metadata, endpoint modules, request handling, DI integration,
+and graceful shutdown. Extractors,
 OpenAPI generation, and Scalar integration come next.

@@ -1,20 +1,10 @@
 use http::StatusCode;
-use tsnx_web::{Results, WebApplication};
+use tsnx_web::{IEndpoint, Results, WebApplication, WebResult};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = WebApplication::builder().build();
+struct DemoEndpoints;
 
-    app.map_get("/", |_| async {
-        Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
-    })?;
-
-    app.use_middleware(|context, next| async move {
-        println!("--> {} {}", context.method(), context.path());
-        next.run(context).await
-    });
-
-    {
+impl IEndpoint for DemoEndpoints {
+    fn map(&self, app: &mut WebApplication) -> WebResult<()> {
         let mut api = app.group("/api");
         api.with_tags(["Demo"]);
 
@@ -40,7 +30,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }),
             )
         })?;
+
+        Ok(())
     }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = WebApplication::builder().build();
+
+    app.map_get("/", |_| async {
+        Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
+    })?;
+
+    app.use_middleware(|context, next| async move {
+        println!("--> {} {}", context.method(), context.path());
+        next.run(context).await
+    });
+
+    app.map_endpoints([DemoEndpoints])?;
 
     let port = std::env::var("TSNX_PORT")
         .ok()
