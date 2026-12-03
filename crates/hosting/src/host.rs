@@ -599,27 +599,48 @@ impl Host {
 }
 
 async fn wait_for_shutdown(lifetime: &HostApplicationLifetime) {
+    let signal = shutdown_signal();
+    tokio::select! {
+        _ = lifetime.application_stopping().cancelled() => {}
+        _ = signal => {}
+    }
+}
+
+/// Returns a future that completes when the process receives a shutdown signal.
+///
+/// On Unix this is `SIGINT` (Ctrl+C) or `SIGTERM` (sent by Docker, Kubernetes, systemd);
+/// elsewhere it is Ctrl+C. The OS signal handlers are registered when this function is
+/// called, not when the future is first polled, so a signal delivered after the call
+/// returns is never missed. Must be called from within a Tokio runtime.
+pub fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate()).ok();
-        tokio::select! {
-            _ = lifetime.application_stopping().cancelled() => {}
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async {
-                if let Some(ref mut s) = sigterm {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
+        use tokio::signal::unix::{Signal, SignalKind, signal};
+
+        async fn recv(signal: Option<Signal>) {
+            match signal {
+                Some(mut signal) => {
+                    signal.recv().await;
                 }
-            } => {}
+                None => std::future::pending::<()>().await,
+            }
+        }
+
+        let sigint = signal(SignalKind::interrupt()).ok();
+        let sigterm = signal(SignalKind::terminate()).ok();
+        async move {
+            tokio::select! {
+                _ = recv(sigint) => {}
+                _ = recv(sigterm) => {}
+            }
         }
     }
     #[cfg(not(unix))]
     {
-        tokio::select! {
-            _ = lifetime.application_stopping().cancelled() => {}
-            _ = tokio::signal::ctrl_c() => {}
+        async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
     }
 }

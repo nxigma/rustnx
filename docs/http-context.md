@@ -52,8 +52,20 @@ builder.configure_server(|opts| {
     opts.max_body_size_bytes = 2 * 1024 * 1024; // Default: 1 MiB -> 413 Payload Too Large
     opts.request_timeout = Some(Duration::from_secs(15)); // -> 503 Service Unavailable
     opts.shutdown_drain_timeout = Some(Duration::from_secs(10));
+    opts.header_read_timeout = Some(Duration::from_secs(30)); // Default: 30s, slowloris protection
+    opts.body_read_timeout = Some(Duration::from_secs(30)); // Default: 30s -> 408 Request Timeout
+    opts.max_connections = Some(10_000); // Default: 10 000 concurrent connections
 });
 ```
 
 - **`max_body_size_bytes`**: Enforced both on `Content-Length` headers and incrementally while streaming body frames.
 - **`request_timeout`**: Cancels the request's `CancellationToken` before dropping the handler future and returns `503 Service Unavailable` (`https://tsnx.dev/problems/timeout`).
+- **`header_read_timeout`**: Maximum time to receive the request line and headers. Slow or stalled clients are disconnected. `None` disables it.
+- **`body_read_timeout`**: Maximum time to receive the full request body. On expiry the server returns `408 Request Timeout` with `Connection: close`. `None` disables it.
+- **`max_connections`**: Maximum concurrently open connections. When reached, the server stops accepting until a connection closes (pending clients wait in the OS backlog). `None` disables it.
+- Transient `accept()` failures (for example `EMFILE` when file descriptors run out) are logged and retried after a short backoff; they never stop the server.
+- `run()` shuts down gracefully on `SIGINT` and `SIGTERM` (Ctrl+C on non-Unix platforms).
+
+## Request Service Scope
+
+Every request gets its own DI scope (`context.services()`). After the response is produced and `on_completed` callbacks have run, the scope is disposed, so services registered with `add_scoped_disposable` / `add_transient_disposable` are released once per request. If the request is aborted (client disconnect, connection dropped at shutdown), the scope is still disposed in the background.

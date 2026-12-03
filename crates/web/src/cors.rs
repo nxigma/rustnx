@@ -27,7 +27,29 @@ impl CorsPolicy {
     pub fn builder() -> CorsPolicyBuilder {
         CorsPolicyBuilder::default()
     }
+
+    /// Rejects configurations that would let any website make credentialed requests.
+    ///
+    /// `allow_any_origin()` combined with `allow_credentials()` would reflect every `Origin`
+    /// together with `Access-Control-Allow-Credentials: true`, letting any site read
+    /// responses using the victim's cookies. List the trusted origins with `with_origins()`
+    /// or `is_origin_allowed()` instead.
+    pub fn validate(&self) -> Result<(), InvalidCorsPolicy> {
+        if self.allow_any_origin && self.allow_credentials {
+            return Err(InvalidCorsPolicy(
+                "allow_any_origin() cannot be combined with allow_credentials(); \
+                 list trusted origins with with_origins() or is_origin_allowed()"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
+
+/// Error returned when a [`CorsPolicy`] is configured insecurely.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid CORS policy: {0}")]
+pub struct InvalidCorsPolicy(pub String);
 
 #[derive(Default)]
 pub struct CorsPolicyBuilder {
@@ -121,6 +143,12 @@ impl CorsPolicyBuilder {
     pub fn build(self) -> CorsPolicy {
         self.policy
     }
+
+    /// Builds the policy, rejecting insecure combinations (see [`CorsPolicy::validate`]).
+    pub fn try_build(self) -> Result<CorsPolicy, InvalidCorsPolicy> {
+        self.policy.validate()?;
+        Ok(self.policy)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -152,6 +180,20 @@ impl CorsOptions {
         configure(&mut builder);
         self.policies.insert(name.into(), builder.build());
         self
+    }
+
+    /// Validates every registered policy. Called by `WebApplicationBuilder::try_build`, so an
+    /// insecure policy fails application startup instead of being served.
+    pub fn validate(&self) -> Result<(), InvalidCorsPolicy> {
+        if let Some(policy) = &self.default_policy {
+            policy.validate()?;
+        }
+        for (name, policy) in &self.policies {
+            policy.validate().map_err(|InvalidCorsPolicy(reason)| {
+                InvalidCorsPolicy(format!("policy '{name}': {reason}"))
+            })?;
+        }
+        Ok(())
     }
 
     pub fn get_policy(&self, name: Option<&str>) -> Option<&CorsPolicy> {
@@ -290,7 +332,9 @@ fn is_origin_allowed(origin: &str, policy: &CorsPolicy) -> bool {
 }
 
 fn apply_allow_origin(response: &mut WebResponse, origin: &str, policy: &CorsPolicy) {
-    if policy.allow_credentials {
+    // Defense in depth: never pair a wildcard origin policy with credentials, even if
+    // validation was bypassed.
+    if policy.allow_credentials && !policy.allow_any_origin {
         set_header(response, header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         set_header(response, header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
         append_vary_origin(response);

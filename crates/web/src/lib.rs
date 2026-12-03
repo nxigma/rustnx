@@ -16,11 +16,11 @@ pub mod response;
 pub mod router;
 
 pub use app::{
-    DEFAULT_MAX_BODY_SIZE_BYTES, HttpServerOptions, WebApplication, WebApplicationBuilder,
-    WebServer,
+    DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_BODY_SIZE_BYTES,
+    DEFAULT_MAX_CONNECTIONS, HttpServerOptions, WebApplication, WebApplicationBuilder, WebServer,
 };
 pub use context::{HttpContext, RequestContext};
-pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder};
+pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder, InvalidCorsPolicy};
 pub use endpoint::Endpoint;
 pub use error::{
     BindingIssue, BindingSource, CustomError, REQUEST_BINDING_PROBLEM_TITLE,

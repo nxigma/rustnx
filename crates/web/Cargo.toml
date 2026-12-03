@@ -25,3 +25,9 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tsnx-hosting = { version = "0.4.0", path = "../hosting" }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"

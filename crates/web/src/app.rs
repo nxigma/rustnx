@@ -11,13 +11,13 @@ use http_body::Body;
 use http_body_util::BodyExt;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tsnx_hosting::{
     CancellationToken, Configuration, Host, HostApplicationBuilder, HostApplicationBuilderSettings,
-    HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceProvider,
+    HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceProvider, shutdown_signal,
 };
 
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
@@ -42,12 +42,28 @@ use crate::response::{Results, WebBody, WebResponse};
 use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 
 pub const DEFAULT_MAX_BODY_SIZE_BYTES: usize = 1024 * 1024;
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub const DEFAULT_MAX_CONNECTIONS: usize = 10_000;
+
+/// Delay before retrying `accept()` after a resource error such as `EMFILE`.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
 pub struct HttpServerOptions {
     pub max_body_size_bytes: usize,
     pub request_timeout: Option<Duration>,
     pub shutdown_drain_timeout: Option<Duration>,
+    /// Maximum time a client may take to send the complete request head (request line and
+    /// headers). Connections that exceed it are closed. Protects against slowloris attacks.
+    /// `None` disables the limit.
+    pub header_read_timeout: Option<Duration>,
+    /// Maximum time a client may take to send the complete request body. Exceeding it returns
+    /// `408 Request Timeout` and closes the connection. `None` disables the limit.
+    pub body_read_timeout: Option<Duration>,
+    /// Maximum number of concurrently open connections. When reached, the server stops
+    /// accepting until a connection closes. `None` disables the limit.
+    pub max_connections: Option<usize>,
 }
 
 impl Default for HttpServerOptions {
@@ -56,6 +72,9 @@ impl Default for HttpServerOptions {
             max_body_size_bytes: DEFAULT_MAX_BODY_SIZE_BYTES,
             request_timeout: None,
             shutdown_drain_timeout: Some(Duration::from_secs(10)),
+            header_read_timeout: Some(DEFAULT_HEADER_READ_TIMEOUT),
+            body_read_timeout: Some(DEFAULT_BODY_READ_TIMEOUT),
+            max_connections: Some(DEFAULT_MAX_CONNECTIONS),
         }
     }
 }
@@ -208,6 +227,9 @@ impl WebApplicationBuilder {
     }
 
     pub fn try_build(self) -> WebResult<WebApplication> {
+        self.cors_options
+            .validate()
+            .map_err(|error| WebError::Internal(error.to_string()))?;
         let host = self.host_builder.build()?;
         let services = host.services().clone();
         let configuration = host.configuration().clone();
@@ -476,17 +498,11 @@ impl WebApplication {
         self.map(Method::OPTIONS, path, handler)
     }
 
+    /// Binds `addr` and serves until `SIGINT`/`SIGTERM` (Ctrl+C elsewhere) or
+    /// [`HostApplicationLifetime::stop_application`], then shuts down gracefully.
     pub async fn run(self, addr: impl Into<SocketAddr>) -> WebResult<()> {
-        let shutdown = CancellationToken::new();
-        let signal = shutdown.clone();
-
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                signal.cancel();
-            }
-        });
-
-        self.run_with_shutdown(addr, shutdown).await
+        let server = self.bind(addr).await?;
+        server.run().await
     }
 
     pub async fn run_with_shutdown(
@@ -582,12 +598,18 @@ impl WebApplication {
             RouteMatch::NotFound => (RouteResolution::NotFound, None, HashMap::new(), Vec::new()),
         };
 
-        let body_result = collect_bounded_body(
+        let body_read = collect_bounded_body(
             body,
             &parts.headers,
             self.server_options.max_body_size_bytes,
-        )
-        .await;
+        );
+        let body_result = match self.server_options.body_read_timeout {
+            Some(limit) => tokio::time::timeout(limit, body_read)
+                .await
+                .unwrap_or(Err(WebError::RequestTimeout)),
+            None => body_read.await,
+        };
+        let body_timed_out = matches!(body_result, Err(WebError::RequestTimeout));
 
         let body_bytes = match &body_result {
             Ok(bytes) => bytes.clone(),
@@ -602,6 +624,8 @@ impl WebApplication {
                 .map(str::to_string)
         });
 
+        let scope = RequestScope::new(self.services.create_scope());
+
         let context = RequestContext::new(
             parts.method,
             parts.uri,
@@ -609,7 +633,7 @@ impl WebApplication {
             ordered_params,
             parts.headers,
             body_bytes,
-            self.services.create_scope(),
+            scope.provider(),
             endpoint_metadata,
             client_ip,
             request_token.clone(),
@@ -690,13 +714,22 @@ impl WebApplication {
             }
         };
 
-        let final_response = if is_head {
+        let mut final_response = if is_head {
             without_body(response)
         } else {
             response
         };
 
+        if body_timed_out {
+            // The unread remainder of the body would corrupt the next request on this connection.
+            final_response.headers_mut().insert(
+                header::CONNECTION,
+                header::HeaderValue::from_static("close"),
+            );
+        }
+
         context.run_on_completed().await;
+        scope.dispose().await;
 
         final_response
     }
@@ -788,6 +821,63 @@ where
     Ok(buffer.freeze())
 }
 
+/// Owns a request's DI scope and guarantees it is disposed exactly once.
+///
+/// The normal path awaits [`RequestScope::dispose`] after `on_completed` hooks run. If the
+/// request future is dropped early (client disconnect, connection aborted at shutdown), `Drop`
+/// spawns the disposal on the current runtime so scoped disposables are still released.
+struct RequestScope {
+    provider: Option<ServiceProvider>,
+}
+
+impl RequestScope {
+    fn new(provider: ServiceProvider) -> Self {
+        Self {
+            provider: Some(provider),
+        }
+    }
+
+    fn provider(&self) -> ServiceProvider {
+        self.provider
+            .clone()
+            .expect("request scope accessed after disposal")
+    }
+
+    async fn dispose(mut self) {
+        if let Some(provider) = self.provider.take() {
+            dispose_request_scope(provider).await;
+        }
+    }
+}
+
+impl Drop for RequestScope {
+    fn drop(&mut self) {
+        if let Some(provider) = self.provider.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(dispose_request_scope(provider));
+        }
+    }
+}
+
+async fn dispose_request_scope(provider: ServiceProvider) {
+    if let Err(error) = provider.dispose().await {
+        tracing::warn!(%error, "failed to dispose request service scope");
+    }
+}
+
+/// Returns `true` for `accept()` errors that only affect the single pending connection
+/// (the peer gave up before we accepted it); the listener itself is still healthy.
+fn is_connection_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::Interrupted
+    )
+}
+
 fn options_response(allowed: Vec<&'static str>) -> WebResponse {
     let mut response = Results::status(StatusCode::NO_CONTENT);
     set_allow_header(&mut response, &allowed);
@@ -820,17 +910,22 @@ impl WebServer {
         self.local_addr.port()
     }
 
+    /// Serves until `SIGINT`/`SIGTERM` (Ctrl+C elsewhere) or
+    /// [`HostApplicationLifetime::stop_application`], then shuts down gracefully.
     pub async fn run(self) -> WebResult<()> {
         let shutdown = CancellationToken::new();
-        let signal = shutdown.clone();
+        let signal_token = shutdown.clone();
+        // Registers the OS handlers now, before the host starts, so no signal is missed.
+        let signal = shutdown_signal();
 
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                signal.cancel();
-            }
+        let watcher = tokio::spawn(async move {
+            signal.await;
+            signal_token.cancel();
         });
 
-        self.run_with_shutdown(shutdown).await
+        let result = self.run_with_shutdown(shutdown).await;
+        watcher.abort();
+        result
     }
 
     pub async fn run_with_shutdown(self, shutdown: CancellationToken) -> WebResult<()> {
@@ -840,42 +935,83 @@ impl WebServer {
         let graceful = GracefulShutdown::new();
         let app_stopping = self.app.lifetime().application_stopping().clone();
 
+        let connection_limit = self
+            .app
+            .server_options
+            .max_connections
+            .map(|limit| Arc::new(Semaphore::new(limit.max(1))));
+        let header_read_timeout = self.app.server_options.header_read_timeout;
+
         loop {
-            tokio::select! {
+            let accept = async {
+                let permit = match &connection_limit {
+                    Some(limit) => Some(
+                        Arc::clone(limit)
+                            .acquire_owned()
+                            .await
+                            .expect("connection limit semaphore is never closed"),
+                    ),
+                    None => None,
+                };
+                (self.listener.accept().await, permit)
+            };
+
+            let (accepted, permit) = tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = app_stopping.cancelled() => break,
-                accepted = self.listener.accept() => {
-                    let (stream, peer_addr) = accepted?;
-                    let io = TokioIo::new(stream);
-                    let application = self.app.clone();
-                    let conn_shutdown = shutdown.clone();
+                result = accept => result,
+            };
 
-                    let service = service_fn(move |request| {
-                        let application = application.clone();
-                        let req_shutdown = conn_shutdown.clone();
-                        async move {
-                            Ok::<_, std::convert::Infallible>(
-                                application
-                                    .handle_with_peer_and_shutdown(
-                                        request,
-                                        Some(peer_addr),
-                                        &req_shutdown,
-                                    )
-                                    .await,
-                            )
-                        }
-                    });
-
-                    let connection = http1::Builder::new().serve_connection(io, service);
-                    let connection = graceful.watch(connection);
-
-                    tokio::spawn(async move {
-                        if let Err(error) = connection.await {
-                            eprintln!("connection error: {error}");
-                        }
-                    });
+            let (stream, peer_addr) = match accepted {
+                Ok(accepted) => accepted,
+                Err(error) if is_connection_error(&error) => continue,
+                Err(error) => {
+                    // Typically EMFILE/ENFILE/ENOBUFS. Keep serving: back off and retry
+                    // instead of tearing the server down without a graceful shutdown.
+                    tracing::error!(%error, "failed to accept connection; retrying");
+                    drop(permit);
+                    let stop = tokio::select! {
+                        _ = shutdown.cancelled() => true,
+                        _ = app_stopping.cancelled() => true,
+                        () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => false,
+                    };
+                    if stop {
+                        break;
+                    }
+                    continue;
                 }
-            }
+            };
+
+            let io = TokioIo::new(stream);
+            let application = self.app.clone();
+            let conn_shutdown = shutdown.clone();
+
+            let service = service_fn(move |request| {
+                let application = application.clone();
+                let req_shutdown = conn_shutdown.clone();
+                async move {
+                    Ok::<_, std::convert::Infallible>(
+                        application
+                            .handle_with_peer_and_shutdown(request, Some(peer_addr), &req_shutdown)
+                            .await,
+                    )
+                }
+            });
+
+            let mut builder = http1::Builder::new();
+            // hyper only enforces `header_read_timeout` when a timer is configured.
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_read_timeout);
+            let connection = builder.serve_connection(io, service);
+            let connection = graceful.watch(connection);
+
+            tokio::spawn(async move {
+                if let Err(error) = connection.await {
+                    tracing::debug!(%error, %peer_addr, "connection closed with error");
+                }
+                drop(permit);
+            });
         }
 
         drop(self.listener);

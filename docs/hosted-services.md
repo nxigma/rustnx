@@ -70,6 +70,7 @@ builder.services().add_background_service(|_| Ok(Worker));
 
 let mut app = builder.try_build()?;
 // `run()` / `bind().await?.run()` runs Host::start(), serves HTTP requests,
+// waits for SIGINT/SIGTERM or stop_application(), drains connections,
 // and runs Host::stop() + AsyncDispose on shutdown.
 app.run(([127, 0, 0, 1], port)).await?;
 ```
