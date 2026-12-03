@@ -27,6 +27,7 @@ app.use_cors();
 
 - Preflight `OPTIONS` requests with `Access-Control-Request-Method` return `204 No Content` immediately.
 - When `allow_credentials()` is enabled, `Access-Control-Allow-Origin` reflects the exact request `Origin` and appends `Vary: Origin`.
+- `allow_any_origin()` cannot be combined with `allow_credentials()`: that would let any website make credentialed requests and read the responses. `WebApplicationBuilder::try_build()` returns an error (and `build()` panics) for such a policy. Use `with_origins([...])` or `is_origin_allowed(...)` instead. `CorsPolicyBuilder::try_build()` and `CorsOptions::validate()` run the same check.
 
 ## Route & Group Overrides
 

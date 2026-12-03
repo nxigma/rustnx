@@ -96,6 +96,11 @@ pub enum WebError {
     #[error("The request execution timed out.")]
     Timeout,
 
+    /// The client did not finish sending the request body within
+    /// [`HttpServerOptions::body_read_timeout`](crate::HttpServerOptions::body_read_timeout).
+    #[error("The request body was not received in time.")]
+    RequestTimeout,
+
     #[error("{0}")]
     Internal(String),
 
@@ -155,6 +160,7 @@ impl WebError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::MethodNotAllowed(_) => StatusCode::METHOD_NOT_ALLOWED,
             Self::Timeout => StatusCode::SERVICE_UNAVAILABLE,
+            Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
             Self::Internal(_)
             | Self::Panic(_)
             | Self::Custom(_)
@@ -174,6 +180,7 @@ impl WebError {
             Self::NotFound(_) => "Not Found",
             Self::MethodNotAllowed(_) => "Method Not Allowed",
             Self::Timeout => "Service Unavailable",
+            Self::RequestTimeout => "Request Timeout",
             _ => "Internal Server Error",
         }
     }
@@ -207,6 +214,11 @@ impl WebError {
                 Some(allowed.clone()),
             )),
             Self::Timeout => Some((ProblemDetails::timeout(), None)),
+            Self::RequestTimeout => Some((
+                ProblemDetails::new(StatusCode::REQUEST_TIMEOUT, "Request Timeout")
+                    .with_detail("The request body was not received in time."),
+                None,
+            )),
             _ => None,
         }
     }
@@ -220,6 +232,7 @@ impl WebError {
             Self::NotFound(msg) => Self::NotFound(msg.clone()),
             Self::MethodNotAllowed(allowed) => Self::MethodNotAllowed(allowed.clone()),
             Self::Timeout => Self::Timeout,
+            Self::RequestTimeout => Self::RequestTimeout,
             Self::Internal(msg) => Self::Internal(msg.clone()),
             Self::Panic(msg) => Self::Panic(msg.clone()),
             Self::Custom(err) => Self::Custom(err.clone()),

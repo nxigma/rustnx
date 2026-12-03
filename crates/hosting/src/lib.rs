@@ -19,6 +19,7 @@ pub use host::{
     BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior, Host,
     HostApplicationBuilder, HostApplicationBuilderSettings, HostApplicationLifetime,
     HostEnvironment, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
+    shutdown_signal,
 };
 pub use logging::{LoggingOptions, init_logging, init_logging_from_config};
 pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
