@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{RequestContext, Results, WebApplication};
+use rustnx_web::{RequestContext, Results, WebApplication};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -14,7 +14,7 @@ fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
         .unwrap()
 }
 
-fn body_text(response: &tsnx_web::WebResponse) -> String {
+fn body_text(response: &rustnx_web::WebResponse) -> String {
     let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     String::from_utf8(bytes.to_vec()).unwrap()
 }

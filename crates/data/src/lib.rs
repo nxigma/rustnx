@@ -21,7 +21,7 @@ pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;
 pub use tracker::{ChangeTracker, EntityState};
 
-/// Includes the `migration_registry.rs` generated in `OUT_DIR` by `tsnx-data-build`.
+/// Includes the `migration_registry.rs` generated in `OUT_DIR` by `rustnx-data-build`.
 #[macro_export]
 macro_rules! include_migrations {
     () => {

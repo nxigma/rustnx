@@ -1,5 +1,5 @@
+use rustnx_hosting::DiError;
 use thiserror::Error;
-use tsnx_hosting::DiError;
 
 #[derive(Debug, Error)]
 pub enum DataError {

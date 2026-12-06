@@ -7,7 +7,7 @@ Endpoint filters execute **only when a route matches** and **after declarative `
 `EndpointFilterContext` provides access to `&RequestContext` as well as typed inspection (`argument::<T>(index)`) and in-place mutation (`argument_mut::<T>(index)`) of extracted handler arguments:
 
 ```rust
-use tsnx_web::FromBody;
+use rustnx_web::FromBody;
 
 app.map_post("/products", create_product)?
     .add_endpoint_filter(|mut ctx, next| async move {
@@ -25,7 +25,7 @@ Filters can also short-circuit execution by returning `Ok(Results::status(Status
 Implement `EndpointFilter` for reusable or DI-backed filters:
 
 ```rust
-use tsnx_web::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
+use rustnx_web::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
 
 struct AuditFilter {
     logger: std::sync::Arc<AuditLogger>,

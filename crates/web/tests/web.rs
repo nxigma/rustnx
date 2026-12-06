@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
+use rustnx_web::{RequestContext, Results, WebApplication, WebError};
 use serde_json::Value;
-use tsnx_web::{RequestContext, Results, WebApplication, WebError};
 
 fn request(method: &str, uri: &str, body: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -13,7 +13,7 @@ fn request(method: &str, uri: &str, body: &str) -> Request<Full<Bytes>> {
         .unwrap()
 }
 
-fn body_text(response: &tsnx_web::WebResponse) -> String {
+fn body_text(response: &rustnx_web::WebResponse) -> String {
     let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
@@ -102,7 +102,9 @@ async fn handler_errors_become_problem_details() {
         response.headers()["content-type"],
         "application/problem+json; charset=utf-8"
     );
-    assert!(body_text(&response).contains("boom"));
+    let body = body_text(&response);
+    assert!(!body.contains("boom"));
+    assert!(body.contains("An unexpected internal error occurred."));
 }
 
 #[tokio::test]
@@ -115,7 +117,7 @@ async fn handlers_can_resolve_scoped_services() {
     let mut builder = WebApplication::builder();
     builder
         .services()
-        .add_singleton::<Greeter, _>(|_| Ok(Greeter { name: "tsnx" }));
+        .add_singleton::<Greeter, _>(|_| Ok(Greeter { name: "rustnx" }));
 
     let mut app = builder.build();
     app.map_get("/greet", |context: RequestContext| async move {
@@ -130,5 +132,5 @@ async fn handlers_can_resolve_scoped_services() {
     let response = app.handle(request("GET", "/greet", "")).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_text(&response), "hello tsnx");
+    assert_eq!(body_text(&response), "hello rustnx");
 }

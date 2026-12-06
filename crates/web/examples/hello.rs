@@ -1,5 +1,5 @@
 use http::StatusCode;
-use tsnx_web::{Endpoint, FromRoute, RequestContext, Results, WebApplication, WebResult};
+use rustnx_web::{Endpoint, FromRoute, RequestContext, Results, WebApplication, WebResult};
 
 struct DemoEndpoints;
 
@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = WebApplication::builder().build();
 
     app.map_get("/", || async {
-        Ok(Results::text(StatusCode::OK, "Hello from tsnx-web"))
+        Ok(Results::text(StatusCode::OK, "Hello from rustnx-web"))
     })?;
 
     app.use_middleware(|context, next| async move {
@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     app.map_endpoints([DemoEndpoints])?;
 
-    let port = std::env::var("TSNX_PORT")
+    let port = std::env::var("RUSTNX_PORT")
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(3000);

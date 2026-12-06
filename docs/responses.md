@@ -29,11 +29,11 @@
 
 ```rust
 use http::StatusCode;
-use tsnx_web::ProblemDetails;
+use rustnx_web::ProblemDetails;
 
 app.map_get("/conflict", || async {
     ProblemDetails::new(StatusCode::CONFLICT, "Warehouse already exists")
-        .with_type("https://tsnx.dev/problems/warehouse-conflict")
+        .with_type("https://nxigma.dev/problems/warehouse-conflict")
         .with_detail("Warehouse code WH-01 is already registered.")
         .with_extension("code", "WAREHOUSE_EXISTS")
 })?;

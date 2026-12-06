@@ -1,4 +1,4 @@
-use tsnx_health_checks::{HealthCheck, HealthCheckContext, HealthCheckFuture, HealthCheckResult};
+use rustnx_health_checks::{HealthCheck, HealthCheckContext, HealthCheckFuture, HealthCheckResult};
 
 use crate::backend::DbPool;
 

@@ -3,15 +3,15 @@ use std::process::Command;
 
 use tempfile::tempdir;
 
-fn tsnx() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_tsnx"))
+fn rustnx() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rustnx"))
 }
 
 #[test]
 fn new_console_creates_standalone_project() {
     let temp = tempdir().unwrap();
 
-    let output = tsnx()
+    let output = rustnx()
         .current_dir(temp.path())
         .args(["new", "console", "hello"])
         .output()
@@ -45,7 +45,7 @@ fn new_library_registers_workspace_member() {
     )
     .unwrap();
 
-    let output = tsnx()
+    let output = rustnx()
         .current_dir(root)
         .args(["new", "library", "domain"])
         .output()
@@ -93,7 +93,7 @@ fn graph_json_contains_packages_and_order() {
     )
     .unwrap();
 
-    let output = tsnx()
+    let output = rustnx()
         .current_dir(root)
         .args(["graph", "--json"])
         .output()
@@ -135,7 +135,7 @@ fn new_with_relative_path_registers_workspace_member() {
     )
     .unwrap();
 
-    let output = tsnx()
+    let output = rustnx()
         .current_dir(root)
         .args(["new", "library", "domain", "--path", "apps/domain"])
         .output()
@@ -157,7 +157,7 @@ fn workspace_init_and_ref_workflow() {
     let temp = tempdir().unwrap();
     let root = temp.path();
 
-    let init_out = tsnx()
+    let init_out = rustnx()
         .current_dir(root)
         .args(["workspace", "init"])
         .output()
@@ -169,7 +169,7 @@ fn workspace_init_and_ref_workflow() {
     );
 
     assert!(
-        tsnx()
+        rustnx()
             .current_dir(root)
             .args(["new", "library", "domain", "--path", "crates/domain"])
             .output()
@@ -178,7 +178,7 @@ fn workspace_init_and_ref_workflow() {
             .success()
     );
     assert!(
-        tsnx()
+        rustnx()
             .current_dir(root)
             .args(["new", "console", "api", "--path", "apps/api"])
             .output()
@@ -187,7 +187,7 @@ fn workspace_init_and_ref_workflow() {
             .success()
     );
 
-    let add_ref = tsnx()
+    let add_ref = rustnx()
         .current_dir(root)
         .args(["ref", "add", "domain", "--project", "api"])
         .output()
@@ -198,7 +198,7 @@ fn workspace_init_and_ref_workflow() {
         String::from_utf8_lossy(&add_ref.stderr)
     );
 
-    let list_ref = tsnx()
+    let list_ref = rustnx()
         .current_dir(root)
         .args(["ref", "list", "api"])
         .output()
@@ -207,7 +207,7 @@ fn workspace_init_and_ref_workflow() {
     let stdout = String::from_utf8_lossy(&list_ref.stdout);
     assert!(stdout.contains("domain"));
 
-    let remove_ref = tsnx()
+    let remove_ref = rustnx()
         .current_dir(root)
         .args(["ref", "remove", "domain", "--project", "api"])
         .output()
@@ -220,7 +220,7 @@ fn check_restore_and_watch_commands_parse_and_check_runs() {
     let temp = tempdir().unwrap();
 
     assert!(
-        tsnx()
+        rustnx()
             .current_dir(temp.path())
             .args(["new", "console", "hello"])
             .output()
@@ -229,7 +229,7 @@ fn check_restore_and_watch_commands_parse_and_check_runs() {
             .success()
     );
 
-    let check_out = tsnx()
+    let check_out = rustnx()
         .current_dir(temp.path().join("hello"))
         .args(["check"])
         .output()
@@ -241,7 +241,7 @@ fn check_restore_and_watch_commands_parse_and_check_runs() {
     );
 
     for cmd in ["restore", "watch", "db"] {
-        let help = tsnx().args([cmd, "--help"]).output().unwrap();
+        let help = rustnx().args([cmd, "--help"]).output().unwrap();
         assert!(help.status.success(), "{cmd} --help failed");
     }
 }
@@ -259,7 +259,7 @@ fn db_add_status_migrate_and_rollback_workflow() {
     )
     .unwrap();
 
-    let add_out = tsnx()
+    let add_out = rustnx()
         .current_dir(root)
         .args(["db", "add", "create_items"])
         .output()
@@ -290,7 +290,7 @@ fn db_add_status_migrate_and_rollback_workflow() {
     .unwrap();
     fs::write(&down_file, "DROP TABLE items;").unwrap();
 
-    let status_before = tsnx()
+    let status_before = rustnx()
         .current_dir(root)
         .args(["db", "status"])
         .output()
@@ -298,7 +298,7 @@ fn db_add_status_migrate_and_rollback_workflow() {
     assert!(status_before.status.success());
     assert!(String::from_utf8_lossy(&status_before.stdout).contains("[pending]"));
 
-    let migrate_out = tsnx()
+    let migrate_out = rustnx()
         .current_dir(root)
         .args(["db", "migrate"])
         .output()
@@ -310,14 +310,14 @@ fn db_add_status_migrate_and_rollback_workflow() {
     );
     assert!(String::from_utf8_lossy(&migrate_out.stdout).contains("Applied migration"));
 
-    let status_after = tsnx()
+    let status_after = rustnx()
         .current_dir(root)
         .args(["db", "status"])
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&status_after.stdout).contains("[applied]"));
 
-    let rollback_out = tsnx()
+    let rollback_out = rustnx()
         .current_dir(root)
         .args(["db", "rollback"])
         .output()

@@ -7,8 +7,8 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use http::header;
+use rustnx_hosting::CancellationToken;
 use serde::de::DeserializeOwned;
-use tsnx_hosting::CancellationToken;
 
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};

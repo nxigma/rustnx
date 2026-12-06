@@ -1,14 +1,14 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tsnx_data_build::generate_to;
+use rustnx_data_build::generate_to;
 
 fn temp_dir(label: &str) -> std::path::PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("tsnx_data_build_{label}_{nanos}"));
+    let dir = std::env::temp_dir().join(format!("rustnx_data_build_{label}_{nanos}"));
     fs::create_dir_all(&dir).unwrap();
     dir
 }

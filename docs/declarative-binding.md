@@ -20,7 +20,7 @@ Handlers can declare up to 8 typed extractors (`FromRoute`, `FromQuery`, `FromBo
 ```rust
 use http::StatusCode;
 use serde::Deserialize;
-use tsnx_web::{
+use rustnx_web::{
     FromBody, FromHeader, FromRoute, FromServices, Results, WebResponse, WebResult,
 };
 
@@ -53,11 +53,11 @@ async fn update_warehouse(
 
 ## Structured Binding Errors (RFC 9457)
 
-Invalid route, query, header, or JSON body inputs return `400 Bad Request` (`application/problem+json`) with `type: "https://tsnx.dev/problems/request-binding"`, retaining both the `errors` dictionary and structured `issues`:
+Invalid route, query, header, or JSON body inputs return `400 Bad Request` (`application/problem+json`) with `type: "https://nxigma.dev/problems/request-binding"`, retaining both the `errors` dictionary and structured `issues`:
 
 ```json
 {
-  "type": "https://tsnx.dev/problems/request-binding",
+  "type": "https://nxigma.dev/problems/request-binding",
   "title": "One or more request binding errors occurred.",
   "status": 400,
   "errors": {

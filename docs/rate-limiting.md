@@ -1,12 +1,12 @@
 # Rate Limiting
 
-`tsnx-web` includes rate limiting middleware supporting **Fixed Window**, **Sliding Window**, **Token Bucket**, and **Concurrency** limiters with dynamic partitioning and per-route/group policy overrides.
+`rustnx-web` includes rate limiting middleware supporting **Fixed Window**, **Sliding Window**, **Token Bucket**, and **Concurrency** limiters with dynamic partitioning and per-route/group policy overrides.
 
 ## Configuration
 
 ```rust
 use std::time::Duration;
-use tsnx_web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, SlidingWindowOptions};
+use rustnx_web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, SlidingWindowOptions};
 
 let mut builder = WebApplication::builder();
 builder.add_rate_limiter(|rl| {
@@ -33,6 +33,8 @@ app.use_rate_limiter();
 
 - Rejected requests return `429 Too Many Requests` (`application/problem+json`) with a `Retry-After` header, customizable via `rl.on_rejected(...)`.
 - `ConcurrencyLimiter` releases its permit automatically when the request finishes via `on_completed`.
+- `FixedWindowLimiter`, `SlidingWindowLimiter`, and `TokenBucketLimiter` periodically evict expired entries and enforce a bounded LRU cap (`DEFAULT_MAX_RATE_LIMIT_PARTITIONS = 10_000`, customizable with `.with_max_entries(...)`).
+- When no custom `.with_partition_key(...)` is configured, IPv6 client addresses are normalized to their `/64` prefix.
 
 ## Route & Group Overrides
 

@@ -1,6 +1,6 @@
 # Exception Handling & Problem Details
 
-`tsnx-web` provides a centralized error boundary, panic protection, and RFC 9457 Problem Details customization.
+`rustnx-web` provides a centralized error boundary, panic protection, and RFC 9457 Problem Details customization.
 
 ## Custom Domain Errors & `ExceptionHandler` Chain
 
@@ -8,7 +8,7 @@ Application and domain errors can be wrapped via `WebError::custom(err)` and han
 
 ```rust
 use http::StatusCode;
-use tsnx_web::{
+use rustnx_web::{
     ExceptionHandler, ExceptionHandlerFuture, ProblemDetails, RequestContext, Results,
     WebApplication, WebError, WebResponse,
 };
@@ -45,7 +45,7 @@ builder.add_exception_handler::<WarehouseExceptionHandler>();
 ## Panic Guard & Production Detail Masking
 
 - Unhandled panics inside handlers, filters, or middleware are caught via `catch_unwind` and converted to `500 Internal Server Error` Problem Details without terminating the server worker.
-- Disable internal error detail exposure in production via `builder.configure_exception_handler`:
+- `ExceptionHandlerOptions::include_details` defaults to `false` (enabled automatically only when `HostEnvironment::is_development()` is true), and fallback 500 errors are logged with `tracing::error!`. You can override it explicitly via `builder.configure_exception_handler`:
 
 ```rust
 builder.configure_exception_handler(|opts| {

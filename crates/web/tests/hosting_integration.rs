@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use http::StatusCode;
-use serde::Deserialize;
-use tsnx_hosting::{
+use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, CancellationToken, DiError, DisposeFuture,
     HostApplicationBuilderSettings, HostFuture, HostServiceCollectionExt, HostedService, Options,
     OptionsServiceCollectionExt,
 };
-use tsnx_web::{FromServices, Results, WebApplication, WebError};
+use rustnx_web::{FromServices, Results, WebApplication, WebError};
+use serde::Deserialize;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -26,7 +26,7 @@ impl TempDir {
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("tsnx_web_test_{}_{nanos}", std::process::id()));
+            std::env::temp_dir().join(format!("rustnx_web_test_{}_{nanos}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }

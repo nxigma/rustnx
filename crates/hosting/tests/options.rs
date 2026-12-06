@@ -1,9 +1,9 @@
-use serde::Deserialize;
-use serde_json::json;
-use tsnx_hosting::{
+use rustnx_hosting::{
     Configuration, DiError, MemoryConfigurationProvider, Options, OptionsServiceCollectionExt,
     ServiceCollection, StartupValidator,
 };
+use serde::Deserialize;
+use serde_json::json;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]

@@ -5,10 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use http::StatusCode;
+use rustnx_hosting::{CancellationToken, ResolveContext, Result as DiResult, ServiceCollection};
+use rustnx_web::{
+    HttpContext, Results, RouteHandlerBuilder, WebApplication, WebResponse, WebResult,
+};
 use serde::Serialize;
 use tokio::task::JoinSet;
-use tsnx_hosting::{CancellationToken, ResolveContext, Result as DiResult, ServiceCollection};
-use tsnx_web::{HttpContext, Results, RouteHandlerBuilder, WebApplication, WebResponse, WebResult};
 
 /// Boxed future returned by [`HealthCheck::check`].
 pub type HealthCheckFuture<'a> = Pin<Box<dyn Future<Output = HealthCheckResult> + Send + 'a>>;

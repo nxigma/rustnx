@@ -2,14 +2,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use http::header::AUTHORIZATION;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use rustnx_web::RequestContext;
 use serde_json::{Map, Value};
-use tsnx_web::RequestContext;
 
 use crate::claims::{Claim, ClaimsPrincipal};
 use crate::scheme::{AuthFuture, AuthenticationHandler, AuthenticationResult};
 
 /// Default scheme name for JWT Bearer authentication.
 pub const JWT_BEARER_SCHEME: &str = "Bearer";
+
+/// Minimum recommended HMAC-SHA256 secret length (256 bits per RFC 7518 Section 3.2).
+pub const MIN_HS256_SECRET_BYTES: usize = 32;
 
 /// Configuration for [`JwtBearerHandler`].
 #[derive(Clone)]
@@ -20,23 +23,40 @@ pub struct JwtBearerOptions {
     pub issuer: Option<String>,
     pub audience: Option<String>,
     pub validate_exp: bool,
+    pub validate_nbf: bool,
     pub leeway_secs: u64,
     pub role_claim: String,
 }
 
 impl JwtBearerOptions {
-    /// Creates options validating HS256 tokens signed with `secret`.
+    /// Creates options validating HS256 tokens signed with `secret` (at least
+    /// [`MIN_HS256_SECRET_BYTES`] bytes).
+    ///
+    /// Panics if `secret` is shorter than [`MIN_HS256_SECRET_BYTES`]; use
+    /// [`Self::try_with_hs256_secret`] for fallible construction.
     pub fn with_hs256_secret(secret: impl AsRef<[u8]>) -> Self {
-        Self {
+        Self::try_with_hs256_secret(secret)
+            .expect("HS256 signing secret must be at least 32 bytes (256 bits)")
+    }
+
+    /// Creates options validating HS256 tokens signed with `secret`, returning an error if
+    /// `secret` is shorter than [`MIN_HS256_SECRET_BYTES`].
+    pub fn try_with_hs256_secret(secret: impl AsRef<[u8]>) -> Result<Self, &'static str> {
+        let secret = secret.as_ref();
+        if secret.len() < MIN_HS256_SECRET_BYTES {
+            return Err("HS256 signing secret must be at least 32 bytes (256 bits)");
+        }
+        Ok(Self {
             scheme_name: JWT_BEARER_SCHEME.to_string(),
-            decoding_key: DecodingKey::from_secret(secret.as_ref()),
+            decoding_key: DecodingKey::from_secret(secret),
             algorithm: Algorithm::HS256,
             issuer: None,
             audience: None,
             validate_exp: true,
+            validate_nbf: true,
             leeway_secs: 0,
             role_claim: "role".to_string(),
-        }
+        })
     }
 
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
@@ -105,15 +125,20 @@ impl AuthenticationHandler for JwtBearerHandler {
                 return AuthenticationResult::NoResult;
             };
 
-            let Some(token) = raw
-                .strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
-            else {
+            let Some((scheme, token)) = raw.trim().split_once(char::is_whitespace) else {
                 return AuthenticationResult::NoResult;
             };
+            if !scheme.eq_ignore_ascii_case(&self.options.scheme_name) {
+                return AuthenticationResult::NoResult;
+            }
+            let token = token.trim();
+            if token.is_empty() {
+                return AuthenticationResult::NoResult;
+            }
 
             let mut validation = Validation::new(self.options.algorithm);
             validation.validate_exp = self.options.validate_exp;
+            validation.validate_nbf = self.options.validate_nbf;
             validation.leeway = self.options.leeway_secs;
             if let Some(iss) = &self.options.issuer {
                 validation.set_issuer(&[iss]);
@@ -123,7 +148,7 @@ impl AuthenticationHandler for JwtBearerHandler {
             }
 
             let decoded = match decode::<Map<String, Value>>(
-                token.trim(),
+                token,
                 &self.options.decoding_key,
                 &validation,
             ) {

@@ -214,6 +214,14 @@ impl<'a> RouteGroup<'a> {
         self.with_typed_metadata(RateLimitEndpointMetadata::Disabled)
     }
 
+    pub fn register_startup_check<K: 'static, F>(&mut self, check: F) -> &mut Self
+    where
+        F: Fn(&WebApplication) -> WebResult<()> + Send + Sync + 'static,
+    {
+        self.app.register_startup_check::<K, F>(check);
+        self
+    }
+
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {
         RouteGroup {
             app: &mut *self.app,

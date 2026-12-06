@@ -1,13 +1,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Deserialize;
-use tsnx_hosting::{
+use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior,
     CancellationToken, DiError, DisposeFuture, HostApplicationBuilder,
     HostApplicationBuilderSettings, HostApplicationLifetime, HostFuture, HostOptions,
     HostServiceCollectionExt, HostedService, OptionsServiceCollectionExt,
 };
+use serde::Deserialize;
 
 struct RecordingHostedService {
     name: &'static str,
@@ -140,8 +140,8 @@ struct AppSettings {
 
 struct FailingStartupValidator;
 
-impl tsnx_hosting::StartupValidator for FailingStartupValidator {
-    fn validate(&self) -> tsnx_hosting::Result<()> {
+impl rustnx_hosting::StartupValidator for FailingStartupValidator {
+    fn validate(&self) -> rustnx_hosting::Result<()> {
         Err(DiError::OptionsValidation(
             "startup check failed".to_string(),
         ))
@@ -155,7 +155,9 @@ async fn host_runs_startup_validators_before_starting_services() {
     let mut builder = HostApplicationBuilder::new();
     builder
         .services
-        .add_instance_arc::<dyn tsnx_hosting::StartupValidator>(Arc::new(FailingStartupValidator));
+        .add_instance_arc::<dyn rustnx_hosting::StartupValidator>(Arc::new(
+            FailingStartupValidator,
+        ));
 
     let log1 = Arc::clone(&log);
     builder
@@ -298,4 +300,166 @@ async fn builder_loads_appsettings_and_cli_args() {
         builder.configuration.get_string("App:Port").as_deref(),
         Some("7000")
     );
+}
+
+struct PanickingWorker;
+
+impl BackgroundService for PanickingWorker {
+    fn execute(&self, _stopping_token: CancellationToken) -> BackgroundFuture {
+        Box::pin(async move {
+            if true {
+                panic!("background worker panicked unexpectedly");
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn background_service_panic_stops_host_and_propagates_error() {
+    let mut builder = HostApplicationBuilder::new();
+    builder
+        .services
+        .add_background_service(|_| Ok(PanickingWorker));
+
+    let mut host = builder.build().unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop when background service panicked")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("panicked")));
+}
+
+#[tokio::test]
+async fn background_service_panic_can_be_ignored_via_host_options() {
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.configure_options::<HostOptions, _>(|o| {
+        o.background_service_exception_behavior = BackgroundServiceExceptionBehavior::Ignore;
+        o.shutdown_timeout = Duration::from_secs(2);
+    });
+    builder
+        .services
+        .add_background_service(|_| Ok(PanickingWorker));
+
+    let mut host = builder.build().unwrap();
+    let lifetime = host.lifetime().clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!lifetime.application_stopping().is_cancelled());
+        lifetime.stop_application();
+    });
+
+    host.run().await.unwrap();
+}
+
+struct HangingStartService;
+
+impl HostedService for HangingStartService {
+    fn start(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move {
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+
+    fn stop(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn host_start_times_out_and_rolls_back_started_services() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.configure_options::<HostOptions, _>(|o| {
+        o.startup_timeout = Some(Duration::from_millis(50));
+        o.shutdown_timeout = Duration::from_millis(200);
+    });
+    let log1 = Arc::clone(&log);
+    builder
+        .services
+        .add_hosted_service_instance(RecordingHostedService {
+            name: "first",
+            log: log1,
+            fail_on_start: false,
+        });
+    builder
+        .services
+        .add_hosted_service_instance(HangingStartService);
+
+    let mut host = builder.build().unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(2), host.start())
+        .await
+        .expect("start did not time out")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("start timed out")));
+    assert_eq!(*log.lock().unwrap(), vec!["start:first", "stop:first"]);
+}
+
+struct HangingStopService;
+
+impl HostedService for HangingStopService {
+    fn start(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn stop(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move {
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn host_stop_times_out_when_service_ignores_cancellation() {
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.configure_options::<HostOptions, _>(|o| {
+        o.shutdown_timeout = Duration::from_millis(50);
+    });
+    builder
+        .services
+        .add_hosted_service_instance(HangingStopService);
+
+    let mut host = builder.build().unwrap();
+    host.start().await.unwrap();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), host.stop())
+        .await
+        .expect("stop did not time out")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("stop timed out")));
+}
+
+struct HangingDisposable;
+
+impl AsyncDispose for HangingDisposable {
+    fn dispose(&self) -> DisposeFuture<'_> {
+        Box::pin(async move {
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn host_dispose_times_out_via_shutdown_timeout() {
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.configure_options::<HostOptions, _>(|o| {
+        o.shutdown_timeout = Duration::from_millis(50);
+    });
+    builder
+        .services
+        .add_singleton_disposable(|_| Ok(HangingDisposable));
+
+    let mut host = builder.build().unwrap();
+    let _ = host.services().get::<HangingDisposable>().unwrap();
+    host.start().await.unwrap();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), host.stop())
+        .await
+        .expect("dispose did not time out")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("dispose timed out")));
 }

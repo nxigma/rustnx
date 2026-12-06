@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tsnx_web::{
+use rustnx_web::{
     FromBody, FromHeader, FromQuery, FromRoute, FromServices, FromServicesArc, JSON_CONTENT_TYPE,
     ParameterSource, REQUEST_BINDING_PROBLEM_TYPE, RequestContext, Results, WebApplication,
     WebResponse, WebResult,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 fn json_request(
     method: &str,
@@ -170,10 +170,10 @@ async fn from_route_supports_scalar_struct_and_tuple_and_reports_invalid_type() 
     assert_eq!(body_text(&ok_scalar), "item 42");
 
     let ok_struct = app
-        .handle(raw_request("GET", "/orgs/tsnx/items/99", &[], ""))
+        .handle(raw_request("GET", "/orgs/rustnx/items/99", &[], ""))
         .await;
     assert_eq!(ok_struct.status(), StatusCode::OK);
-    assert_eq!(body_text(&ok_struct), "tsnx:99");
+    assert_eq!(body_text(&ok_struct), "rustnx:99");
 
     let ok_tuple = app
         .handle(raw_request("GET", "/pairs/offset/-7", &[], ""))
@@ -319,7 +319,7 @@ async fn from_body_enforces_content_type_and_reports_structured_nested_paths() {
         .handle(raw_request(
             "POST",
             "/batches",
-            &[("content-type", "application/vnd.tsnx+json; charset=utf-8")],
+            &[("content-type", "application/vnd.rustnx+json; charset=utf-8")],
             r#"{"catalog":{"variants":[{"sku":"A1","price":100}]}}"#,
         ))
         .await;

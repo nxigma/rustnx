@@ -8,13 +8,13 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use tsnx_core::{CreateProjectOptions, ProjectTemplate, Workspace, create_project};
+use rustnx_core::{CreateProjectOptions, ProjectTemplate, Workspace, create_project};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "tsnx",
+    name = "rustnx",
     version,
-    about = "TSNX CLI - Rust workspace and application tooling"
+    about = "RustNX CLI - Rust workspace and application tooling"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -453,7 +453,7 @@ fn run_watch(args: WatchArgs) -> Result<i32> {
             && let Some(status) = proc.try_wait()?
         {
             eprintln!(
-                "[tsnx watch] `cargo {}` exited with status {}",
+                "[rustnx watch] `cargo {}` exited with status {}",
                 args.action, status
             );
             child = None;
@@ -467,7 +467,7 @@ fn run_watch(args: WatchArgs) -> Result<i32> {
                 let _ = proc.wait();
             }
             eprintln!(
-                "[tsnx watch] change detected, running `cargo {}`...",
+                "[rustnx watch] change detected, running `cargo {}`...",
                 args.action
             );
             child = Some(spawn_cargo(&args.action, &cwd, &cargo_args)?);
@@ -581,7 +581,7 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
             Some(path) => resolve_path(&cwd, path),
             None => cwd,
         };
-        let manifest = tsnx_core::manifest::init_workspace(&root, &members)?;
+        let manifest = rustnx_core::manifest::init_workspace(&root, &members)?;
         println!("Initialized Cargo workspace at {}", manifest.display());
         return Ok(0);
     }
@@ -625,16 +625,16 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
             }
 
             let member = absolute_path(&path)?;
-            let result = tsnx_core::manifest::add_workspace_member(workspace.root(), &member)?;
+            let result = rustnx_core::manifest::add_workspace_member(workspace.root(), &member)?;
 
             match result {
-                tsnx_core::manifest::AddMemberResult::Added(member) => {
+                rustnx_core::manifest::AddMemberResult::Added(member) => {
                     println!("Added {member} to the workspace.");
                 }
-                tsnx_core::manifest::AddMemberResult::AlreadyPresent(member) => {
+                rustnx_core::manifest::AddMemberResult::AlreadyPresent(member) => {
                     println!("{member} is already a workspace member.");
                 }
-                tsnx_core::manifest::AddMemberResult::CoveredByGlob(pattern) => {
+                rustnx_core::manifest::AddMemberResult::CoveredByGlob(pattern) => {
                     println!(
                         "{} is already covered by the workspace member pattern {pattern}.",
                         member.display()
@@ -653,11 +653,11 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
             }
 
             let member = absolute_path(&path)?;
-            match tsnx_core::manifest::remove_workspace_member(workspace.root(), &member)? {
-                tsnx_core::manifest::RemoveMemberResult::Removed(member) => {
+            match rustnx_core::manifest::remove_workspace_member(workspace.root(), &member)? {
+                rustnx_core::manifest::RemoveMemberResult::Removed(member) => {
                     println!("Removed {member} from the workspace.");
                 }
-                tsnx_core::manifest::RemoveMemberResult::NotPresent(member) => {
+                rustnx_core::manifest::RemoveMemberResult::NotPresent(member) => {
                     println!("{member} is not listed in [workspace].members.");
                 }
             }
@@ -705,7 +705,8 @@ fn run_ref(args: RefArgs) -> Result<i32> {
             let package = workspace
                 .package(&name)
                 .with_context(|| format!("package {name:?} not found in workspace"))?;
-            let deps = tsnx_core::manifest::list_dependencies(package.manifest_path.as_std_path())?;
+            let deps =
+                rustnx_core::manifest::list_dependencies(package.manifest_path.as_std_path())?;
 
             println!("References for {name}:");
             if deps.is_empty() {
@@ -726,7 +727,7 @@ fn run_ref(args: RefArgs) -> Result<i32> {
 fn find_enclosing_workspace_root(start: &Path) -> Option<PathBuf> {
     start.ancestors().find_map(|dir| {
         let manifest = dir.join("Cargo.toml");
-        tsnx_core::manifest::has_workspace_table(&manifest)
+        rustnx_core::manifest::has_workspace_table(&manifest)
             .ok()
             .filter(|has_ws| *has_ws)
             .map(|_| dir.to_path_buf())
@@ -782,7 +783,7 @@ fn run_db(args: DbArgs) -> Result<i32> {
     match args.command {
         DbCommand::Add { name, dir } => {
             let migrations_dir = resolve_path(&cwd, dir);
-            let (up_path, down_path) = tsnx_data::scaffold_sql_migration(&migrations_dir, &name)?;
+            let (up_path, down_path) = rustnx_data::scaffold_sql_migration(&migrations_dir, &name)?;
             println!(
                 "Created migration:\n  {}\n  {}",
                 up_path.display(),
@@ -796,8 +797,8 @@ fn run_db(args: DbArgs) -> Result<i32> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(async move {
                 let pool =
-                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                    rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
                 let applied = migrator.migrate().await?;
                 if applied.is_empty() {
                     println!("Database is up to date.");
@@ -815,8 +816,8 @@ fn run_db(args: DbArgs) -> Result<i32> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(async move {
                 let pool =
-                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                    rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
                 match migrator.rollback_last().await? {
                     Some(id) => println!("Rolled back migration {id}"),
                     None => println!("No applied migrations to roll back."),
@@ -830,8 +831,8 @@ fn run_db(args: DbArgs) -> Result<i32> {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(async move {
                 let pool =
-                    tsnx_data::DbPool::connect(&tsnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = tsnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                    rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
+                let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
                 let statuses = migrator.status().await?;
                 if statuses.is_empty() {
                     println!("No migrations found in {}.", migrations_dir.display());
@@ -852,8 +853,8 @@ fn resolve_connection_string(cwd: &Path, explicit: Option<String>) -> Result<Str
         return Ok(conn);
     }
 
-    let builder = tsnx_hosting::HostApplicationBuilder::with_settings(
-        tsnx_hosting::HostApplicationBuilderSettings {
+    let builder = rustnx_hosting::HostApplicationBuilder::with_settings(
+        rustnx_hosting::HostApplicationBuilderSettings {
             content_root_path: Some(cwd.to_path_buf()),
             ..Default::default()
         },

@@ -163,27 +163,22 @@ pub(crate) fn forwarded_headers_middleware(options: ForwardedHeadersOptions) -> 
 
             if is_proxy_trusted(remote_ip, &options) {
                 let flags = options.forwarded_headers;
-                let forwarded_header = context.header("forwarded").map(str::to_string);
+                let forwarded_elements = collect_header_tokens(context.headers(), "forwarded");
 
                 if flags.contains(ForwardedHeaders::X_FORWARDED_FOR) {
-                    let raw_for = context
-                        .header("x-forwarded-for")
-                        .map(str::to_string)
-                        .or_else(|| {
-                            forwarded_header
-                                .as_deref()
-                                .and_then(|f| extract_forwarded_param(f, "for"))
-                        });
+                    let xff_entries = collect_header_tokens(context.headers(), "x-forwarded-for");
+                    let candidates: Vec<String> = if !xff_entries.is_empty() {
+                        xff_entries
+                    } else {
+                        forwarded_elements
+                            .iter()
+                            .filter_map(|el| extract_forwarded_param_from_element(el, "for"))
+                            .collect()
+                    };
 
-                    if let Some(raw_for) = raw_for {
-                        let entries: Vec<&str> = raw_for
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .collect();
-
+                    if !candidates.is_empty() {
                         let mut client_ip: Option<IpAddr> = None;
-                        for (hops, candidate_str) in entries.into_iter().rev().enumerate() {
+                        for (hops, candidate_str) in candidates.iter().rev().enumerate() {
                             if let Some(limit) = options.forward_limit
                                 && hops >= limit
                             {
@@ -205,48 +200,40 @@ pub(crate) fn forwarded_headers_middleware(options: ForwardedHeadersOptions) -> 
                 }
 
                 if flags.contains(ForwardedHeaders::X_FORWARDED_PROTO) {
-                    let raw_proto = context
-                        .header("x-forwarded-proto")
-                        .map(str::to_string)
+                    let proto_entries =
+                        collect_header_tokens(context.headers(), "x-forwarded-proto");
+                    let rightmost_proto = proto_entries
+                        .last()
+                        .cloned()
                         .or_else(|| {
-                            forwarded_header
-                                .as_deref()
-                                .and_then(|f| extract_forwarded_param(f, "proto"))
-                        });
+                            forwarded_elements
+                                .iter()
+                                .rev()
+                                .find_map(|el| extract_forwarded_param_from_element(el, "proto"))
+                        })
+                        .map(|p| p.to_ascii_lowercase());
 
-                    if let Some(raw_proto) = raw_proto {
-                        let proto = raw_proto
-                            .split(',')
-                            .next()
-                            .unwrap_or_default()
-                            .trim()
-                            .to_ascii_lowercase();
-                        if proto == "http" || proto == "https" {
-                            context.set_scheme(proto);
-                        }
+                    if let Some(proto) = rightmost_proto
+                        && (proto == "http" || proto == "https")
+                    {
+                        context.set_scheme(proto);
                     }
                 }
 
                 if flags.contains(ForwardedHeaders::X_FORWARDED_HOST) {
-                    let raw_host = context
-                        .header("x-forwarded-host")
-                        .map(str::to_string)
-                        .or_else(|| {
-                            forwarded_header
-                                .as_deref()
-                                .and_then(|f| extract_forwarded_param(f, "host"))
-                        });
+                    let host_entries = collect_header_tokens(context.headers(), "x-forwarded-host");
+                    let rightmost_host = host_entries.last().cloned().or_else(|| {
+                        forwarded_elements
+                            .iter()
+                            .rev()
+                            .find_map(|el| extract_forwarded_param_from_element(el, "host"))
+                    });
 
-                    if let Some(raw_host) = raw_host {
-                        let host = raw_host
-                            .split(',')
-                            .next()
-                            .unwrap_or_default()
-                            .trim()
-                            .to_string();
-                        if !host.is_empty() && is_host_allowed(&host, &options.allowed_hosts) {
-                            context.set_host(host);
-                        }
+                    if let Some(host) = rightmost_host
+                        && !host.is_empty()
+                        && is_host_allowed(&host, &options.allowed_hosts)
+                    {
+                        context.set_host(host);
                     }
                 }
             }
@@ -256,9 +243,24 @@ pub(crate) fn forwarded_headers_middleware(options: ForwardedHeadersOptions) -> 
     })
 }
 
-fn extract_forwarded_param(header_val: &str, key: &str) -> Option<String> {
-    let first_entry = header_val.split(',').next()?;
-    for part in first_entry.split(';') {
+fn collect_header_tokens(headers: &http::HeaderMap, name: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for value in headers.get_all(name) {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                tokens.push(trimmed.to_string());
+            }
+        }
+    }
+    tokens
+}
+
+fn extract_forwarded_param_from_element(element: &str, key: &str) -> Option<String> {
+    for part in element.split(';') {
         if let Some((k, v)) = part.trim().split_once('=')
             && k.trim().eq_ignore_ascii_case(key)
         {
@@ -268,11 +270,26 @@ fn extract_forwarded_param(header_val: &str, key: &str) -> Option<String> {
     None
 }
 
+fn strip_port(host: &str) -> &str {
+    if let Some(rest) = host.strip_prefix('[') {
+        if let Some((addr, _)) = rest.split_once(']') {
+            return &host[..addr.len() + 2];
+        }
+        return host;
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
+            name
+        }
+        _ => host,
+    }
+}
+
 fn is_host_allowed(host: &str, allowed_hosts: &[String]) -> bool {
     if allowed_hosts.is_empty() {
-        return true;
+        return false;
     }
-    let host_without_port = host.split(':').next().unwrap_or(host);
+    let host_without_port = strip_port(host);
     allowed_hosts.iter().any(|allowed| {
         allowed.eq_ignore_ascii_case(host) || allowed.eq_ignore_ascii_case(host_without_port)
     })

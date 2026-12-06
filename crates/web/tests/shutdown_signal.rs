@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http::StatusCode;
-use tsnx_hosting::{CancellationToken, HostFuture, HostServiceCollectionExt, HostedService};
-use tsnx_web::{Results, WebApplication};
+use rustnx_hosting::{CancellationToken, HostFuture, HostServiceCollectionExt, HostedService};
+use rustnx_web::{Results, WebApplication};
 
 struct RecordingService {
     log: Arc<Mutex<Vec<&'static str>>>,

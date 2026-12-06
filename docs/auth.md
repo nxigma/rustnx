@@ -1,21 +1,23 @@
-# Authentication & Authorization (`tsnx-auth`)
+# Authentication & Authorization (`rustnx-auth`)
 
-`tsnx-auth` provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, JWT Bearer, and API Key support.
+`rustnx-auth` provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, JWT Bearer, and API Key support.
 
 ## Setup
 
 ```rust
-use tsnx_auth::{
+use rustnx_auth::{
     AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
     AuthWebApplicationExt, FromUser, JwtBearerOptions,
 };
-use tsnx_web::{Results, WebApplication};
+use rustnx_web::{Results, WebApplication};
 
 let mut builder = WebApplication::builder();
 builder
     .services()
     .add_authentication()
-    .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(b"secret"));
+    .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(
+        b"replace-with-a-32-byte-or-longer-secret",
+    ));
 builder
     .services()
     .add_authorization()
@@ -36,4 +38,8 @@ app.map_get("/me", |FromUser(user): FromUser| async move {
 ## Endpoint & Group Policies
 
 - `require_authorization()`, `require_role("admin")`, `require_authorization_policy("CanExport")`, and `allow_anonymous()` work on both individual routes and `RouteGroup` (with child routes inheriting group rules and able to override via `allow_anonymous()`).
+- Endpoints configured with authorization metadata validate at startup (`WebApplication::start_host` / `validate`) and fail closed at request time if `use_authorization()` was not registered.
+- Use `set_fallback_policy(...)` on `add_authorization()` to protect all unmarked routes by default while opting out public routes with `.allow_anonymous()`.
 - Unauthenticated requests to protected routes return `401 Unauthorized` (Problem Details + `WWW-Authenticate` header). Authenticated requests failing policy or role checks return `403 Forbidden`.
+- `JwtBearerOptions::with_hs256_secret` / `try_with_hs256_secret` enforce a minimum secret length of 32 bytes (`MIN_HS256_SECRET_BYTES`), enable `validate_exp` and `validate_nbf` by default, and parse the `Authorization` scheme case-insensitively.
+- When validating API keys in `ApiKeyOptions::new`, compare secrets using `constant_time_eq` (or fixed-length cryptographic digests) rather than `==`.

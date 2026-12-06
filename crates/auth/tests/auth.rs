@@ -1,11 +1,12 @@
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Empty};
-use serde_json::{Map, Value};
-use tsnx_auth::{
+use rustnx_auth::{
     ApiKeyOptions, AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
-    AuthWebApplicationExt, Claim, ClaimsPrincipal, FromUser, JwtBearerOptions, issue_hs256_token,
+    AuthWebApplicationExt, Claim, ClaimsPrincipal, FromUser, JwtBearerOptions, constant_time_eq,
+    issue_hs256_token,
 };
-use tsnx_web::{Results, WebApplication};
+use rustnx_web::{Results, WebApplication};
+use serde_json::{Map, Value};
 
 const TEST_SECRET: &[u8] = b"super-secret-signing-key-for-tests-1234";
 
@@ -17,7 +18,7 @@ fn req(method: Method, path: &str, headers: &[(&str, &str)]) -> Request<Empty<by
     builder.body(Empty::new()).unwrap()
 }
 
-async fn body_text(res: tsnx_web::WebResponse) -> String {
+async fn body_text(res: rustnx_web::WebResponse) -> String {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
@@ -167,7 +168,7 @@ async fn route_group_authorization_inherits_and_allows_anonymous_override_and_ap
         .add_authentication()
         .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET))
         .add_api_key(ApiKeyOptions::new(|key| async move {
-            (key == "secret-key-1").then(|| {
+            constant_time_eq(key.as_bytes(), b"secret-key-1").then(|| {
                 ClaimsPrincipal::authenticated(
                     "ApiKey",
                     vec![
@@ -215,4 +216,128 @@ async fn route_group_authorization_inherits_and_allows_anonymous_override_and_ap
         .await;
     assert_eq!(data_key.status(), StatusCode::OK);
     assert_eq!(body_text(data_key).await, "svc-worker");
+}
+
+#[tokio::test]
+async fn protected_endpoint_fails_closed_when_use_authorization_is_omitted() {
+    let mut app = WebApplication::builder().build();
+    app.map_get("/secret", || async {
+        Results::text(StatusCode::OK, "leaked")
+    })
+    .unwrap()
+    .require_authorization();
+
+    // Startup validation rejects starting the host without use_authorization().
+    let startup_err = app
+        .start_host()
+        .await
+        .expect_err("start_host must reject protected endpoints without use_authorization()");
+    assert!(startup_err.to_string().contains("use_authorization"));
+
+    // Direct handle() also fails closed instead of returning 200 OK.
+    let response = app.handle(req(Method::GET, "/secret", &[])).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn fallback_policy_protects_unmarked_routes_while_allow_anonymous_remains_open() {
+    let mut builder = WebApplication::builder();
+    builder
+        .services()
+        .add_authentication()
+        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET));
+    builder
+        .services()
+        .add_authorization()
+        .set_fallback_policy(|p| p.require_authenticated_user());
+
+    let mut app = builder.build();
+    app.use_authentication();
+    app.use_authorization();
+
+    app.map_get("/unmarked", || async {
+        Results::text(StatusCode::OK, "ok")
+    })
+    .unwrap();
+    app.map_get("/health", || async {
+        Results::text(StatusCode::OK, "healthy")
+    })
+    .unwrap()
+    .allow_anonymous();
+
+    let unmarked = app.handle(req(Method::GET, "/unmarked", &[])).await;
+    assert_eq!(unmarked.status(), StatusCode::UNAUTHORIZED);
+
+    let health = app.handle(req(Method::GET, "/health", &[])).await;
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let token = format!("Bearer {}", make_token("user-2", &[], &[]));
+    let authed = app
+        .handle(req(Method::GET, "/unmarked", &[("authorization", &token)]))
+        .await;
+    assert_eq!(authed.status(), StatusCode::OK);
+}
+
+#[test]
+#[should_panic(expected = "32 bytes")]
+fn jwt_with_hs256_secret_panics_for_short_secret() {
+    let _ = JwtBearerOptions::with_hs256_secret(b"too-short");
+}
+
+#[test]
+fn jwt_try_with_hs256_secret_and_constant_time_eq() {
+    assert!(JwtBearerOptions::try_with_hs256_secret(b"too-short").is_err());
+    assert!(JwtBearerOptions::try_with_hs256_secret(TEST_SECRET).is_ok());
+
+    assert!(constant_time_eq(b"secret-key-1", b"secret-key-1"));
+    assert!(!constant_time_eq(b"secret-key-1", b"secret-key-2"));
+    assert!(!constant_time_eq(b"secret-key-1", b"short"));
+}
+
+#[tokio::test]
+async fn jwt_validates_nbf_and_accepts_case_insensitive_bearer_scheme() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut builder = WebApplication::builder();
+    builder
+        .services()
+        .add_authentication()
+        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET));
+    builder.services().add_authorization();
+
+    let mut app = builder.build();
+    app.use_authentication();
+    app.use_authorization();
+    app.map_get("/me", |FromUser(user): FromUser| async move {
+        Results::text(StatusCode::OK, user.subject().unwrap_or("anon").to_string())
+    })
+    .unwrap()
+    .require_authorization();
+
+    // Case-insensitive Bearer scheme ("BEARER" and "BeArEr")
+    let valid_jwt = make_token("case-user", &[], &[]);
+    for prefix in ["BEARER", "BeArEr"] {
+        let header_val = format!("{prefix} {valid_jwt}");
+        let res = app
+            .handle(req(Method::GET, "/me", &[("authorization", &header_val)]))
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_text(res).await, "case-user");
+    }
+
+    // Future nbf claim is rejected with 401
+    let future_nbf = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let mut claims = Map::new();
+    claims.insert("sub".to_string(), Value::from("early-user"));
+    claims.insert("nbf".to_string(), Value::from(future_nbf));
+    let early_jwt = issue_hs256_token(TEST_SECRET, claims, 7200).unwrap();
+    let early_header = format!("Bearer {early_jwt}");
+    let rejected = app
+        .handle(req(Method::GET, "/me", &[("authorization", &early_header)]))
+        .await;
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
 }

@@ -1,11 +1,11 @@
 use std::fs;
 
-use tempfile::tempdir;
-use tsnx_core::manifest::{
+use rustnx_core::manifest::{
     AddMemberResult, RemoveMemberResult, add_workspace_member, init_workspace,
     remove_workspace_member,
 };
-use tsnx_core::{CreateProjectOptions, ProjectTemplate, Workspace, create_project};
+use rustnx_core::{CreateProjectOptions, ProjectTemplate, Workspace, create_project};
+use tempfile::tempdir;
 
 #[test]
 fn creates_console_project() {
@@ -66,8 +66,8 @@ fn creates_webapi_project() {
     .unwrap();
 
     let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-    assert!(manifest.contains("tsnx-web"));
-    assert!(manifest.contains("tsnx-hosting"));
+    assert!(manifest.contains("rustnx-web"));
+    assert!(manifest.contains("rustnx-hosting"));
     assert!(target.join("appsettings.json").is_file());
 
     let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();

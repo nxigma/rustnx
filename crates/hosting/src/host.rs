@@ -52,15 +52,18 @@ pub enum BackgroundServiceExceptionBehavior {
 /// Options controlling [`Host`] lifecycle behavior.
 #[derive(Debug, Clone)]
 pub struct HostOptions {
-    /// Maximum duration to wait for hosted services to stop during shutdown.
+    /// Maximum duration to wait for all hosted services to start (`None` disables the limit).
+    pub startup_timeout: Option<Duration>,
+    /// Maximum duration to wait for hosted services to stop and the provider to dispose during shutdown.
     pub shutdown_timeout: Duration,
-    /// How unhandled errors from [`BackgroundService`] tasks are handled.
+    /// How unhandled errors or panics from [`BackgroundService`] tasks are handled.
     pub background_service_exception_behavior: BackgroundServiceExceptionBehavior,
 }
 
 impl Default for HostOptions {
     fn default() -> Self {
         Self {
+            startup_timeout: Some(Duration::from_secs(30)),
             shutdown_timeout: Duration::from_secs(30),
             background_service_exception_behavior: BackgroundServiceExceptionBehavior::StopHost,
         }
@@ -161,6 +164,14 @@ impl HostApplicationLifetime {
     }
 }
 
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct BackgroundServiceAdapter<T: BackgroundService> {
     service: Arc<T>,
     lifetime: HostApplicationLifetime,
@@ -170,7 +181,7 @@ struct BackgroundServiceAdapter<T: BackgroundService> {
 
 struct BackgroundTaskState {
     stopping_token: CancellationToken,
-    handle: JoinHandle<()>,
+    handle: JoinHandle<Result<()>>,
 }
 
 impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
@@ -185,11 +196,28 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
             let lifetime = self.lifetime.clone();
             let behavior = self.behavior;
 
+            let worker = tokio::spawn(async move { service.execute(task_token).await });
             let handle = tokio::spawn(async move {
-                if let Err(err) = service.execute(task_token).await
-                    && behavior == BackgroundServiceExceptionBehavior::StopHost
-                {
-                    lifetime.report_fatal_error(err.to_string());
+                let mut worker = AbortOnDrop(worker);
+                match (&mut worker.0).await {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => {
+                        if behavior == BackgroundServiceExceptionBehavior::StopHost {
+                            lifetime.report_fatal_error(err.to_string());
+                        }
+                        Ok(())
+                    }
+                    Err(join_err) if join_err.is_panic() => {
+                        let msg = format!("background service panicked: {join_err}");
+                        if behavior == BackgroundServiceExceptionBehavior::StopHost {
+                            lifetime.report_fatal_error(msg.clone());
+                            Err(DiError::Host(msg))
+                        } else {
+                            tracing::error!(error = %msg, "background service panicked (ignored)");
+                            Ok(())
+                        }
+                    }
+                    Err(_) => Ok(()),
                 }
             });
 
@@ -215,14 +243,13 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
 
             let mut handle = task_state.handle;
             tokio::select! {
-                res = &mut handle => {
-                    if let Err(join_err) = res
-                        && join_err.is_panic()
-                    {
-                        return Err(DiError::Host(format!("background service panicked: {join_err}")));
+                res = &mut handle => match res {
+                    Ok(outcome) => outcome,
+                    Err(join_err) if join_err.is_panic() => {
+                        Err(DiError::Host(format!("background service panicked: {join_err}")))
                     }
-                    Ok(())
-                }
+                    Err(_) => Ok(()),
+                },
                 _ = cancellation_token.cancelled() => {
                     handle.abort();
                     Err(DiError::Host("background service stop timed out".to_string()))
@@ -350,7 +377,7 @@ impl HostApplicationBuilder {
 
         let environment_name = settings
             .environment_name
-            .or_else(|| env::var("RSNX_ENVIRONMENT").ok())
+            .or_else(|| env::var("RUSTNX_ENVIRONMENT").ok())
             .or_else(|| env::var("ENVIRONMENT").ok())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Production".to_string());
@@ -467,6 +494,24 @@ impl Host {
         &self.lifetime
     }
 
+    fn host_options(&self) -> HostOptions {
+        self.provider
+            .get_optional::<Options<HostOptions>>()
+            .ok()
+            .flatten()
+            .map(|o| o.value().clone())
+            .unwrap_or_default()
+    }
+
+    async fn dispose_provider_with_timeout(&self, timeout: Duration) -> Result<()> {
+        match tokio::time::timeout(timeout, self.provider.dispose()).await {
+            Ok(result) => result,
+            Err(_) => Err(DiError::Host(
+                "service provider dispose timed out".to_string(),
+            )),
+        }
+    }
+
     /// Runs startup validators and starts all registered [`HostedService`] instances.
     ///
     /// If any validator or service fails, already-started services are stopped in reverse order
@@ -480,11 +525,15 @@ impl Host {
         }
         self.state = HostState::Starting;
 
+        let options = self.host_options();
+
         let validators = match self.provider.get_all_arc::<dyn StartupValidator>() {
             Ok(v) => v,
             Err(err) => {
                 self.state = HostState::Stopped;
-                let _ = self.provider.dispose().await;
+                let _ = self
+                    .dispose_provider_with_timeout(options.shutdown_timeout)
+                    .await;
                 return Err(err);
             }
         };
@@ -492,7 +541,9 @@ impl Host {
         for validator in validators {
             if let Err(err) = validator.validate() {
                 self.state = HostState::Stopped;
-                let _ = self.provider.dispose().await;
+                let _ = self
+                    .dispose_provider_with_timeout(options.shutdown_timeout)
+                    .await;
                 return Err(err);
             }
         }
@@ -501,20 +552,57 @@ impl Host {
             Ok(s) => s,
             Err(err) => {
                 self.state = HostState::Stopped;
-                let _ = self.provider.dispose().await;
+                let _ = self
+                    .dispose_provider_with_timeout(options.shutdown_timeout)
+                    .await;
                 return Err(err);
             }
         };
 
         let start_token = CancellationToken::new();
+        let start_deadline = options
+            .startup_timeout
+            .map(|limit| tokio::time::Instant::now() + limit);
+        let start_timer = start_deadline.map(|deadline| {
+            let token = start_token.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep_until(deadline).await;
+                token.cancel();
+            })
+        });
+
         for service in services {
-            if let Err(err) = service.start(start_token.clone()).await {
-                let _ = self.stop_started_services(Duration::from_secs(30)).await;
+            let start_result = match start_deadline {
+                Some(deadline) => {
+                    match tokio::time::timeout_at(deadline, service.start(start_token.clone()))
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => {
+                            start_token.cancel();
+                            Err(DiError::Host("hosted service start timed out".to_string()))
+                        }
+                    }
+                }
+                None => service.start(start_token.clone()).await,
+            };
+
+            if let Err(err) = start_result {
+                if let Some(timer) = start_timer {
+                    timer.abort();
+                }
+                let _ = self.stop_started_services(options.shutdown_timeout).await;
                 self.state = HostState::Stopped;
-                let _ = self.provider.dispose().await;
+                let _ = self
+                    .dispose_provider_with_timeout(options.shutdown_timeout)
+                    .await;
                 return Err(err);
             }
             self.started_services.push(service);
+        }
+
+        if let Some(timer) = start_timer {
+            timer.abort();
         }
 
         self.state = HostState::Running;
@@ -524,12 +612,13 @@ impl Host {
 
     /// Stops all started [`HostedService`] instances in reverse order and disposes the provider.
     pub async fn stop(&mut self) -> Result<()> {
+        let timeout = self.host_options().shutdown_timeout;
         match self.state {
             HostState::Stopped => return Ok(()),
             HostState::Created => {
                 self.state = HostState::Stopped;
                 self.lifetime.inner.stopped.cancel();
-                return self.provider.dispose().await;
+                return self.dispose_provider_with_timeout(timeout).await;
             }
             HostState::Starting | HostState::Running | HostState::Stopping => {}
         }
@@ -537,19 +626,11 @@ impl Host {
         self.state = HostState::Stopping;
         self.lifetime.inner.stopping.cancel();
 
-        let timeout = self
-            .provider
-            .get_optional::<Options<HostOptions>>()
-            .ok()
-            .flatten()
-            .map(|o| o.shutdown_timeout)
-            .unwrap_or_else(|| Duration::from_secs(30));
-
         let mut first_error = self.stop_started_services(timeout).await.err();
         self.lifetime.inner.stopped.cancel();
         self.state = HostState::Stopped;
 
-        if let Err(err) = self.provider.dispose().await
+        if let Err(err) = self.dispose_provider_with_timeout(timeout).await
             && first_error.is_none()
         {
             first_error = Some(err);
@@ -574,19 +655,32 @@ impl Host {
     }
 
     async fn stop_started_services(&mut self, timeout: Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
         let stop_token = CancellationToken::new();
         let token_for_timer = stop_token.clone();
         let timer = tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
+            tokio::time::sleep_until(deadline).await;
             token_for_timer.cancel();
         });
 
         let mut first_error: Option<DiError> = None;
         while let Some(service) = self.started_services.pop() {
-            if let Err(err) = service.stop(stop_token.clone()).await
-                && first_error.is_none()
-            {
-                first_error = Some(err);
+            match tokio::time::timeout_at(deadline, service.stop(stop_token.clone())).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                Err(_) => {
+                    stop_token.cancel();
+                    if first_error.is_none() {
+                        first_error =
+                            Some(DiError::Host("hosted service stop timed out".to_string()));
+                    }
+                    self.started_services.clear();
+                    break;
+                }
             }
         }
         timer.abort();

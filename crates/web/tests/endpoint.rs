@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{Method, Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{Endpoint, Results, WebApplication, WebResult};
+use rustnx_web::{Endpoint, Results, WebApplication, WebResult};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()

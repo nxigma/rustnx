@@ -482,7 +482,7 @@ impl ServiceProvider {
                 let mut guard = self
                     .scoped_disposables
                     .lock()
-                    .expect("scoped disposables poisoned");
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut *guard)
             };
             let root_items = {
@@ -490,7 +490,7 @@ impl ServiceProvider {
                     .inner
                     .root_disposables
                     .lock()
-                    .expect("root disposables poisoned");
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut *guard)
             };
             scoped_items.into_iter().chain(root_items).collect()
@@ -498,7 +498,7 @@ impl ServiceProvider {
             let mut guard = self
                 .scoped_disposables
                 .lock()
-                .expect("scoped disposables poisoned");
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *guard)
         };
 
@@ -774,7 +774,7 @@ impl ServiceProvider {
                         self.inner
                             .root_disposables
                             .lock()
-                            .expect("root disposables poisoned")
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .push(disposable);
                     }
                     Ok(svc)
@@ -800,7 +800,7 @@ impl ServiceProvider {
                 let cached = {
                     self.scoped
                         .lock()
-                        .expect("scoped cache poisoned")
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .get(&(key, idx))
                         .cloned()
                 };
@@ -812,12 +812,12 @@ impl ServiceProvider {
                         resolve_factory(&entry.descriptor, self, stack, (key, idx), None)?;
                     self.scoped
                         .lock()
-                        .expect("scoped cache poisoned")
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .insert((key, idx), service.clone());
                     if let Some(disposable) = disposable {
                         self.scoped_disposables
                             .lock()
-                            .expect("scoped disposables poisoned")
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .push(disposable);
                     }
                     Ok(service)
@@ -832,16 +832,16 @@ impl ServiceProvider {
                     current_singleton,
                 )?;
                 if let Some(disposable) = disposable {
-                    if self.is_root {
+                    if self.is_root || current_singleton.is_some() {
                         self.inner
                             .root_disposables
                             .lock()
-                            .expect("root disposables poisoned")
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .push(disposable);
                     } else {
                         self.scoped_disposables
                             .lock()
-                            .expect("scoped disposables poisoned")
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .push(disposable);
                     }
                 }

@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{Results, WebApplication};
+use rustnx_web::{Results, WebApplication};
 
 fn request(method: &str, uri: &str, headers: &[(&str, &str)]) -> Request<Full<Bytes>> {
     let mut builder = Request::builder().method(method).uri(uri);

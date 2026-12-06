@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http::{HeaderValue, Request, StatusCode};
 use http_body_util::Full;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tsnx_web::{
+use rustnx_web::{
     EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext, FromBody, FromRoute,
     MiddlewareService, Next, RequestContext, Results, WebApplication, WebResponse,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 fn json_request(method: &str, uri: &str, body: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -201,7 +201,7 @@ struct ScopedHeaderMiddleware {
 }
 
 impl MiddlewareService for ScopedHeaderMiddleware {
-    fn invoke(&self, context: RequestContext, next: Next) -> tsnx_web::router::BoxFuture {
+    fn invoke(&self, context: RequestContext, next: Next) -> rustnx_web::router::BoxFuture {
         let seq = self.seq.0;
         Box::pin(async move {
             let mut response: WebResponse = next.run(context).await?;
@@ -233,7 +233,7 @@ async fn service_middleware_resolves_scoped_dependencies_per_request() {
     let mut app = builder.build();
     app.use_service_middleware::<ScopedHeaderMiddleware>();
     app.map_get("/ping", || async {
-        Ok::<_, tsnx_web::WebError>(Results::text(StatusCode::OK, "pong"))
+        Ok::<_, rustnx_web::WebError>(Results::text(StatusCode::OK, "pong"))
     })
     .unwrap();
 

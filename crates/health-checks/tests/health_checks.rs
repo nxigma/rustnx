@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
-use tsnx_health_checks::{
+use rustnx_health_checks::{
     HealthCheckOptions, HealthCheckRegistration, HealthCheckResult,
     HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt, HealthStatus,
 };
-use tsnx_web::WebApplication;
+use rustnx_web::WebApplication;
 
 fn get_request(path: &str) -> Request<Empty<bytes::Bytes>> {
     Request::builder()
@@ -17,7 +17,7 @@ fn get_request(path: &str) -> Request<Empty<bytes::Bytes>> {
         .unwrap()
 }
 
-async fn read_json(response: tsnx_web::WebResponse) -> serde_json::Value {
+async fn read_json(response: rustnx_web::WebResponse) -> serde_json::Value {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -111,15 +111,15 @@ async fn degraded_check_returns_configured_status_code() {
 
 struct FnWrapper<F>(F);
 
-impl<F, Fut> tsnx_health_checks::HealthCheck for FnWrapper<F>
+impl<F, Fut> rustnx_health_checks::HealthCheck for FnWrapper<F>
 where
-    F: Fn(tsnx_health_checks::HealthCheckContext) -> Fut + Send + Sync,
+    F: Fn(rustnx_health_checks::HealthCheckContext) -> Fut + Send + Sync,
     Fut: std::future::Future<Output = HealthCheckResult> + Send + 'static,
 {
     fn check(
         &self,
-        context: tsnx_health_checks::HealthCheckContext,
-    ) -> tsnx_health_checks::HealthCheckFuture<'_> {
+        context: rustnx_health_checks::HealthCheckContext,
+    ) -> rustnx_health_checks::HealthCheckFuture<'_> {
         Box::pin((self.0)(context))
     }
 }

@@ -1,7 +1,7 @@
-use serde_json::json;
-use tsnx_hosting::{
+use rustnx_hosting::{
     Configuration, HostApplicationBuilder, LoggingOptions, MemoryConfigurationProvider,
 };
+use serde_json::json;
 
 #[test]
 fn logging_options_reads_and_normalizes_configuration_levels() {
@@ -11,7 +11,7 @@ fn logging_options_reads_and_normalizes_configuration_levels() {
             "Logging": {
                 "LogLevel": {
                     "Default": "Information",
-                    "tsnx_web": "Debug",
+                    "rustnx_web": "Debug",
                     "hyper": "Warning"
                 }
             }
@@ -21,7 +21,7 @@ fn logging_options_reads_and_normalizes_configuration_levels() {
     let options = LoggingOptions::from_configuration(&config);
     assert_eq!(options.default_level, "info");
     assert_eq!(
-        options.levels.get("tsnx_web").map(String::as_str),
+        options.levels.get("rustnx_web").map(String::as_str),
         Some("debug")
     );
     assert_eq!(
@@ -30,7 +30,7 @@ fn logging_options_reads_and_normalizes_configuration_levels() {
     );
     assert_eq!(
         options.build_filter_directive(),
-        "info,hyper=warn,tsnx_web=debug"
+        "info,hyper=warn,rustnx_web=debug"
     );
 }
 

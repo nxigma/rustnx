@@ -1,6 +1,6 @@
-# Configuration (`tsnx-hosting`)
+# Configuration (`rustnx-hosting`)
 
-`tsnx-hosting` provides a layered `Configuration` system where later providers override earlier ones.
+`rustnx-hosting` provides a layered `Configuration` system where later providers override earlier ones.
 
 ## Providers
 
@@ -17,7 +17,7 @@ Keys are case-insensitive and use `:` as the hierarchy delimiter:
 
 ```rust
 use serde_json::json;
-use tsnx_hosting::{
+use rustnx_hosting::{
     CommandLineConfigurationProvider, Configuration, EnvironmentVariablesConfigurationProvider,
     JsonConfigurationProvider, MemoryConfigurationProvider,
 };

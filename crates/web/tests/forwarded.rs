@@ -3,8 +3,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
+use rustnx_web::{CancellationToken, RequestContext, Results, WebApplication, WebResponse};
 use serde_json::{Value, json};
-use tsnx_web::{CancellationToken, RequestContext, Results, WebApplication, WebResponse};
 
 fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Full<Bytes>> {
     let mut builder = Request::builder().method("GET").uri(uri);
@@ -124,6 +124,7 @@ async fn rfc7239_forwarded_header_is_supported_when_trust_all_enabled() {
     let mut builder = WebApplication::builder();
     builder.configure_forwarded_headers(|opts| {
         opts.trust_all = true;
+        opts.allowed_hosts.push("edge.nxigma.dev".to_string());
     });
 
     let mut app = builder.build();
@@ -143,7 +144,10 @@ async fn rfc7239_forwarded_header_is_supported_when_trust_all_enabled() {
     let response = app
         .handle(request(
             "/who",
-            &[("forwarded", "for=192.0.2.60;proto=https;host=edge.tsnx.dev")],
+            &[(
+                "forwarded",
+                "for=192.0.2.60;proto=https;host=edge.nxigma.dev",
+            )],
         ))
         .await;
 
@@ -152,7 +156,7 @@ async fn rfc7239_forwarded_header_is_supported_when_trust_all_enabled() {
         json!({
             "ip": "192.0.2.60",
             "scheme": "https",
-            "host": "edge.tsnx.dev",
+            "host": "edge.nxigma.dev",
         })
     );
 }
