@@ -1,7 +1,7 @@
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use rustnx_data::{
-    ColumnDef, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
+    ColumnDef, DataError, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
     DbContextOptions, DbPool, Entity, EntityState, Expr, Migration, MigrationFuture, Migrator,
     Order, QueryTrackingBehavior, Result, Row, SchemaManager, Table, col,
 };
@@ -485,4 +485,329 @@ fn query_tracking_behavior_deserializes_snake_and_pascal_case() {
     assert_eq!(pascal_no, QueryTrackingBehavior::NoTracking);
     assert_eq!(snake_all, QueryTrackingBehavior::TrackAll);
     assert_eq!(pascal_all, QueryTrackingBehavior::TrackAll);
+}
+
+#[tokio::test]
+async fn explicit_transaction_and_savepoints_support_reads_and_partial_rollback() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    let tx = db.begin_transaction().await.unwrap();
+    assert!(db.has_active_transaction());
+
+    // Double begin_transaction is rejected (EF Core-style).
+    assert!(matches!(
+        db.begin_transaction().await,
+        Err(DataError::Transaction(_))
+    ));
+
+    // Invalid savepoint names are rejected safely.
+    assert!(matches!(
+        tx.create_savepoint("bad; DROP TABLE orders").await,
+        Err(DataError::Transaction(_))
+    ));
+
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "OuterRow".to_string(),
+        total_cents: 1000,
+    });
+    db.save_changes().await.unwrap();
+
+    // Uncommitted writes are visible to queries on the same DbContext (even with max_connections=1).
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 1);
+
+    tx.create_savepoint("before_risky").await.unwrap();
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 2,
+        customer: "RiskyRow".to_string(),
+        total_cents: 2000,
+    });
+    db.save_changes().await.unwrap();
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 2);
+
+    tx.rollback_to_savepoint("before_risky").await.unwrap();
+    tx.release_savepoint("before_risky").await.unwrap();
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 1);
+
+    tx.commit().await.unwrap();
+    assert!(!db.has_active_transaction());
+
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 1);
+    assert!(verify.set::<OrderItem>().find(1).await.unwrap().is_some());
+    assert!(verify.set::<OrderItem>().find(2).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn dropping_db_transaction_without_commit_rolls_back_and_clears_active_state() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    {
+        let _tx = db.begin_transaction().await.unwrap();
+        db.set::<OrderItem>().add(&OrderItem {
+            id: 5,
+            customer: "Dropped".to_string(),
+            total_cents: 500,
+        });
+        db.save_changes().await.unwrap();
+        assert!(db.has_active_transaction());
+    }
+
+    // Yield briefly so the background Drop rollback finishes before querying on the 1-conn pool.
+    tokio::task::yield_now().await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    assert!(!db.has_active_transaction());
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn auto_savepoints_preserve_earlier_writes_when_later_save_changes_fails() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    assert!(db.auto_savepoints_enabled());
+
+    let tx = db.begin_transaction().await.unwrap();
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "First".to_string(),
+        total_cents: 100,
+    });
+    db.save_changes().await.unwrap();
+
+    // Second batch inserts id=2 then fails on duplicate id=1; auto-savepoint rolls back id=2 only.
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 2,
+        customer: "SecondValid".to_string(),
+        total_cents: 200,
+    });
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "Duplicate".to_string(),
+        total_cents: 300,
+    });
+    assert!(db.save_changes().await.is_err());
+
+    tx.commit().await.unwrap();
+
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 1);
+    assert!(verify.set::<OrderItem>().find(1).await.unwrap().is_some());
+    assert!(verify.set::<OrderItem>().find(2).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn nested_unit_of_work_rolls_back_inner_savepoint_and_tracker_while_outer_commits() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    db.unit_of_work(|uow| async move {
+        uow.set::<OrderItem>().add(&OrderItem {
+            id: 1,
+            customer: "OuterBefore".to_string(),
+            total_cents: 1000,
+        });
+        uow.save_changes().await?;
+
+        // Inner UoW adds both to DB (via save_changes) and leaves a pending item, then fails.
+        let inner_res: Result<()> = uow
+            .unit_of_work(|inner| async move {
+                inner.set::<OrderItem>().add(&OrderItem {
+                    id: 2,
+                    customer: "InnerSavedThenRolledBack".to_string(),
+                    total_cents: 2000,
+                });
+                inner.save_changes().await?;
+
+                inner.set::<OrderItem>().add(&OrderItem {
+                    id: 3,
+                    customer: "InnerPending".to_string(),
+                    total_cents: 3000,
+                });
+                Err(DataError::Transaction("inner failed".to_string()))
+            })
+            .await;
+        assert!(inner_res.is_err());
+
+        // Inner tracker additions (id=2 and id=3) must be reverted cleanly.
+        assert_eq!(uow.state_of::<OrderItem>(&1), Some(EntityState::Unchanged));
+        assert_eq!(uow.state_of::<OrderItem>(&2), None);
+        assert_eq!(uow.state_of::<OrderItem>(&3), None);
+        assert_eq!(uow.pending_changes(), 0);
+
+        uow.set::<OrderItem>().add(&OrderItem {
+            id: 4,
+            customer: "OuterAfter".to_string(),
+            total_cents: 4000,
+        });
+        Ok::<_, DataError>(())
+    })
+    .await
+    .unwrap();
+
+    assert!(!db.has_active_transaction());
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 2);
+    assert!(verify.set::<OrderItem>().find(1).await.unwrap().is_some());
+    assert!(verify.set::<OrderItem>().find(2).await.unwrap().is_none());
+    assert!(verify.set::<OrderItem>().find(3).await.unwrap().is_none());
+    assert!(verify.set::<OrderItem>().find(4).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn nested_unit_of_work_outer_failure_rolls_back_inner_committed_savepoint() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    let res: Result<()> = db
+        .unit_of_work(|uow| async move {
+            uow.unit_of_work(|inner| async move {
+                inner.set::<OrderItem>().add(&OrderItem {
+                    id: 10,
+                    customer: "InnerOk".to_string(),
+                    total_cents: 1000,
+                });
+                Ok::<_, DataError>(())
+            })
+            .await?;
+
+            // Inner succeeded (released savepoint), but outer aborts everything.
+            assert_eq!(uow.set::<OrderItem>().count().await?, 1);
+            Err(DataError::Transaction("outer aborted".to_string()))
+        })
+        .await;
+    assert!(res.is_err());
+    assert_eq!(db.tracked_count(), 0);
+    assert!(!db.has_active_transaction());
+
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn unit_of_work_new_commits_independently_when_outer_rolls_back() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rustnx_data_uow_new_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("uow.db");
+    let conn = format!("sqlite://{}?mode=rwc", db_path.display());
+
+    let pool = DbPool::connect(&DbContextOptions {
+        connection_string: conn,
+        max_connections: 4,
+        min_connections: 1,
+        acquire_timeout_secs: 5,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    let res: Result<()> = db
+        .unit_of_work(|uow| async move {
+            uow.set::<OrderItem>().add(&OrderItem {
+                id: 1,
+                customer: "OuterRolledBack".to_string(),
+                total_cents: 100,
+            });
+
+            // RequiresNew commits on its own isolated DbContext + transaction.
+            uow.unit_of_work_new(|audit_db| async move {
+                audit_db.set::<OrderItem>().add(&OrderItem {
+                    id: 99,
+                    customer: "AuditPersisted".to_string(),
+                    total_cents: 0,
+                });
+                Ok::<_, DataError>(())
+            })
+            .await?;
+
+            uow.save_changes().await?;
+            Err(DataError::Transaction("outer rolled back".to_string()))
+        })
+        .await;
+    assert!(res.is_err());
+
+    let verify = DbContext::new(pool);
+    assert!(verify.set::<OrderItem>().find(1).await.unwrap().is_none());
+    assert!(verify.set::<OrderItem>().find(99).await.unwrap().is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn nested_unit_of_work_failed_savepoint_rollback_poisons_outer_transaction() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    let outer_res: Result<()> = db
+        .unit_of_work(|uow| async move {
+            uow.set::<OrderItem>().add(&OrderItem {
+                id: 1,
+                customer: "OuterBeforePoison".to_string(),
+                total_cents: 1000,
+            });
+            uow.save_changes().await?;
+
+            // Nested unit_of_work creates `rustnx_uow_2` (after `rustnx_auto_sp_1`).
+            // Prematurely releasing `rustnx_uow_2` forces `ROLLBACK TO SAVEPOINT rustnx_uow_2`
+            // in abort_uow_scope to fail, poisoning the outer transaction.
+            let inner_res: Result<()> = uow
+                .unit_of_work(|inner| async move {
+                    inner.set::<OrderItem>().add(&OrderItem {
+                        id: 2,
+                        customer: "InnerBeforePoison".to_string(),
+                        total_cents: 2000,
+                    });
+                    inner.save_changes().await?;
+                    inner.execute_raw("RELEASE SAVEPOINT rustnx_uow_2").await?;
+                    Err(DataError::Transaction("inner boom".to_string()))
+                })
+                .await;
+            assert!(inner_res.is_err());
+
+            match uow.execute_raw("SELECT 1").await {
+                Err(DataError::Transaction(msg)) => assert!(
+                    msg.contains("poisoned"),
+                    "expected poisoned error message, got: {msg}"
+                ),
+                other => panic!("expected poisoned Transaction error, got: {other:?}"),
+            }
+
+            // Even if outer ignores the inner error and returns Ok(()), commit must refuse.
+            Ok(())
+        })
+        .await;
+
+    match outer_res {
+        Err(DataError::Transaction(msg)) => assert!(
+            msg.contains("poisoned"),
+            "expected poisoned outer error message, got: {msg}"
+        ),
+        other => panic!("expected poisoned outer Transaction error, got: {other:?}"),
+    }
+
+    assert!(!db.has_active_transaction());
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 0);
 }

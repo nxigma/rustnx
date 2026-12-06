@@ -1,18 +1,178 @@
-use std::sync::Mutex;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 
 use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
+use sea_query::Values as SeaValues;
+use sqlx::any::AnyRow;
+use sqlx::{Any, Executor, Transaction};
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::backend::{DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
 use crate::query::DbSet;
-use crate::tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
+use crate::tracker::{ChangeTracker, ChangeTrackerSnapshot, EntityState, QueryTrackingBehavior};
 
-/// EF Core-like unit of work managing [`DbSet`] access, [`ChangeTracker`], and transactional [`DbContext::save_changes`].
+pub(crate) struct ActiveTransaction {
+    pub(crate) tx: Transaction<'static, Any>,
+    pub(crate) savepoint_seq: u64,
+    pub(crate) poisoned: Option<String>,
+}
+
+pub(crate) type SharedActiveTx = Arc<AsyncMutex<Option<ActiveTransaction>>>;
+
+fn ensure_not_poisoned(active: &ActiveTransaction) -> Result<()> {
+    if let Some(reason) = &active.poisoned {
+        return Err(DataError::Transaction(format!(
+            "active transaction is poisoned and must be rolled back: {reason}"
+        )));
+    }
+    Ok(())
+}
+
+async fn rollback_savepoint_or_poison(active: &mut ActiveTransaction, name: &str) {
+    if let Err(err) = rollback_savepoint_on(&mut active.tx, name).await {
+        tracing::warn!(
+            savepoint = %name,
+            error = %err,
+            "failed to roll back savepoint; poisoning active transaction"
+        );
+        active
+            .poisoned
+            .get_or_insert_with(|| format!("failed to roll back savepoint `{name}`: {err}"));
+    }
+}
+
+fn validate_savepoint_name(name: &str) -> Result<()> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return Err(DataError::Transaction(
+            "savepoint name must not be empty".to_string(),
+        ));
+    };
+    if name.len() > 64 {
+        return Err(DataError::Transaction(
+            "savepoint name must be at most 64 characters".to_string(),
+        ));
+    }
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(DataError::Transaction(format!(
+            "invalid savepoint name {name:?}: use ASCII letters, digits, and underscores only"
+        )));
+    }
+    Ok(())
+}
+
+struct UowDropGuard<'a> {
+    context: &'a DbContext,
+    snapshot: Option<ChangeTrackerSnapshot>,
+    savepoint: Option<String>,
+    owns_transaction: bool,
+    armed: bool,
+}
+
+impl<'a> UowDropGuard<'a> {
+    fn new(
+        context: &'a DbContext,
+        snapshot: ChangeTrackerSnapshot,
+        savepoint: Option<String>,
+        owns_transaction: bool,
+    ) -> Self {
+        Self {
+            context,
+            snapshot: Some(snapshot),
+            savepoint,
+            owns_transaction,
+            armed: true,
+        }
+    }
+
+    fn take_snapshot(&mut self) -> Option<ChangeTrackerSnapshot> {
+        self.snapshot.take()
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UowDropGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(snapshot) = self.snapshot.take() {
+            self.context
+                .tracker
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .restore(snapshot);
+        }
+        if self.owns_transaction {
+            release_active_transaction(&self.context.active_tx);
+        } else if let Some(name) = self.savepoint.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let active_tx = Arc::clone(&self.context.active_tx);
+                handle.spawn(async move {
+                    let mut guard = active_tx.lock().await;
+                    if let Some(active) = guard.as_mut() {
+                        rollback_savepoint_or_poison(active, &name).await;
+                    }
+                });
+            } else if let Ok(mut guard) = self.context.active_tx.try_lock()
+                && let Some(active) = guard.as_mut()
+            {
+                tracing::warn!(
+                    savepoint = %name,
+                    "unit_of_work dropped without an active Tokio runtime; poisoning active transaction"
+                );
+                active.poisoned.get_or_insert_with(|| {
+                    format!("savepoint `{name}` was dropped without a Tokio runtime for rollback")
+                });
+            }
+        }
+    }
+}
+
+fn release_active_transaction(active_tx: &SharedActiveTx) {
+    if let Ok(mut guard) = active_tx.try_lock() {
+        let dropped = guard.take();
+        drop(guard);
+        if let Some(active) = dropped
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                let _ = active.tx.rollback().await;
+            });
+        }
+    } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let active_tx = Arc::clone(active_tx);
+        handle.spawn(async move {
+            let dropped = active_tx.lock().await.take();
+            if let Some(active) = dropped {
+                let _ = active.tx.rollback().await;
+            }
+        });
+    }
+}
+
+async fn rollback_savepoint_on(tx: &mut Transaction<'static, Any>, name: &str) -> Result<()> {
+    tx.execute(format!("ROLLBACK TO SAVEPOINT {name}").as_str())
+        .await?;
+    tx.execute(format!("RELEASE SAVEPOINT {name}").as_str())
+        .await?;
+    Ok(())
+}
+
+/// EF Core-like unit of work managing [`DbSet`] access, [`ChangeTracker`], explicit transactions/savepoints, and nested units of work.
 pub struct DbContext {
     pool: DbPool,
     tracker: Mutex<ChangeTracker>,
+    active_tx: SharedActiveTx,
     query_tracking_behavior: QueryTrackingBehavior,
+    auto_savepoints_enabled: bool,
 }
 
 impl DbContext {
@@ -21,7 +181,9 @@ impl DbContext {
         Self {
             pool,
             tracker: Mutex::new(ChangeTracker::new()),
+            active_tx: Arc::new(AsyncMutex::new(None)),
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
+            auto_savepoints_enabled: true,
         }
     }
 
@@ -41,6 +203,30 @@ impl DbContext {
         self.query_tracking_behavior = behavior;
     }
 
+    /// Enables or disables automatic savepoints around [`DbContext::save_changes`] inside an explicit transaction.
+    pub fn with_auto_savepoints(mut self, enabled: bool) -> Self {
+        self.auto_savepoints_enabled = enabled;
+        self
+    }
+
+    /// Returns `true` if automatic savepoints are enabled for [`DbContext::save_changes`] inside an active transaction.
+    pub fn auto_savepoints_enabled(&self) -> bool {
+        self.auto_savepoints_enabled
+    }
+
+    /// Enables or disables automatic savepoints around [`DbContext::save_changes`] inside an active transaction.
+    pub fn set_auto_savepoints(&mut self, enabled: bool) {
+        self.auto_savepoints_enabled = enabled;
+    }
+
+    /// Returns `true` if a transaction is currently active on this context.
+    pub fn has_active_transaction(&self) -> bool {
+        self.active_tx
+            .try_lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(true)
+    }
+
     /// Returns the underlying [`DbPool`].
     pub fn pool(&self) -> &DbPool {
         &self.pool
@@ -51,6 +237,7 @@ impl DbContext {
         DbSet::new(
             &self.pool,
             &self.tracker,
+            &self.active_tx,
             self.query_tracking_behavior == QueryTrackingBehavior::TrackAll,
         )
     }
@@ -87,20 +274,103 @@ impl DbContext {
             .clear();
     }
 
-    /// Executes raw SQL against the underlying pool.
+    /// Executes raw SQL against the active transaction (if one is open) or the underlying pool.
     pub async fn execute_raw(&self, sql: &str) -> Result<u64> {
+        let mut guard = self.active_tx.lock().await;
+        if let Some(active) = guard.as_mut() {
+            ensure_not_poisoned(active)?;
+            let res = active.tx.execute(sql).await?;
+            return Ok(res.rows_affected());
+        }
+        drop(guard);
         self.pool.execute_raw(sql).await
     }
 
-    /// Persists all pending tracked changes inside a single database transaction.
+    /// Opens an explicit database transaction on this [`DbContext`] (EF Core-style).
     ///
-    /// On success, returns the total affected row count and transitions tracked entries
-    /// to `Unchanged` (removing `Deleted` entries). On failure, the transaction rolls back.
+    /// Returns [`DataError::Transaction`] if a transaction is already active; use
+    /// [`DbTransaction::create_savepoint`] or [`DbContext::unit_of_work`] for nested scopes.
+    pub async fn begin_transaction(&self) -> Result<DbTransaction<'_>> {
+        let mut guard = self.active_tx.lock().await;
+        if guard.is_some() {
+            return Err(DataError::Transaction(
+                "a transaction is already active on this DbContext; use create_savepoint() or unit_of_work() for nested scopes".to_string(),
+            ));
+        }
+
+        let tx = self.pool.inner().begin().await?;
+        *guard = Some(ActiveTransaction {
+            tx,
+            savepoint_seq: 0,
+            poisoned: None,
+        });
+
+        Ok(DbTransaction {
+            context: self,
+            completed: false,
+        })
+    }
+
+    /// Persists all pending tracked changes.
+    ///
+    /// When a transaction is already active on this [`DbContext`], executes the pending statements
+    /// inside that transaction (wrapped in an automatic savepoint if `auto_savepoints_enabled` is
+    /// `true`) without committing the outer transaction. Otherwise opens and commits a standalone
+    /// transaction.
     pub async fn save_changes(&self) -> Result<usize> {
         let statements = {
             let tracker = self.tracker.lock().unwrap_or_else(|p| p.into_inner());
             tracker.pending_statements(self.pool.backend())
         };
+
+        let mut active_guard = self.active_tx.lock().await;
+        if let Some(active) = active_guard.as_mut() {
+            ensure_not_poisoned(active)?;
+            if statements.is_empty() {
+                return Ok(0);
+            }
+
+            let auto_sp = if self.auto_savepoints_enabled {
+                active.savepoint_seq += 1;
+                let name = format!("rustnx_auto_sp_{}", active.savepoint_seq);
+                active
+                    .tx
+                    .execute(format!("SAVEPOINT {name}").as_str())
+                    .await?;
+                Some(name)
+            } else {
+                None
+            };
+
+            let mut total_affected = 0usize;
+            for (sql, values) in statements {
+                match bind_any_query(&sql, values).execute(&mut *active.tx).await {
+                    Ok(res) => total_affected += res.rows_affected() as usize,
+                    Err(err) => {
+                        if let Some(name) = auto_sp {
+                            rollback_savepoint_or_poison(active, &name).await;
+                        }
+                        return Err(DataError::Database(err));
+                    }
+                }
+            }
+
+            if let Some(name) = auto_sp {
+                active
+                    .tx
+                    .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+                    .await?;
+            }
+            drop(active_guard);
+
+            self.tracker
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .accept_all_changes();
+
+            return Ok(total_affected);
+        }
+        drop(active_guard);
 
         if statements.is_empty() {
             return Ok(0);
@@ -123,6 +393,377 @@ impl DbContext {
 
         Ok(total_affected)
     }
+
+    /// Runs `work` inside a participating Unit of Work.
+    ///
+    /// - If no transaction is active on this [`DbContext`], opens a new SQL transaction, flushes
+    ///   pending [`ChangeTracker`] changes via [`DbContext::save_changes`], and commits on `Ok`.
+    /// - If a transaction is already active (nested call), creates an internal `SAVEPOINT` and
+    ///   checkpoints [`ChangeTracker`]. If `work` or flushing returns `Err`, rolls back only to
+    ///   the savepoint and restores [`ChangeTracker`] to its pre-scope state without aborting the
+    ///   outer Unit of Work.
+    pub async fn unit_of_work<'a, T, E, F, Fut>(&'a self, work: F) -> std::result::Result<T, E>
+    where
+        E: From<DataError>,
+        F: FnOnce(&'a DbContext) -> Fut,
+        Fut: Future<Output = std::result::Result<T, E>>,
+    {
+        let snapshot = {
+            let tracker = self.tracker.lock().unwrap_or_else(|p| p.into_inner());
+            tracker.snapshot()
+        };
+
+        let (owns_transaction, savepoint_name) = {
+            let mut guard = self.active_tx.lock().await;
+            if let Some(active) = guard.as_mut() {
+                ensure_not_poisoned(active).map_err(E::from)?;
+                active.savepoint_seq += 1;
+                let name = format!("rustnx_uow_{}", active.savepoint_seq);
+                active
+                    .tx
+                    .execute(format!("SAVEPOINT {name}").as_str())
+                    .await
+                    .map_err(DataError::Database)?;
+                (false, Some(name))
+            } else {
+                let tx = self
+                    .pool
+                    .inner()
+                    .begin()
+                    .await
+                    .map_err(DataError::Database)?;
+                *guard = Some(ActiveTransaction {
+                    tx,
+                    savepoint_seq: 0,
+                    poisoned: None,
+                });
+                (true, None)
+            }
+        };
+
+        let mut drop_guard =
+            UowDropGuard::new(self, snapshot, savepoint_name.clone(), owns_transaction);
+
+        let outcome = work(self).await;
+        match outcome {
+            Ok(value) => match self.save_changes().await {
+                Ok(_) => {
+                    if owns_transaction {
+                        let taken = self.active_tx.lock().await.take();
+                        drop_guard.disarm();
+                        if let Some(active) = taken {
+                            if let Some(reason) = active.poisoned {
+                                if let Err(rb_err) = active.tx.rollback().await {
+                                    tracing::warn!(
+                                        error = %rb_err,
+                                        "failed to roll back poisoned transaction"
+                                    );
+                                }
+                                if let Some(snap) = drop_guard.take_snapshot() {
+                                    self.tracker
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .restore(snap);
+                                }
+                                return Err(E::from(DataError::Transaction(format!(
+                                    "active transaction is poisoned and was rolled back: {reason}"
+                                ))));
+                            }
+                            if let Err(err) = active.tx.commit().await {
+                                if let Some(snap) = drop_guard.take_snapshot() {
+                                    self.tracker
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .restore(snap);
+                                }
+                                return Err(E::from(DataError::Database(err)));
+                            }
+                        }
+                    } else if let Some(name) = savepoint_name {
+                        let mut guard = self.active_tx.lock().await;
+                        if let Some(active) = guard.as_mut() {
+                            if let Err(err) = ensure_not_poisoned(active) {
+                                drop(guard);
+                                drop_guard.disarm();
+                                if let Some(snap) = drop_guard.take_snapshot() {
+                                    self.tracker
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .restore(snap);
+                                }
+                                return Err(E::from(err));
+                            }
+                            if let Err(err) = active
+                                .tx
+                                .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+                                .await
+                            {
+                                rollback_savepoint_or_poison(active, &name).await;
+                                drop(guard);
+                                drop_guard.disarm();
+                                if let Some(snap) = drop_guard.take_snapshot() {
+                                    self.tracker
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .restore(snap);
+                                }
+                                return Err(E::from(DataError::Database(err)));
+                            }
+                        }
+                        drop_guard.disarm();
+                    }
+                    Ok(value)
+                }
+                Err(save_err) => {
+                    self.abort_uow_scope(&mut drop_guard, owns_transaction, savepoint_name)
+                        .await;
+                    Err(E::from(save_err))
+                }
+            },
+            Err(err) => {
+                self.abort_uow_scope(&mut drop_guard, owns_transaction, savepoint_name)
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn abort_uow_scope(
+        &self,
+        drop_guard: &mut UowDropGuard<'_>,
+        owns_transaction: bool,
+        savepoint_name: Option<String>,
+    ) {
+        if owns_transaction {
+            let taken = self.active_tx.lock().await.take();
+            if let Some(active) = taken
+                && let Err(err) = active.tx.rollback().await
+            {
+                tracing::warn!(error = %err, "failed to roll back aborted unit_of_work transaction");
+            }
+        } else if let Some(name) = savepoint_name {
+            let mut guard = self.active_tx.lock().await;
+            if let Some(active) = guard.as_mut() {
+                rollback_savepoint_or_poison(active, &name).await;
+            }
+        }
+
+        if let Some(snap) = drop_guard.take_snapshot() {
+            self.tracker
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .restore(snap);
+        }
+        drop_guard.disarm();
+    }
+
+    /// Runs `work` inside an isolated [`DbContext`] with its own [`ChangeTracker`] and
+    /// independent database transaction (`RequiresNew` semantics).
+    ///
+    /// Committing or rolling back this scope does not affect any active transaction on `self`.
+    pub async fn unit_of_work_new<T, E, F, Fut>(&self, work: F) -> std::result::Result<T, E>
+    where
+        E: From<DataError>,
+        F: FnOnce(Arc<DbContext>) -> Fut,
+        Fut: Future<Output = std::result::Result<T, E>>,
+    {
+        let isolated = Arc::new(
+            DbContext::new(self.pool.clone())
+                .with_query_tracking_behavior(self.query_tracking_behavior)
+                .with_auto_savepoints(self.auto_savepoints_enabled),
+        );
+
+        let tx = isolated
+            .pool
+            .inner()
+            .begin()
+            .await
+            .map_err(DataError::Database)?;
+        *isolated.active_tx.lock().await = Some(ActiveTransaction {
+            tx,
+            savepoint_seq: 0,
+            poisoned: None,
+        });
+
+        let outcome = work(Arc::clone(&isolated)).await;
+        match outcome {
+            Ok(value) => match isolated.save_changes().await {
+                Ok(_) => {
+                    if let Some(active) = isolated.active_tx.lock().await.take() {
+                        if let Some(reason) = active.poisoned {
+                            let _ = active.tx.rollback().await;
+                            return Err(E::from(DataError::Transaction(format!(
+                                "active transaction is poisoned and was rolled back: {reason}"
+                            ))));
+                        }
+                        active.tx.commit().await.map_err(DataError::Database)?;
+                    }
+                    Ok(value)
+                }
+                Err(err) => {
+                    if let Some(active) = isolated.active_tx.lock().await.take() {
+                        let _ = active.tx.rollback().await;
+                    }
+                    Err(E::from(err))
+                }
+            },
+            Err(err) => {
+                if let Some(active) = isolated.active_tx.lock().await.take() {
+                    let _ = active.tx.rollback().await;
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Explicit database transaction handle bound to a [`DbContext`].
+///
+/// Dropping a `DbTransaction` without calling [`DbTransaction::commit`] rolls back the
+/// underlying transaction.
+pub struct DbTransaction<'a> {
+    context: &'a DbContext,
+    completed: bool,
+}
+
+impl DbTransaction<'_> {
+    /// Creates a named SQL `SAVEPOINT` inside this transaction.
+    pub async fn create_savepoint(&self, name: &str) -> Result<()> {
+        if self.completed {
+            return Err(DataError::Transaction(
+                "transaction has already completed".to_string(),
+            ));
+        }
+        validate_savepoint_name(name)?;
+        let mut guard = self.context.active_tx.lock().await;
+        let active = guard
+            .as_mut()
+            .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
+        ensure_not_poisoned(active)?;
+        active
+            .tx
+            .execute(format!("SAVEPOINT {name}").as_str())
+            .await?;
+        Ok(())
+    }
+
+    /// Rolls back the transaction to a previously created `SAVEPOINT`.
+    pub async fn rollback_to_savepoint(&self, name: &str) -> Result<()> {
+        if self.completed {
+            return Err(DataError::Transaction(
+                "transaction has already completed".to_string(),
+            ));
+        }
+        validate_savepoint_name(name)?;
+        let mut guard = self.context.active_tx.lock().await;
+        let active = guard
+            .as_mut()
+            .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
+        ensure_not_poisoned(active)?;
+        active
+            .tx
+            .execute(format!("ROLLBACK TO SAVEPOINT {name}").as_str())
+            .await?;
+        Ok(())
+    }
+
+    /// Releases a previously created `SAVEPOINT`.
+    pub async fn release_savepoint(&self, name: &str) -> Result<()> {
+        if self.completed {
+            return Err(DataError::Transaction(
+                "transaction has already completed".to_string(),
+            ));
+        }
+        validate_savepoint_name(name)?;
+        let mut guard = self.context.active_tx.lock().await;
+        let active = guard
+            .as_mut()
+            .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
+        ensure_not_poisoned(active)?;
+        active
+            .tx
+            .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+            .await?;
+        Ok(())
+    }
+
+    /// Commits the transaction.
+    pub async fn commit(mut self) -> Result<()> {
+        self.completed = true;
+        let active = self
+            .context
+            .active_tx
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
+        if let Some(reason) = active.poisoned {
+            let _ = active.tx.rollback().await;
+            return Err(DataError::Transaction(format!(
+                "active transaction is poisoned and was rolled back: {reason}"
+            )));
+        }
+        active.tx.commit().await?;
+        Ok(())
+    }
+
+    /// Rolls back the transaction.
+    pub async fn rollback(mut self) -> Result<()> {
+        self.completed = true;
+        let active = self
+            .context
+            .active_tx
+            .lock()
+            .await
+            .take()
+            .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
+        active.tx.rollback().await?;
+        Ok(())
+    }
+}
+
+impl Drop for DbTransaction<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            release_active_transaction(&self.context.active_tx);
+        }
+    }
+}
+
+pub(crate) async fn fetch_all_bound(
+    pool: &DbPool,
+    active_tx: &SharedActiveTx,
+    sql: &str,
+    values: SeaValues,
+) -> Result<Vec<AnyRow>> {
+    let mut guard = active_tx.lock().await;
+    if let Some(active) = guard.as_mut() {
+        ensure_not_poisoned(active)?;
+        let rows = bind_any_query(sql, values)
+            .fetch_all(&mut *active.tx)
+            .await?;
+        return Ok(rows);
+    }
+    drop(guard);
+    pool.fetch_all_bound(sql, values).await
+}
+
+pub(crate) async fn fetch_optional_bound(
+    pool: &DbPool,
+    active_tx: &SharedActiveTx,
+    sql: &str,
+    values: SeaValues,
+) -> Result<Option<AnyRow>> {
+    let mut guard = active_tx.lock().await;
+    if let Some(active) = guard.as_mut() {
+        ensure_not_poisoned(active)?;
+        let row = bind_any_query(sql, values)
+            .fetch_optional(&mut *active.tx)
+            .await?;
+        return Ok(row);
+    }
+    drop(guard);
+    pool.fetch_optional_bound(sql, values).await
 }
 
 /// Extension methods on [`ServiceCollection`] for registering [`DbPool`] and [`DbContext`].

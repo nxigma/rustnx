@@ -5,6 +5,7 @@ use sea_query::{Expr, Order, Query, SelectStatement, SimpleExpr};
 use sqlx::Row;
 
 use crate::backend::DbPool;
+use crate::context::{SharedActiveTx, fetch_all_bound, fetch_optional_bound};
 use crate::entity::{Entity, col};
 use crate::error::Result;
 use crate::tracker::ChangeTracker;
@@ -13,6 +14,7 @@ use crate::tracker::ChangeTracker;
 pub struct DbSet<'a, E: Entity> {
     pool: &'a DbPool,
     tracker: &'a Mutex<ChangeTracker>,
+    active_tx: &'a SharedActiveTx,
     default_tracking: bool,
     _marker: PhantomData<fn() -> E>,
 }
@@ -21,11 +23,13 @@ impl<'a, E: Entity> DbSet<'a, E> {
     pub(crate) fn new(
         pool: &'a DbPool,
         tracker: &'a Mutex<ChangeTracker>,
+        active_tx: &'a SharedActiveTx,
         default_tracking: bool,
     ) -> Self {
         Self {
             pool,
             tracker,
+            active_tx,
             default_tracking,
             _marker: PhantomData,
         }
@@ -41,6 +45,7 @@ impl<'a, E: Entity> DbSet<'a, E> {
         DbQuery {
             pool: self.pool,
             tracker: self.tracker,
+            active_tx: self.active_tx,
             select,
             tracking: self.default_tracking,
             _marker: PhantomData,
@@ -121,6 +126,7 @@ impl<'a, E: Entity> DbSet<'a, E> {
 pub struct DbQuery<'a, E: Entity> {
     pool: &'a DbPool,
     tracker: &'a Mutex<ChangeTracker>,
+    active_tx: &'a SharedActiveTx,
     select: SelectStatement,
     tracking: bool,
     _marker: PhantomData<fn() -> E>,
@@ -166,7 +172,7 @@ impl<'a, E: Entity> DbQuery<'a, E> {
     /// Executes the query and returns all matching entities.
     pub async fn to_list(self) -> Result<Vec<E>> {
         let (sql, values) = self.pool.backend().build_select(&self.select);
-        let rows = self.pool.fetch_all_bound(&sql, values).await?;
+        let rows = fetch_all_bound(self.pool, self.active_tx, &sql, values).await?;
         let mut results = Vec::with_capacity(rows.len());
         for row in &rows {
             results.push(E::from_row(row)?);
@@ -186,7 +192,7 @@ impl<'a, E: Entity> DbQuery<'a, E> {
     pub async fn first_or_default(mut self) -> Result<Option<E>> {
         self.select.limit(1);
         let (sql, values) = self.pool.backend().build_select(&self.select);
-        let Some(row) = self.pool.fetch_optional_bound(&sql, values).await? else {
+        let Some(row) = fetch_optional_bound(self.pool, self.active_tx, &sql, values).await? else {
             return Ok(None);
         };
         let entity = E::from_row(&row)?;
@@ -205,7 +211,7 @@ impl<'a, E: Entity> DbQuery<'a, E> {
         self.select.clear_order_by();
         self.select.expr(Expr::col(sea_query::Asterisk).count());
         let (sql, values) = self.pool.backend().build_select(&self.select);
-        let row = self.pool.fetch_optional_bound(&sql, values).await?;
+        let row = fetch_optional_bound(self.pool, self.active_tx, &sql, values).await?;
         match row {
             Some(r) => Ok(r.try_get::<i64, _>(0)?),
             None => Ok(0),

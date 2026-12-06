@@ -8,7 +8,7 @@ pub mod query;
 pub mod tracker;
 
 pub use backend::{DbBackend, DbContextOptions, DbPool};
-pub use context::{DataServiceCollectionExt, DbContext};
+pub use context::{DataServiceCollectionExt, DbContext, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};
 pub use health::DatabaseHealthCheck;

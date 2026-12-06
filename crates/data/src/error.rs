@@ -18,6 +18,9 @@ pub enum DataError {
     #[error("migration error: {0}")]
     Migration(String),
 
+    #[error("transaction error: {0}")]
+    Transaction(String),
+
     #[error("dependency injection error: {0}")]
     Di(#[from] DiError),
 }

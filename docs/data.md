@@ -31,6 +31,13 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 - **No-Tracking Shortcuts & Context Default**: Call `db.set::<E>().as_no_tracking()`, `db.set::<E>().find_no_tracking(id)`, or configure `DbContextOptions::with_query_tracking_behavior(QueryTrackingBehavior::NoTracking)` (or `DbContext::with_query_tracking_behavior`) for read-heavy contexts, overriding per query with `.as_tracking()`.
 - **Unit of Work**: `add`, `update`, `remove`, and `remove_by_key` record `Added`, `Modified`, and `Deleted` states in `ChangeTracker`. `db.save_changes().await?` executes all pending statements inside a single SQL transaction, rolling back automatically on any error.
 
+## Explicit Transactions, Savepoints & Nested Unit of Work
+
+- **EF Core-style explicit transaction (`DbTransaction`)**: Call `let tx = db.begin_transaction().await?;` to share a single SQL transaction across `DbSet` queries, `execute_raw()`, and multiple `save_changes()` calls. Use `tx.create_savepoint("sp")`, `tx.rollback_to_savepoint("sp")`, `tx.release_savepoint("sp")`, and `tx.commit().await?`. Automatic savepoints wrap each `save_changes()` inside an open transaction (`auto_savepoints_enabled`, default `true`).
+- **Nested Unit of Work (`unit_of_work`)**: `db.unit_of_work(|uow| async move { ... }).await?` opens a transaction on the outer scope, automatically creates a SQL `SAVEPOINT` + `ChangeTracker` checkpoint on nested calls, flushes `save_changes()` on `Ok`, and rolls back only the failing inner scope (plus restores `ChangeTracker`) on `Err`.
+- **Isolated transaction (`unit_of_work_new`)**: `db.unit_of_work_new(|isolated_db| async move { ... }).await?` runs work inside a fresh `DbContext` and independent transaction (`RequiresNew`) so audit/side-effect writes can commit even if an outer `unit_of_work` rolls back.
+- **Sequential usage & error handling**: A single `DbContext` instance is intended for sequential operations — do not run concurrent nested `unit_of_work` calls (for example via `tokio::join!`) on the same `&DbContext`; use `unit_of_work_new()` when isolated/concurrent scopes are needed. For non-critical inner scopes, handle or log errors explicitly (e.g. `if let Err(err) = ...`) rather than silently discarding them with `let _ =`; if an internal savepoint rollback fails, the active transaction is marked poisoned and cannot commit.
+
 ## Migrations & Health Checks
 
 - **Code-first**: Implement `Migration` (`id`, `up`, `down`) using `SchemaManager` (`create_table`, `drop_table`, `execute`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__rustnx_migrations`).

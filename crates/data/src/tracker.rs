@@ -31,6 +31,7 @@ pub enum EntityState {
 }
 
 pub(crate) trait TrackedEntry: Send + Sync {
+    fn clone_box(&self) -> Box<dyn TrackedEntry>;
     fn state(&self) -> EntityState;
     fn set_state(&mut self, state: EntityState);
     fn build_statement(&self, backend: DbBackend) -> Option<(String, SeaValues)>;
@@ -61,6 +62,18 @@ impl<E: Entity> EntityEntry<E> {
 }
 
 impl<E: Entity> TrackedEntry for EntityEntry<E> {
+    fn clone_box(&self) -> Box<dyn TrackedEntry> {
+        Box::new(Self {
+            table: self.table,
+            key_column: self.key_column,
+            key_value: self.key_value.clone(),
+            columns: self.columns,
+            values: self.values.clone(),
+            state: self.state,
+            _marker: PhantomData,
+        })
+    }
+
     fn state(&self) -> EntityState {
         self.state
     }
@@ -113,6 +126,11 @@ impl EntryKey {
             key_repr: format!("{key:?}"),
         }
     }
+}
+
+pub(crate) struct ChangeTrackerSnapshot {
+    order: Vec<EntryKey>,
+    entries: HashMap<EntryKey, Box<dyn TrackedEntry>>,
 }
 
 /// Tracks entity state transitions (`Added`, `Unchanged`, `Modified`, `Deleted`)
@@ -214,6 +232,23 @@ impl ChangeTracker {
     pub fn clear(&mut self) {
         self.order.clear();
         self.entries.clear();
+    }
+
+    pub(crate) fn snapshot(&self) -> ChangeTrackerSnapshot {
+        let entries = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone_box()))
+            .collect();
+        ChangeTrackerSnapshot {
+            order: self.order.clone(),
+            entries,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, snapshot: ChangeTrackerSnapshot) {
+        self.order = snapshot.order;
+        self.entries = snapshot.entries;
     }
 
     pub(crate) fn pending_statements(&self, backend: DbBackend) -> Vec<(String, SeaValues)> {
