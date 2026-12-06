@@ -24,7 +24,7 @@ serde_json = "1.0.154"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1.44"
-rustnx-hosting = { version = "0.4.0", path = "../hosting" }
+rustnx-hosting = { version = "0.5.0", path = "../hosting" }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["io-util"] }
