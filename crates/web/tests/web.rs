@@ -102,7 +102,9 @@ async fn handler_errors_become_problem_details() {
         response.headers()["content-type"],
         "application/problem+json; charset=utf-8"
     );
-    assert!(body_text(&response).contains("boom"));
+    let body = body_text(&response);
+    assert!(!body.contains("boom"));
+    assert!(body.contains("An unexpected internal error occurred."));
 }
 
 #[tokio::test]

@@ -136,17 +136,9 @@ impl ProblemDetailsOptions {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ExceptionHandlerOptions {
     pub include_details: bool,
-}
-
-impl Default for ExceptionHandlerOptions {
-    fn default() -> Self {
-        Self {
-            include_details: true,
-        }
-    }
 }
 
 pub type ExceptionHandlerFuture<'a> =
@@ -291,6 +283,14 @@ impl ExceptionHandlerPipeline {
         raw_detail: &str,
         problem_options: &ProblemDetailsOptions,
     ) -> WebResponse {
+        tracing::error!(
+            method = %context.method(),
+            path = %context.path(),
+            trace_id = %context.trace_identifier(),
+            error = %raw_detail,
+            "unhandled internal server error"
+        );
+
         let detail = if self.options.include_details {
             raw_detail.to_string()
         } else {

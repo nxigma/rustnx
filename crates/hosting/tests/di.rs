@@ -372,3 +372,51 @@ async fn async_dispose_runs_in_reverse_creation_order_and_blocks_after_disposal(
     );
     assert!(matches!(root.get::<Resource>(), Err(DiError::Disposed)));
 }
+
+#[tokio::test]
+async fn singleton_transient_disposable_dependency_is_owned_by_root_when_resolved_in_scope() {
+    struct TransientDep {
+        disposed: Arc<Mutex<bool>>,
+    }
+
+    impl AsyncDispose for TransientDep {
+        fn dispose(&self) -> DisposeFuture<'_> {
+            Box::pin(async move {
+                *self.disposed.lock().unwrap() = true;
+                Ok(())
+            })
+        }
+    }
+
+    struct SingletonHolder {
+        _dep: Arc<TransientDep>,
+    }
+
+    let disposed = Arc::new(Mutex::new(false));
+    let mut services = ServiceCollection::new();
+    let disposed_clone = Arc::clone(&disposed);
+    services.add_transient_disposable(move |_| {
+        Ok(TransientDep {
+            disposed: Arc::clone(&disposed_clone),
+        })
+    });
+    services.add_singleton(|ctx| {
+        Ok(SingletonHolder {
+            _dep: ctx.get::<TransientDep>()?,
+        })
+    });
+
+    // Build without validate_on_build so the singleton is constructed lazily inside a scope.
+    let root = services.build();
+    let scope = root.create_scope();
+    let _holder = scope.get::<SingletonHolder>().unwrap();
+
+    scope.dispose().await.unwrap();
+    assert!(
+        !*disposed.lock().unwrap(),
+        "transient dependency of a singleton must outlive the triggering scope"
+    );
+
+    root.dispose().await.unwrap();
+    assert!(*disposed.lock().unwrap());
+}

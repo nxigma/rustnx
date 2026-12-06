@@ -153,6 +153,22 @@ impl MethodRoutes {
         .filter_map(|(method, endpoint)| endpoint.map(|endpoint| (method, endpoint)))
     }
 
+    fn preflight_metadata(&self, preflight_method: Option<&Method>) -> Option<Arc<RouteMetadata>> {
+        if let Some(target_method) = preflight_method {
+            let endpoint = if target_method == Method::HEAD {
+                self.head.as_ref().or(self.get.as_ref())
+            } else {
+                self.matched_endpoint(target_method)
+            };
+            if let Some(ep) = endpoint {
+                return Some(Arc::new(ep.metadata.clone()));
+            }
+        }
+        self.endpoints()
+            .next()
+            .map(|(_, ep)| Arc::new(ep.metadata.clone()))
+    }
+
     fn allowed(&self) -> Vec<&'static str> {
         let mut allowed = Vec::new();
 
@@ -188,7 +204,10 @@ pub enum RouteMatch {
         ordered_params: Vec<(String, String)>,
     },
     MethodNotAllowed(Vec<&'static str>),
-    Options(Vec<&'static str>),
+    Options {
+        allowed: Vec<&'static str>,
+        metadata: Option<Arc<RouteMetadata>>,
+    },
     BadRequest(String),
     NotFound,
 }
@@ -283,6 +302,15 @@ impl Router {
     }
 
     pub fn route(&self, method: &Method, path: &str) -> RouteMatch {
+        self.route_with_preflight(method, path, None)
+    }
+
+    pub fn route_with_preflight(
+        &self,
+        method: &Method,
+        path: &str,
+        preflight_method: Option<&Method>,
+    ) -> RouteMatch {
         let Ok(matched) = self.matcher.at(path) else {
             return RouteMatch::NotFound;
         };
@@ -301,7 +329,10 @@ impl Router {
 
         let Some(endpoint) = endpoint else {
             if method == Method::OPTIONS {
-                return RouteMatch::Options(routes.allowed());
+                return RouteMatch::Options {
+                    allowed: routes.allowed(),
+                    metadata: routes.preflight_metadata(preflight_method),
+                };
             }
 
             return RouteMatch::MethodNotAllowed(routes.allowed());

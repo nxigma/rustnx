@@ -54,12 +54,15 @@ Out of scope:
 | `header_read_timeout` | 30 s | Disconnects slow clients (slowloris) |
 | `body_read_timeout` | 30 s | Returns `408` for stalled uploads |
 | `max_connections` | 10 000 | Caps concurrently open connections |
-| Graceful shutdown | `SIGINT` / `SIGTERM` | Drains connections and disposes services |
+| Graceful shutdown | `SIGINT` / `SIGTERM` | Drains connections, aborts stuck tasks after drain timeout, then disposes services |
 | CORS | Rejects `allow_any_origin()` + `allow_credentials()` | Prevents credentialed cross-origin reads from any site |
+| `ExceptionHandlerOptions::include_details` | `false` outside `Development` | Prevents leaking internal error details in `500` responses |
+| `ForwardedHeadersOptions::allowed_hosts` | Empty (rejects forwarded hosts) | Requires explicit host allowlist before trusting `X-Forwarded-Host` / `Forwarded: host=` |
+| Rate limiter stores | `10 000` entries max + IPv6 `/64` | Prevents unbounded memory growth and IPv6 prefix bypass |
 
 Before going to production, also review:
 
-- `ExceptionHandlerOptions::include_details`: set it to `false` so internal error messages are not returned to clients.
+- `ExceptionHandlerOptions::include_details`: `false` by default (automatically `true` only in `Development`); leave `false` in production so internal error messages are not returned to clients.
 - `HttpServerOptions::request_timeout`: disabled by default.
-- `ForwardedHeadersOptions::known_proxies`, `known_networks`, and `allowed_hosts`: only trust your own proxies.
+- `ForwardedHeadersOptions::known_proxies`, `known_networks`, and `allowed_hosts`: only trust your own proxies and configure `allowed_hosts` before enabling forwarded host trust.
 - Middleware order: `use_forwarded_headers()` before `use_rate_limiter()` and `use_authentication()`, then `use_authorization()`.

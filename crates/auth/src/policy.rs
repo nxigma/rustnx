@@ -1,11 +1,17 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustnx_web::{RouteGroup, RouteHandlerBuilder};
+use rustnx_web::{
+    EndpointFilterContext, FilterNext, RouteGroup, RouteHandlerBuilder, WebApplication, WebError,
+    WebResponse, WebResult,
+};
 
 use crate::claims::ClaimsPrincipal;
 
 pub(crate) const AUTH_RULE_METADATA_KEY: &str = "rustnx.auth.rule";
+
+#[derive(Clone, Copy)]
+pub(crate) struct AuthorizationMiddlewareMarker;
 
 /// Endpoint authorization rule stored in [`rustnx_web::RouteMetadata`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,21 +143,11 @@ impl AuthorizationPolicyBuilder {
 }
 
 /// Evaluates named policies and default authorization rules.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct AuthorizationService {
     default_policy: AuthorizationPolicy,
+    fallback_policy: Option<AuthorizationPolicy>,
     policies: HashMap<String, AuthorizationPolicy>,
-}
-
-impl Default for AuthorizationService {
-    fn default() -> Self {
-        Self {
-            default_policy: AuthorizationPolicy::builder("Default")
-                .require_authenticated_user()
-                .build(),
-            policies: HashMap::new(),
-        }
-    }
 }
 
 impl AuthorizationService {
@@ -161,8 +157,14 @@ impl AuthorizationService {
     ) -> Self {
         Self {
             default_policy,
+            fallback_policy: None,
             policies,
         }
+    }
+
+    pub fn with_fallback_policy(mut self, policy: AuthorizationPolicy) -> Self {
+        self.fallback_policy = Some(policy);
+        self
     }
 
     pub fn policy(&self, name: &str) -> Option<&AuthorizationPolicy> {
@@ -171,6 +173,10 @@ impl AuthorizationService {
 
     pub fn default_policy(&self) -> &AuthorizationPolicy {
         &self.default_policy
+    }
+
+    pub fn fallback_policy(&self) -> Option<&AuthorizationPolicy> {
+        self.fallback_policy.as_ref()
     }
 
     /// Evaluates `rule` against `user`. Returns `Ok(())` if authorized,
@@ -193,6 +199,26 @@ impl AuthorizationService {
             None => &self.default_policy,
         };
 
+        Self::evaluate_policy(user, policy, roles)
+    }
+
+    /// Evaluates the configured fallback policy when an endpoint has no explicit authorization
+    /// metadata. Returns `Ok(())` when no fallback policy is configured.
+    pub fn authorize_fallback(&self, user: &ClaimsPrincipal) -> Result<(), AuthorizationFailure> {
+        let Some(policy) = &self.fallback_policy else {
+            return Ok(());
+        };
+        if !user.is_authenticated {
+            return Err(AuthorizationFailure::Unauthenticated);
+        }
+        Self::evaluate_policy(user, policy, &[])
+    }
+
+    fn evaluate_policy(
+        user: &ClaimsPrincipal,
+        policy: &AuthorizationPolicy,
+        roles: &[String],
+    ) -> Result<(), AuthorizationFailure> {
         if !policy.evaluate(user) {
             return Err(AuthorizationFailure::Forbidden);
         }
@@ -212,6 +238,52 @@ pub enum AuthorizationFailure {
     UnknownPolicy(String),
 }
 
+fn validate_authorization_middleware(app: &WebApplication) -> WebResult<()> {
+    let has_protected_endpoint = app.endpoints().iter().any(|info| {
+        matches!(
+            info.metadata()
+                .get_metadata::<AuthorizeRule>(AUTH_RULE_METADATA_KEY),
+            Some(AuthorizeRule::RequireAuthorization { .. })
+        )
+    });
+
+    if has_protected_endpoint && !app.has_middleware::<AuthorizationMiddlewareMarker>() {
+        return Err(WebError::Internal(
+            "authorization metadata is configured on one or more endpoints, \
+             but use_authorization() middleware was not registered"
+                .to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
+async fn authorization_guard_filter(
+    context: EndpointFilterContext,
+    next: FilterNext,
+) -> WebResult<WebResponse> {
+    let requires_auth = matches!(
+        context
+            .context()
+            .endpoint_metadata()
+            .and_then(|meta| meta.get_metadata::<AuthorizeRule>(AUTH_RULE_METADATA_KEY)),
+        Some(AuthorizeRule::RequireAuthorization { .. })
+    );
+    if requires_auth
+        && context
+            .context()
+            .get_typed_item::<AuthorizationMiddlewareMarker>()
+            .is_none()
+    {
+        return Err(WebError::Internal(
+            "authorization is required for this endpoint, \
+             but use_authorization() middleware was not registered"
+                .to_string(),
+        ));
+    }
+    next.run(context).await
+}
+
 /// Extension methods on [`RouteHandlerBuilder`] for endpoint authorization metadata.
 pub trait AuthRouteHandlerBuilderExt {
     fn require_authorization(&mut self) -> &mut Self;
@@ -222,7 +294,11 @@ pub trait AuthRouteHandlerBuilderExt {
 
 impl AuthRouteHandlerBuilderExt for RouteHandlerBuilder<'_> {
     fn require_authorization(&mut self) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: None,
@@ -232,7 +308,11 @@ impl AuthRouteHandlerBuilderExt for RouteHandlerBuilder<'_> {
     }
 
     fn require_authorization_policy(&mut self, policy: impl Into<String>) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: Some(policy.into()),
@@ -242,7 +322,11 @@ impl AuthRouteHandlerBuilderExt for RouteHandlerBuilder<'_> {
     }
 
     fn require_role(&mut self, role: impl Into<String>) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: None,
@@ -266,7 +350,11 @@ pub trait AuthRouteGroupExt {
 
 impl AuthRouteGroupExt for RouteGroup<'_> {
     fn require_authorization(&mut self) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: None,
@@ -276,7 +364,11 @@ impl AuthRouteGroupExt for RouteGroup<'_> {
     }
 
     fn require_authorization_policy(&mut self, policy: impl Into<String>) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: Some(policy.into()),
@@ -286,7 +378,11 @@ impl AuthRouteGroupExt for RouteGroup<'_> {
     }
 
     fn require_role(&mut self, role: impl Into<String>) -> &mut Self {
-        self.with_metadata(
+        self.register_startup_check::<AuthorizationMiddlewareMarker, _>(
+            validate_authorization_middleware,
+        )
+        .add_endpoint_filter(authorization_guard_filter)
+        .with_metadata(
             AUTH_RULE_METADATA_KEY,
             AuthorizeRule::RequireAuthorization {
                 policy: None,

@@ -124,6 +124,7 @@ async fn rfc7239_forwarded_header_is_supported_when_trust_all_enabled() {
     let mut builder = WebApplication::builder();
     builder.configure_forwarded_headers(|opts| {
         opts.trust_all = true;
+        opts.allowed_hosts.push("edge.nxigma.dev".to_string());
     });
 
     let mut app = builder.build();

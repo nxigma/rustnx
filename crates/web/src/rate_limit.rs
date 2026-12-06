@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,6 +12,97 @@ use crate::error::WebResult;
 use crate::middleware::{Middleware, Next, boxed_middleware};
 use crate::problem::ProblemDetails;
 use crate::response::{Results, WebResponse};
+
+pub const DEFAULT_MAX_RATE_LIMIT_PARTITIONS: usize = 10_000;
+const MAX_EVICTION_INTERVAL: Duration = Duration::from_secs(60);
+const MIN_EVICTION_INTERVAL: Duration = Duration::from_millis(10);
+
+struct StoreEntry<V> {
+    value: V,
+    last_access_seq: u64,
+}
+
+struct PartitionStore<V> {
+    entries: HashMap<String, StoreEntry<V>>,
+    max_entries: usize,
+    next_seq: u64,
+    last_eviction: Instant,
+    eviction_interval: Duration,
+}
+
+impl<V> PartitionStore<V> {
+    fn new(max_entries: usize, eviction_interval: Duration) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries: max_entries.max(1),
+            next_seq: 0,
+            last_eviction: Instant::now(),
+            eviction_interval: eviction_interval
+                .clamp(MIN_EVICTION_INTERVAL, MAX_EVICTION_INTERVAL),
+        }
+    }
+
+    fn set_max_entries(&mut self, max_entries: usize) {
+        self.max_entries = max_entries.max(1);
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn with_entry<F, R>(
+        &mut self,
+        key: &str,
+        now: Instant,
+        mut is_expired: impl FnMut(&mut V, Instant) -> bool,
+        default_value: impl FnOnce() -> V,
+        f: F,
+    ) -> R
+    where
+        F: FnOnce(&mut V) -> R,
+    {
+        if now.duration_since(self.last_eviction) >= self.eviction_interval
+            || self.entries.len() >= self.max_entries
+        {
+            self.entries
+                .retain(|_, entry| !is_expired(&mut entry.value, now));
+            self.last_eviction = now;
+        }
+
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let seq = self.next_seq;
+
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.last_access_seq = seq;
+            return f(&mut entry.value);
+        }
+
+        while self.entries.len() >= self.max_entries {
+            let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_access_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&lru_key);
+        }
+
+        let entry = self
+            .entries
+            .entry(key.to_string())
+            .or_insert_with(|| StoreEntry {
+                value: default_value(),
+                last_access_seq: seq,
+            });
+        f(&mut entry.value)
+    }
+}
 
 pub struct RateLimitLease {
     is_acquired: bool,
@@ -80,45 +172,79 @@ struct FixedWindowState {
 
 pub struct FixedWindowLimiter {
     options: FixedWindowOptions,
-    store: Mutex<HashMap<String, FixedWindowState>>,
+    store: Mutex<PartitionStore<FixedWindowState>>,
 }
 
 impl FixedWindowLimiter {
     pub fn new(options: FixedWindowOptions) -> Self {
+        let interval = options.window;
         Self {
             options,
-            store: Mutex::new(HashMap::new()),
+            store: Mutex::new(PartitionStore::new(
+                DEFAULT_MAX_RATE_LIMIT_PARTITIONS,
+                interval,
+            )),
         }
+    }
+
+    /// Sets the maximum number of partition entries tracked in memory.
+    pub fn with_max_entries(self, max_entries: usize) -> Self {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_max_entries(max_entries);
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 }
 
 impl RateLimiter for FixedWindowLimiter {
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
-        let mut store = self.store.lock().expect("fixed window store poisoned");
-        let entry = store
-            .entry(key.to_string())
-            .or_insert_with(|| FixedWindowState {
+        let window = self.options.window;
+        let permit_limit = self.options.permit_limit;
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        store.with_entry(
+            key,
+            now,
+            |state, now| now.duration_since(state.window_start) >= window,
+            || FixedWindowState {
                 window_start: now,
                 count: 0,
-            });
+            },
+            |entry| {
+                if now.duration_since(entry.window_start) >= window {
+                    entry.window_start = now;
+                    entry.count = 0;
+                }
 
-        if now.duration_since(entry.window_start) >= self.options.window {
-            entry.window_start = now;
-            entry.count = 0;
-        }
-
-        if entry.count < self.options.permit_limit {
-            entry.count += 1;
-            RateLimitLease::acquired()
-        } else {
-            let remaining = self
-                .options
-                .window
-                .saturating_sub(now.duration_since(entry.window_start));
-            let retry_after = remaining.as_secs().max(1);
-            RateLimitLease::rejected(Some(retry_after))
-        }
+                if entry.count < permit_limit {
+                    entry.count += 1;
+                    RateLimitLease::acquired()
+                } else {
+                    let remaining = window.saturating_sub(now.duration_since(entry.window_start));
+                    let retry_after = remaining.as_secs().max(1);
+                    RateLimitLease::rejected(Some(retry_after))
+                }
+            },
+        )
     }
 }
 
@@ -136,55 +262,95 @@ struct Segment {
 
 pub struct SlidingWindowLimiter {
     options: SlidingWindowOptions,
-    store: Mutex<HashMap<String, Vec<Segment>>>,
+    store: Mutex<PartitionStore<Vec<Segment>>>,
 }
 
 impl SlidingWindowLimiter {
     pub fn new(options: SlidingWindowOptions) -> Self {
+        let interval = options.window;
         Self {
             options,
-            store: Mutex::new(HashMap::new()),
+            store: Mutex::new(PartitionStore::new(
+                DEFAULT_MAX_RATE_LIMIT_PARTITIONS,
+                interval,
+            )),
         }
+    }
+
+    /// Sets the maximum number of partition entries tracked in memory.
+    pub fn with_max_entries(self, max_entries: usize) -> Self {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_max_entries(max_entries);
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 }
 
 impl RateLimiter for SlidingWindowLimiter {
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
+        let window = self.options.window;
+        let permit_limit = self.options.permit_limit;
         let segments_count = self.options.segments_per_window.max(1);
-        let segment_duration = self.options.window / segments_count as u32;
+        let segment_duration = window / segments_count as u32;
 
-        let mut store = self.store.lock().expect("sliding window store poisoned");
-        let segments = store.entry(key.to_string()).or_default();
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        store.with_entry(
+            key,
+            now,
+            |segments, now| {
+                segments.retain(|seg| now.duration_since(seg.start) < window);
+                segments.is_empty()
+            },
+            Vec::new,
+            |segments| {
+                segments.retain(|seg| now.duration_since(seg.start) < window);
 
-        segments.retain(|seg| now.duration_since(seg.start) < self.options.window);
-
-        let total: usize = segments.iter().map(|seg| seg.count).sum();
-        if total < self.options.permit_limit {
-            if let Some(last) = segments.last_mut()
-                && now.duration_since(last.start) < segment_duration
-            {
-                last.count += 1;
-            } else {
-                segments.push(Segment {
-                    start: now,
-                    count: 1,
-                });
-            }
-            RateLimitLease::acquired()
-        } else {
-            let retry_after = segments
-                .first()
-                .map(|oldest| {
-                    self.options
-                        .window
-                        .saturating_sub(now.duration_since(oldest.start))
-                        .as_secs()
-                        .max(1)
-                })
-                .unwrap_or_else(|| self.options.window.as_secs().max(1));
-            RateLimitLease::rejected(Some(retry_after))
-        }
+                let total: usize = segments.iter().map(|seg| seg.count).sum();
+                if total < permit_limit {
+                    if let Some(last) = segments.last_mut()
+                        && now.duration_since(last.start) < segment_duration
+                    {
+                        last.count += 1;
+                    } else {
+                        segments.push(Segment {
+                            start: now,
+                            count: 1,
+                        });
+                    }
+                    RateLimitLease::acquired()
+                } else {
+                    let retry_after = segments
+                        .first()
+                        .map(|oldest| {
+                            window
+                                .saturating_sub(now.duration_since(oldest.start))
+                                .as_secs()
+                                .max(1)
+                        })
+                        .unwrap_or_else(|| window.as_secs().max(1));
+                    RateLimitLease::rejected(Some(retry_after))
+                }
+            },
+        )
     }
 }
 
@@ -202,52 +368,105 @@ struct BucketState {
 
 pub struct TokenBucketLimiter {
     options: TokenBucketOptions,
-    store: Mutex<HashMap<String, BucketState>>,
+    store: Mutex<PartitionStore<BucketState>>,
 }
 
 impl TokenBucketLimiter {
     pub fn new(options: TokenBucketOptions) -> Self {
+        let interval = if options.replenishment_period.is_zero() {
+            MAX_EVICTION_INTERVAL
+        } else {
+            options.replenishment_period
+        };
         Self {
             options,
-            store: Mutex::new(HashMap::new()),
+            store: Mutex::new(PartitionStore::new(
+                DEFAULT_MAX_RATE_LIMIT_PARTITIONS,
+                interval,
+            )),
         }
+    }
+
+    /// Sets the maximum number of partition entries tracked in memory.
+    pub fn with_max_entries(self, max_entries: usize) -> Self {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_max_entries(max_entries);
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
     }
 }
 
 impl RateLimiter for TokenBucketLimiter {
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
-        let mut store = self.store.lock().expect("token bucket store poisoned");
-        let entry = store.entry(key.to_string()).or_insert_with(|| BucketState {
-            tokens: self.options.token_limit,
-            last_refill: now,
-        });
+        let token_limit = self.options.token_limit;
+        let tokens_per_period = self.options.tokens_per_period;
+        let replenishment_period = self.options.replenishment_period;
+        let mut store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let elapsed = now.duration_since(entry.last_refill);
-        if elapsed >= self.options.replenishment_period
-            && !self.options.replenishment_period.is_zero()
-        {
-            let periods =
-                (elapsed.as_nanos() / self.options.replenishment_period.as_nanos()) as usize;
-            if periods > 0 {
-                let added = periods.saturating_mul(self.options.tokens_per_period);
-                entry.tokens = (entry.tokens.saturating_add(added)).min(self.options.token_limit);
-                let advance = self.options.replenishment_period * periods as u32;
-                entry.last_refill += advance;
-            }
-        }
+        store.with_entry(
+            key,
+            now,
+            |state, now| {
+                if replenishment_period.is_zero() || tokens_per_period == 0 {
+                    return false;
+                }
+                let elapsed = now.duration_since(state.last_refill);
+                if elapsed < replenishment_period {
+                    return false;
+                }
+                let periods = (elapsed.as_nanos() / replenishment_period.as_nanos()) as usize;
+                periods >= 1
+                    && state
+                        .tokens
+                        .saturating_add(periods.saturating_mul(tokens_per_period))
+                        >= token_limit
+            },
+            || BucketState {
+                tokens: token_limit,
+                last_refill: now,
+            },
+            |entry| {
+                let elapsed = now.duration_since(entry.last_refill);
+                if elapsed >= replenishment_period && !replenishment_period.is_zero() {
+                    let periods = (elapsed.as_nanos() / replenishment_period.as_nanos()) as usize;
+                    if periods > 0 {
+                        let added = periods.saturating_mul(tokens_per_period);
+                        entry.tokens = (entry.tokens.saturating_add(added)).min(token_limit);
+                        let advance = replenishment_period * periods as u32;
+                        entry.last_refill += advance;
+                    }
+                }
 
-        if entry.tokens > 0 {
-            entry.tokens -= 1;
-            RateLimitLease::acquired()
-        } else {
-            let remaining = self
-                .options
-                .replenishment_period
-                .saturating_sub(now.duration_since(entry.last_refill));
-            let retry_after = remaining.as_secs().max(1);
-            RateLimitLease::rejected(Some(retry_after))
-        }
+                if entry.tokens > 0 {
+                    entry.tokens -= 1;
+                    RateLimitLease::acquired()
+                } else {
+                    let remaining =
+                        replenishment_period.saturating_sub(now.duration_since(entry.last_refill));
+                    let retry_after = remaining.as_secs().max(1);
+                    RateLimitLease::rejected(Some(retry_after))
+                }
+            },
+        )
     }
 }
 
@@ -272,14 +491,19 @@ impl ConcurrencyLimiter {
 
 impl RateLimiter for ConcurrencyLimiter {
     fn acquire(&self, key: &str) -> RateLimitLease {
-        let mut active = self.active.lock().expect("concurrency store poisoned");
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current = active.entry(key.to_string()).or_insert(0);
         if *current < self.options.permit_limit {
             *current += 1;
             let store = self.active.clone();
             let partition = key.to_string();
             RateLimitLease::acquired_with_release(move || {
-                let mut active = store.lock().expect("concurrency store poisoned");
+                let mut active = store
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(count) = active.get_mut(&partition) {
                     *count = count.saturating_sub(1);
                     if *count == 0 {
@@ -329,8 +553,22 @@ impl RateLimitPolicy {
         if let Some(partition_key) = &self.partition_key {
             partition_key(context)
         } else {
-            context.client_ip().unwrap_or_else(|| "global".to_string())
+            context
+                .client_ip()
+                .map(|ip| normalize_rate_limit_ip(&ip))
+                .unwrap_or_else(|| "global".to_string())
         }
+    }
+}
+
+fn normalize_rate_limit_ip(raw: &str) -> String {
+    match crate::forwarded::normalize_ip(raw) {
+        Some(IpAddr::V4(v4)) => v4.to_string(),
+        Some(IpAddr::V6(v6)) => {
+            let masked = Ipv6Addr::from(u128::from(v6) & (!0_u128 << 64));
+            format!("{masked}/64")
+        }
+        None => raw.to_string(),
     }
 }
 

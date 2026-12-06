@@ -504,6 +504,14 @@ impl<'a> RouteHandlerBuilder<'a> {
     pub fn disable_rate_limiting(&mut self) -> &mut Self {
         self.with_typed_metadata(RateLimitEndpointMetadata::Disabled)
     }
+
+    pub fn register_startup_check<K: 'static, F>(&mut self, check: F) -> &mut Self
+    where
+        F: Fn(&WebApplication) -> WebResult<()> + Send + Sync + 'static,
+    {
+        self.app.register_startup_check::<K, F>(check);
+        self
+    }
 }
 
 pub(crate) fn push_unique_tag(tags: &mut Vec<String>, tag: impl Into<String>) {

@@ -44,9 +44,9 @@ pub use problem::{
     ExceptionHandler, ExceptionHandlerFuture, ExceptionHandlerOptions, ProblemDetailsOptions,
 };
 pub use rate_limit::{
-    ConcurrencyLimiter, ConcurrencyOptions, FixedWindowLimiter, FixedWindowOptions, RateLimitLease,
-    RateLimitPolicy, RateLimiter, RateLimiterOptions, SlidingWindowLimiter, SlidingWindowOptions,
-    TokenBucketLimiter, TokenBucketOptions,
+    ConcurrencyLimiter, ConcurrencyOptions, DEFAULT_MAX_RATE_LIMIT_PARTITIONS, FixedWindowLimiter,
+    FixedWindowOptions, RateLimitLease, RateLimitPolicy, RateLimiter, RateLimiterOptions,
+    SlidingWindowLimiter, SlidingWindowOptions, TokenBucketLimiter, TokenBucketOptions,
 };
 pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};

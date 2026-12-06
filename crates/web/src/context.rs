@@ -117,7 +117,7 @@ impl RequestContext {
     pub fn client_ip(&self) -> Option<String> {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .client_ip
             .clone()
     }
@@ -125,14 +125,14 @@ impl RequestContext {
     pub fn set_client_ip(&self, ip: impl Into<String>) {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .client_ip = Some(ip.into());
     }
 
     pub fn scheme(&self) -> String {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .scheme
             .clone()
     }
@@ -140,7 +140,7 @@ impl RequestContext {
     pub fn set_scheme(&self, scheme: impl Into<String>) {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .scheme = scheme.into();
     }
 
@@ -151,7 +151,7 @@ impl RequestContext {
     pub fn host(&self) -> Option<String> {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .host
             .clone()
     }
@@ -159,7 +159,7 @@ impl RequestContext {
     pub fn set_host(&self, host: impl Into<String>) {
         self.network
             .lock()
-            .expect("request network mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .host = Some(host.into());
     }
 
@@ -227,7 +227,7 @@ impl RequestContext {
     {
         self.items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
             .insert(key.into(), Arc::new(value));
     }
@@ -239,7 +239,7 @@ impl RequestContext {
         let value = self
             .items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
             .get(key)
             .cloned()?;
@@ -253,7 +253,7 @@ impl RequestContext {
         let value = self
             .items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
             .remove(key)?;
         Arc::downcast::<T>(value).ok()
@@ -262,7 +262,7 @@ impl RequestContext {
     pub fn contains_item(&self, key: &str) -> bool {
         self.items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
             .contains_key(key)
     }
@@ -273,7 +273,7 @@ impl RequestContext {
     {
         self.items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
             .insert(TypeId::of::<T>(), Arc::new(value));
     }
@@ -285,7 +285,7 @@ impl RequestContext {
         let value = self
             .items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
             .get(&TypeId::of::<T>())
             .cloned()?;
@@ -299,7 +299,7 @@ impl RequestContext {
         let value = self
             .items
             .lock()
-            .expect("request items mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
             .remove(&TypeId::of::<T>())?;
         Arc::downcast::<T>(value).ok()
@@ -311,7 +311,7 @@ impl RequestContext {
     {
         self.hooks
             .lock()
-            .expect("request hooks mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_starting
             .push(StartingHook::Sync(Box::new(callback)));
     }
@@ -323,7 +323,7 @@ impl RequestContext {
     {
         self.hooks
             .lock()
-            .expect("request hooks mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_starting
             .push(StartingHook::Async(Box::new(move |response| {
                 Box::pin(callback(response))
@@ -337,7 +337,7 @@ impl RequestContext {
     {
         self.hooks
             .lock()
-            .expect("request hooks mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_completed
             .push(Box::new(move |ctx| Box::pin(callback(ctx))));
     }
@@ -347,7 +347,10 @@ impl RequestContext {
         mut response: WebResponse,
     ) -> WebResult<WebResponse> {
         let hooks = {
-            let mut guard = self.hooks.lock().expect("request hooks mutex poisoned");
+            let mut guard = self
+                .hooks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut guard.on_starting)
         };
 
@@ -365,7 +368,10 @@ impl RequestContext {
 
     pub(crate) async fn run_on_completed(&self) {
         let hooks = {
-            let mut guard = self.hooks.lock().expect("request hooks mutex poisoned");
+            let mut guard = self
+                .hooks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut guard.on_completed)
         };
 

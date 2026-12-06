@@ -36,14 +36,14 @@ async fn main() -> Result<()> {
 ## Lifecycle Order
 
 1. `Host::start()` runs all `StartupValidator` implementations before starting any service.
-2. Each `HostedService` starts in registration order. If a later service fails to start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
+2. Each `HostedService` starts in registration order (bounded by `HostOptions::startup_timeout`, default 30s). If a later service fails or times out on start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
 3. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
 4. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
-5. `Host::stop()` cancels `application_stopping()`, stops all started `HostedService` instances in reverse order (bounded by `HostOptions::shutdown_timeout`, default 30s), cancels `application_stopped()`, and runs `ServiceProvider::dispose().await`.
+5. `Host::stop()` cancels `application_stopping()`, stops all started `HostedService` instances in reverse order and runs `ServiceProvider::dispose().await` (each bounded by `HostOptions::shutdown_timeout`, default 30s), and cancels `application_stopped()`.
 
 ## `BackgroundService` Error Behavior
 
-By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` returned from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors.
+By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` or panic from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors or panics.
 
 ## `WebApplication` Integration
 

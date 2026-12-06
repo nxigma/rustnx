@@ -9,8 +9,8 @@ use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};
 use crate::jwt::{JwtBearerHandler, JwtBearerOptions};
 use crate::policy::{
-    AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationPolicy, AuthorizationPolicyBuilder,
-    AuthorizationService, AuthorizeRule,
+    AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationMiddlewareMarker,
+    AuthorizationPolicy, AuthorizationPolicyBuilder, AuthorizationService, AuthorizeRule,
 };
 use crate::scheme::{AuthenticationHandler, AuthenticationResult, AuthenticationService};
 
@@ -60,6 +60,7 @@ pub struct AuthorizationBuilder<'a> {
 enum AuthzRegistration {
     Named(AuthorizationPolicy),
     Default(AuthorizationPolicy),
+    Fallback(AuthorizationPolicy),
 }
 
 impl<'a> AuthorizationBuilder<'a> {
@@ -82,6 +83,17 @@ impl<'a> AuthorizationBuilder<'a> {
         let policy = configure(AuthorizationPolicy::builder("Default")).build();
         self.services
             .add_instance(AuthzRegistration::Default(policy));
+        self
+    }
+
+    /// Sets a fallback policy evaluated for endpoints without explicit authorization metadata.
+    pub fn set_fallback_policy<F>(self, configure: F) -> Self
+    where
+        F: FnOnce(AuthorizationPolicyBuilder) -> AuthorizationPolicyBuilder,
+    {
+        let policy = configure(AuthorizationPolicy::builder("Fallback")).build();
+        self.services
+            .add_instance(AuthzRegistration::Fallback(policy));
         self
     }
 
@@ -119,6 +131,7 @@ impl AuthServiceCollectionExt for ServiceCollection {
             let mut default_policy = AuthorizationPolicy::builder("Default")
                 .require_authenticated_user()
                 .build();
+            let mut fallback_policy = None;
             let mut policies = HashMap::new();
             for reg in regs {
                 match reg.as_ref() {
@@ -128,9 +141,16 @@ impl AuthServiceCollectionExt for ServiceCollection {
                     AuthzRegistration::Default(p) => {
                         default_policy = p.clone();
                     }
+                    AuthzRegistration::Fallback(p) => {
+                        fallback_policy = Some(p.clone());
+                    }
                 }
             }
-            Ok(AuthorizationService::new(default_policy, policies))
+            let mut service = AuthorizationService::new(default_policy, policies);
+            if let Some(fallback) = fallback_policy {
+                service = service.with_fallback_policy(fallback);
+            }
+            Ok(service)
         });
         AuthorizationBuilder { services: self }
     }
@@ -167,15 +187,14 @@ impl AuthWebApplicationExt for WebApplication {
     }
 
     fn use_authorization(&mut self) -> &mut Self {
+        self.mark_middleware::<AuthorizationMiddlewareMarker>();
         self.use_middleware(|ctx: RequestContext, next| async move {
+            ctx.insert_typed_item(AuthorizationMiddlewareMarker);
+
             let rule = ctx
                 .endpoint_metadata()
                 .and_then(|meta| meta.get_metadata::<AuthorizeRule>(AUTH_RULE_METADATA_KEY))
                 .cloned();
-
-            let Some(AuthorizeRule::RequireAuthorization { policy, roles }) = rule else {
-                return next.run(ctx).await;
-            };
 
             let authz_service = ctx
                 .services()
@@ -183,7 +202,20 @@ impl AuthWebApplicationExt for WebApplication {
                 .unwrap_or_default();
 
             let user = ctx.user();
-            match authz_service.authorize(&user, policy.as_deref(), &roles) {
+            let outcome = match rule {
+                Some(AuthorizeRule::AllowAnonymous) => return next.run(ctx).await,
+                Some(AuthorizeRule::RequireAuthorization { policy, roles }) => {
+                    authz_service.authorize(&user, policy.as_deref(), &roles)
+                }
+                None => {
+                    if authz_service.fallback_policy().is_none() {
+                        return next.run(ctx).await;
+                    }
+                    authz_service.authorize_fallback(&user)
+                }
+            };
+
+            match outcome {
                 Ok(()) => next.run(ctx).await,
                 Err(AuthorizationFailure::Unauthenticated) => {
                     let scheme = ctx

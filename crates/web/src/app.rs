@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use rustnx_hosting::{
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::cors::{CorsOptions, cors_middleware};
@@ -114,6 +116,7 @@ impl WebApplicationBuilder {
     }
 
     fn with_host_builder(host_builder: HostApplicationBuilder) -> Self {
+        let include_details = host_builder.environment.is_development();
         Self {
             host_builder,
             server_options: HttpServerOptions::default(),
@@ -121,7 +124,7 @@ impl WebApplicationBuilder {
             forwarded_options: ForwardedHeadersOptions::default(),
             rate_limiter_options: RateLimiterOptions::new(),
             problem_options: ProblemDetailsOptions::default(),
-            exception_options: ExceptionHandlerOptions::default(),
+            exception_options: ExceptionHandlerOptions { include_details },
             exception_handlers: Vec::new(),
         }
     }
@@ -244,6 +247,8 @@ impl WebApplicationBuilder {
             lifetime,
             router: Router::new(),
             middleware: Vec::new(),
+            middleware_markers: HashSet::new(),
+            startup_checks: HashMap::new(),
             server_options: self.server_options,
             cors_options: self.cors_options,
             forwarded_options: self.forwarded_options,
@@ -257,6 +262,8 @@ impl WebApplicationBuilder {
     }
 }
 
+type StartupCheck = Arc<dyn Fn(&WebApplication) -> WebResult<()> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct WebApplication {
     host: Arc<AsyncMutex<Host>>,
@@ -266,6 +273,8 @@ pub struct WebApplication {
     lifetime: HostApplicationLifetime,
     router: Router,
     middleware: Vec<Middleware>,
+    middleware_markers: HashSet<TypeId>,
+    startup_checks: HashMap<TypeId, StartupCheck>,
     server_options: HttpServerOptions,
     cors_options: CorsOptions,
     forwarded_options: ForwardedHeadersOptions,
@@ -318,7 +327,34 @@ impl WebApplication {
         &self.lifetime
     }
 
+    pub fn mark_middleware<M: 'static>(&mut self) -> &mut Self {
+        self.middleware_markers.insert(TypeId::of::<M>());
+        self
+    }
+
+    pub fn has_middleware<M: 'static>(&self) -> bool {
+        self.middleware_markers.contains(&TypeId::of::<M>())
+    }
+
+    pub fn register_startup_check<K: 'static, F>(&mut self, check: F) -> &mut Self
+    where
+        F: Fn(&WebApplication) -> WebResult<()> + Send + Sync + 'static,
+    {
+        self.startup_checks
+            .entry(TypeId::of::<K>())
+            .or_insert_with(|| Arc::new(check));
+        self
+    }
+
+    pub fn validate(&self) -> WebResult<()> {
+        for check in self.startup_checks.values() {
+            check(self)?;
+        }
+        Ok(())
+    }
+
     pub async fn start_host(&self) -> WebResult<()> {
+        self.validate()?;
         let mut host = self.host.lock().await;
         host.start().await?;
         Ok(())
@@ -562,9 +598,19 @@ impl WebApplication {
         let request_token = parent_shutdown.child_token();
         let timed_out = Arc::new(AtomicBool::new(false));
 
+        let preflight_method = (parts.method == Method::OPTIONS)
+            .then(|| {
+                parts
+                    .headers
+                    .get("access-control-request-method")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|raw| Method::from_bytes(raw.trim().as_bytes()).ok())
+            })
+            .flatten();
+
         let (route, endpoint_metadata, params, ordered_params) = match self
             .router
-            .route(&parts.method, parts.uri.path())
+            .route_with_preflight(&parts.method, parts.uri.path(), preflight_method.as_ref())
         {
             RouteMatch::Found {
                 handler,
@@ -583,9 +629,9 @@ impl WebApplication {
                 HashMap::new(),
                 Vec::new(),
             ),
-            RouteMatch::Options(allowed) => (
+            RouteMatch::Options { allowed, metadata } => (
                 RouteResolution::Options(allowed),
-                None,
+                metadata,
                 HashMap::new(),
                 Vec::new(),
             ),
@@ -616,13 +662,7 @@ impl WebApplication {
             Err(_) => Bytes::new(),
         };
 
-        let client_ip = peer_addr.map(|addr| addr.ip().to_string()).or_else(|| {
-            parts
-                .headers
-                .get("x-remote-addr")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        });
+        let client_ip = peer_addr.map(|addr| addr.ip().to_string());
 
         let scope = RequestScope::new(self.services.create_scope());
 
@@ -934,6 +974,8 @@ impl WebServer {
         let drain_timeout = self.app.server_options.shutdown_drain_timeout;
         let graceful = GracefulShutdown::new();
         let app_stopping = self.app.lifetime().application_stopping().clone();
+        let server_shutdown = shutdown.child_token();
+        let mut connections = JoinSet::new();
 
         let connection_limit = self
             .app
@@ -943,6 +985,8 @@ impl WebServer {
         let header_read_timeout = self.app.server_options.header_read_timeout;
 
         loop {
+            while connections.try_join_next().is_some() {}
+
             let accept = async {
                 let permit = match &connection_limit {
                     Some(limit) => Some(
@@ -984,7 +1028,7 @@ impl WebServer {
 
             let io = TokioIo::new(stream);
             let application = self.app.clone();
-            let conn_shutdown = shutdown.clone();
+            let conn_shutdown = server_shutdown.clone();
 
             let service = service_fn(move |request| {
                 let application = application.clone();
@@ -1006,7 +1050,7 @@ impl WebServer {
             let connection = builder.serve_connection(io, service);
             let connection = graceful.watch(connection);
 
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 if let Err(error) = connection.await {
                     tracing::debug!(%error, %peer_addr, "connection closed with error");
                 }
@@ -1015,14 +1059,25 @@ impl WebServer {
         }
 
         drop(self.listener);
-        match drain_timeout {
-            Some(timeout) => {
-                let _ = tokio::time::timeout(timeout, graceful.shutdown()).await;
-            }
+        server_shutdown.cancel();
+
+        let timed_out = match drain_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, graceful.shutdown())
+                .await
+                .is_err(),
             None => {
                 graceful.shutdown().await;
+                false
             }
+        };
+
+        if timed_out {
+            tracing::warn!(
+                "graceful shutdown drain timeout elapsed; aborting remaining connections"
+            );
+            connections.abort_all();
         }
+        while connections.join_next().await.is_some() {}
 
         let stop_res = self.app.stop_host().await;
         if let Some(fatal) = self.app.lifetime().take_fatal_error() {

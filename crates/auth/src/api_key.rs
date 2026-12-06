@@ -22,8 +22,29 @@ pub struct ApiKeyOptions {
     validator: ApiKeyValidator,
 }
 
+/// Compares two byte slices in constant time with respect to their contents when lengths match.
+///
+/// Use this inside [`ApiKeyOptions::new`] validators (or compare fixed-length cryptographic hashes)
+/// instead of `==` to mitigate timing side-channel leaks.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 impl ApiKeyOptions {
     /// Creates options validating the API key header with `validator`.
+    ///
+    /// # Security
+    ///
+    /// When comparing an incoming key against an in-memory secret, use [`constant_time_eq`] (or
+    /// compare fixed-length cryptographic digests in constant time) instead of `==`, which
+    /// short-circuits on the first mismatched byte and can leak key bytes via timing side channels.
     pub fn new<F, Fut>(validator: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
@@ -43,6 +64,9 @@ impl ApiKeyOptions {
 }
 
 /// Validates an API key header (default `X-Api-Key`).
+///
+/// Delegate validators should perform constant-time secret comparison (for example via
+/// [`constant_time_eq`]).
 pub struct ApiKeyHandler {
     options: ApiKeyOptions,
 }
