@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="./resources/images/logo.png" alt="RustNX Logo" width="140" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./resources/images/rustnx-lockup-white.svg" />
+    <img src="./resources/images/rustnx-lockup-black.svg" alt="RustNX" width="320" />
+  </picture>
 </p>
-
-<h1 align="center">RustNX</h1>
 
 <p align="center">
   <strong>Enterprise Web Application Framework and Modular Workspace System for Rust</strong>
