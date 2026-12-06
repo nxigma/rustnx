@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use tsnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
+use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
 
 use crate::backend::{DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
@@ -119,7 +119,7 @@ fn register_pool_and_context(services: &mut ServiceCollection) {
         let options = ctx.get::<Options<DbContextOptions>>()?;
         DbPool::connect_lazy(options.value()).map_err(|err| match err {
             DataError::Di(di) => di,
-            other => tsnx_hosting::DiError::Host(other.to_string()),
+            other => rustnx_hosting::DiError::Host(other.to_string()),
         })
     });
 

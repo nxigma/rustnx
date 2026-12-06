@@ -164,8 +164,8 @@ edition = "2024"
 http = "1"
 serde = {{ version = "1", features = ["derive"] }}
 tokio = {{ version = "1", features = ["macros", "rt-multi-thread"] }}
-tsnx-hosting = "{version}"
-tsnx-web = "{version}"
+rustnx-hosting = "{version}"
+rustnx-web = "{version}"
 "#
     )
 }
@@ -174,7 +174,7 @@ fn webapi_source(name: &str) -> String {
     format!(
         r#"use http::StatusCode;
 use serde::Serialize;
-use tsnx_web::{{Results, WebApplication}};
+use rustnx_web::{{Results, WebApplication}};
 
 #[derive(Serialize)]
 struct HealthResponse {{

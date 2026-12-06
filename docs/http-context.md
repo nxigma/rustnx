@@ -11,7 +11,7 @@
 | `header(name)` / `headers()` | Case-insensitive header lookup and full `HeaderMap` |
 | `body()` | Bounded request payload `Bytes` |
 | `services()` | Per-request scoped `ServiceProvider` |
-| `trace_identifier()` | Unique correlation ID for the current request (`tsnx-...`) |
+| `trace_identifier()` | Unique correlation ID for the current request (`rustnx-...`) |
 | `cancellation_token()` | Cooperative `CancellationToken` cancelled on timeout or server shutdown |
 | `insert_item` / `get_item` / `insert_typed_item` / `get_typed_item` | Per-request state dictionary and type-keyed feature bag (`items`) |
 
@@ -59,7 +59,7 @@ builder.configure_server(|opts| {
 ```
 
 - **`max_body_size_bytes`**: Enforced both on `Content-Length` headers and incrementally while streaming body frames.
-- **`request_timeout`**: Cancels the request's `CancellationToken` before dropping the handler future and returns `503 Service Unavailable` (`https://tsnx.dev/problems/timeout`).
+- **`request_timeout`**: Cancels the request's `CancellationToken` before dropping the handler future and returns `503 Service Unavailable` (`https://nxigma.dev/problems/timeout`).
 - **`header_read_timeout`**: Maximum time to receive the request line and headers. Slow or stalled clients are disconnected. `None` disables it.
 - **`body_read_timeout`**: Maximum time to receive the full request body. On expiry the server returns `408 Request Timeout` with `Connection: close`. `None` disables it.
 - **`max_connections`**: Maximum concurrently open connections. When reached, the server stops accepting until a connection closes (pending clients wait in the OS backlog). `None` disables it.

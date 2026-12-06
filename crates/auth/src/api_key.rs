@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tsnx_web::RequestContext;
+use rustnx_web::RequestContext;
 
 use crate::claims::ClaimsPrincipal;
 use crate::scheme::{AuthFuture, AuthenticationHandler, AuthenticationResult};

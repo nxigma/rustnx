@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tsnx_hosting::{
+use rustnx_hosting::{
     AsyncDispose, DiError, DisposeFuture, ServiceCollection, ServiceInstaller, ServiceProvider,
     ServiceProviderOptions, create_token,
 };

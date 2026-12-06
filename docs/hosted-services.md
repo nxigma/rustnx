@@ -1,11 +1,11 @@
-# Hosted Services & Lifecycle (`tsnx-hosting`)
+# Hosted Services & Lifecycle (`rustnx-hosting`)
 
 `HostApplicationBuilder` and `Host` coordinate configuration layering, DI validation, `HostedService` startup/shutdown, `BackgroundService` execution, signal handling (`SIGINT` / `SIGTERM`), and deterministic `AsyncDispose` cleanup.
 
 ## `HostApplicationBuilder`
 
 ```rust
-use tsnx_hosting::{
+use rustnx_hosting::{
     BackgroundFuture, BackgroundService, CancellationToken, HostApplicationBuilder,
     HostServiceCollectionExt, Result,
 };
@@ -50,8 +50,8 @@ By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` returned f
 `WebApplicationBuilder` is backed by `HostApplicationBuilder`, and `WebServer` coordinates the full `Host` lifecycle around the HTTP server:
 
 ```rust
-use tsnx_hosting::{HostServiceCollectionExt, OptionsServiceCollectionExt};
-use tsnx_web::WebApplication;
+use rustnx_hosting::{HostServiceCollectionExt, OptionsServiceCollectionExt};
+use rustnx_web::WebApplication;
 
 let mut builder = WebApplication::builder_with_args(std::env::args().skip(1));
 let env_name = builder.environment().environment_name.clone();

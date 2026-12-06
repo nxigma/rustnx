@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use http::StatusCode;
+use rustnx_web::{CancellationToken, Results, WebApplication};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tsnx_web::{CancellationToken, Results, WebApplication};
 
 fn open_fd_count() -> u64 {
     std::fs::read_dir("/proc/self/fd").unwrap().count() as u64

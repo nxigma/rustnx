@@ -7,7 +7,7 @@ Build an HTTP Web API with Dependency Injection, declarative `From*` parameter b
 ```rust
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
-use tsnx_web::{
+use rustnx_web::{
     FromBody, FromRoute, FromServices, Results, WebApplication, WebResponse, WebResult,
 };
 
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Run the bundled example in this repository:
 
 ```bash
-cargo run -p tsnx-web --example hello
+cargo run -p rustnx-web --example hello
 ```
 
 ## Next Steps

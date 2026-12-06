@@ -367,3 +367,25 @@ fn set_header(response: &mut WebResponse, name: header::HeaderName, value: &str)
         response.headers_mut().insert(name, header_value);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_allow_origin_never_pairs_wildcard_with_credentials() {
+        let mut builder = CorsPolicy::builder();
+        builder.allow_any_origin().allow_credentials();
+        let policy = builder.build();
+
+        let mut response = Results::no_content();
+        apply_allow_origin(&mut response, "https://evil.example", &policy);
+
+        assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(
+            !response
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+        );
+    }
+}

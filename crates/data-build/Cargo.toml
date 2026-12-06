@@ -1,6 +1,6 @@
 [package]
-name = "tsnx-data-build"
-description = "Compile-time migration discovery and code generation for tsnx-data build scripts"
+name = "rustnx-data-build"
+description = "Compile-time migration discovery and code generation for rustnx-data build scripts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

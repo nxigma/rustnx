@@ -14,7 +14,7 @@ use crate::error::{DataError, Result};
 
 pub type MigrationFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
-const MIGRATIONS_TABLE: &str = "__tsnx_migrations";
+const MIGRATIONS_TABLE: &str = "__rustnx_migrations";
 
 /// Helper passed to [`Migration::up`] and [`Migration::down`] for DDL execution.
 pub struct SchemaManager<'a> {
@@ -55,7 +55,7 @@ pub trait Migration: Send + Sync {
     fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a>;
 }
 
-/// Applies and rolls back [`Migration`]s while tracking history in `__tsnx_migrations`.
+/// Applies and rolls back [`Migration`]s while tracking history in `__rustnx_migrations`.
 pub struct Migrator {
     pool: DbPool,
     migrations: Vec<Box<dyn Migration>>,
@@ -228,7 +228,7 @@ impl Migrator {
     }
 }
 
-/// Static metadata generated at compile time by `tsnx-data-build`.
+/// Static metadata generated at compile time by `rustnx-data-build`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MigrationMeta {
     pub id: &'static str,

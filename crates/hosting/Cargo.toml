@@ -1,6 +1,6 @@
 [package]
-name = "tsnx-hosting"
-description = "Dependency injection, layered configuration, options, and hosted service lifecycle for TSNX"
+name = "rustnx-hosting"
+description = "Dependency injection, layered configuration, options, and hosted service lifecycle for RustNX"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

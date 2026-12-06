@@ -9,12 +9,12 @@ use bytes::Bytes;
 use http::{HeaderValue, Request, StatusCode};
 use http_body::{Body, Frame};
 use http_body_util::Full;
-use serde_json::{Value, json};
-use tsnx_web::{
+use rustnx_web::{
     CancellationToken, ExceptionHandler, ExceptionHandlerFuture, MiddlewareService, Next,
     ProblemDetails, RequestContext, Results, TIMEOUT_PROBLEM_TYPE, WebApplication, WebError,
     WebResponse,
 };
+use serde_json::{Value, json};
 
 fn raw_request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -58,7 +58,7 @@ impl ExceptionHandler for DomainExceptionHandler {
         Box::pin(async move {
             if let Some(stock_err) = error.downcast_ref::<InsufficientStockError>() {
                 let problem = ProblemDetails::new(StatusCode::CONFLICT, "Insufficient Stock")
-                    .with_type("https://tsnx.dev/problems/insufficient-stock")
+                    .with_type("https://nxigma.dev/problems/insufficient-stock")
                     .with_detail(stock_err.to_string())
                     .with_extension("sku", &stock_err.sku);
                 return Ok(Some(Results::problem_details(problem)));
@@ -107,7 +107,10 @@ async fn exception_handler_chain_panic_guard_and_problem_details_customization()
     let conflict = app.handle(raw_request("POST", "/orders")).await;
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
     let body = body_json(&conflict);
-    assert_eq!(body["type"], "https://tsnx.dev/problems/insufficient-stock");
+    assert_eq!(
+        body["type"],
+        "https://nxigma.dev/problems/insufficient-stock"
+    );
     assert_eq!(body["sku"], "SKU-42");
 
     let panicked = app.handle(raw_request("GET", "/panic")).await;
@@ -122,7 +125,7 @@ async fn exception_handler_chain_panic_guard_and_problem_details_customization()
         panic_problem["traceId"]
             .as_str()
             .unwrap()
-            .starts_with("tsnx-")
+            .starts_with("rustnx-")
     );
 
     let missing = app.handle(raw_request("GET", "/unknown-route")).await;
@@ -139,7 +142,7 @@ struct ScopedCorrelationMiddleware {
 }
 
 impl MiddlewareService for ScopedCorrelationMiddleware {
-    fn invoke(&self, context: RequestContext, next: Next) -> tsnx_web::router::BoxFuture {
+    fn invoke(&self, context: RequestContext, next: Next) -> rustnx_web::router::BoxFuture {
         let seq = self.seq.0;
         Box::pin(async move {
             context.insert_item("seq", seq);

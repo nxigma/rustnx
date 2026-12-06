@@ -1,13 +1,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Deserialize;
-use tsnx_hosting::{
+use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior,
     CancellationToken, DiError, DisposeFuture, HostApplicationBuilder,
     HostApplicationBuilderSettings, HostApplicationLifetime, HostFuture, HostOptions,
     HostServiceCollectionExt, HostedService, OptionsServiceCollectionExt,
 };
+use serde::Deserialize;
 
 struct RecordingHostedService {
     name: &'static str,
@@ -140,8 +140,8 @@ struct AppSettings {
 
 struct FailingStartupValidator;
 
-impl tsnx_hosting::StartupValidator for FailingStartupValidator {
-    fn validate(&self) -> tsnx_hosting::Result<()> {
+impl rustnx_hosting::StartupValidator for FailingStartupValidator {
+    fn validate(&self) -> rustnx_hosting::Result<()> {
         Err(DiError::OptionsValidation(
             "startup check failed".to_string(),
         ))
@@ -155,7 +155,9 @@ async fn host_runs_startup_validators_before_starting_services() {
     let mut builder = HostApplicationBuilder::new();
     builder
         .services
-        .add_instance_arc::<dyn tsnx_hosting::StartupValidator>(Arc::new(FailingStartupValidator));
+        .add_instance_arc::<dyn rustnx_hosting::StartupValidator>(Arc::new(
+            FailingStartupValidator,
+        ));
 
     let log1 = Arc::clone(&log);
     builder

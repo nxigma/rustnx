@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tsnx_web::{RouteGroup, RouteHandlerBuilder};
+use rustnx_web::{RouteGroup, RouteHandlerBuilder};
 
 use crate::claims::ClaimsPrincipal;
 
-pub(crate) const AUTH_RULE_METADATA_KEY: &str = "tsnx.auth.rule";
+pub(crate) const AUTH_RULE_METADATA_KEY: &str = "rustnx.auth.rule";
 
-/// Endpoint authorization rule stored in [`tsnx_web::RouteMetadata`].
+/// Endpoint authorization rule stored in [`rustnx_web::RouteMetadata`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorizeRule {
     AllowAnonymous,

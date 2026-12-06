@@ -6,8 +6,8 @@ use bytes::Bytes;
 use futures_core::Stream;
 use http::{Request, StatusCode};
 use http_body_util::Full;
+use rustnx_web::{CancellationToken, Json, Results, VALIDATION_PROBLEM_TYPE, WebApplication};
 use serde_json::{Value, json};
-use tsnx_web::{CancellationToken, Json, Results, VALIDATION_PROBLEM_TYPE, WebApplication};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -17,12 +17,12 @@ fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
         .unwrap()
 }
 
-fn body_text(response: &tsnx_web::WebResponse) -> String {
+fn body_text(response: &rustnx_web::WebResponse) -> String {
     let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-fn body_json(response: &tsnx_web::WebResponse) -> Value {
+fn body_json(response: &rustnx_web::WebResponse) -> Value {
     let bytes = response.body().as_bytes().cloned().unwrap_or_default();
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -33,7 +33,7 @@ struct ChunkStream {
 }
 
 impl Stream for ChunkStream {
-    type Item = Result<Bytes, tsnx_web::WebError>;
+    type Item = Result<Bytes, rustnx_web::WebError>;
 
     fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if self.index < self.chunks.len() {

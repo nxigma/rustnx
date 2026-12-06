@@ -10,13 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **Request scope disposal**: the per-request DI scope is now disposed after `on_completed` callbacks, including when the request is aborted, so `add_scoped_disposable` / `add_transient_disposable` services are no longer leaked.
-- **Graceful shutdown on `SIGTERM`**: `WebApplication::run` and `WebServer::run` now stop gracefully on `SIGINT` and `SIGTERM` (previously only Ctrl+C, so containers were killed without draining). New `tsnx_hosting::shutdown_signal()`.
+- **Graceful shutdown on `SIGTERM`**: `WebApplication::run` and `WebServer::run` now stop gracefully on `SIGINT` and `SIGTERM` (previously only Ctrl+C, so containers were killed without draining). New `rustnx_hosting::shutdown_signal()`.
 - **Slow-client protection**: new `HttpServerOptions::header_read_timeout` (default 30s, enforced by hyper's timer), `body_read_timeout` (default 30s, returns `408 Request Timeout` via `WebError::RequestTimeout`), and `max_connections` (default 10 000).
 - **Resilient accept loop**: `accept()` errors such as `EMFILE` are logged and retried with backoff instead of stopping the server without a graceful shutdown.
 - **CORS**: `allow_any_origin()` combined with `allow_credentials()` is rejected at build time (`InvalidCorsPolicy`, `CorsPolicy::validate`, `CorsPolicyBuilder::try_build`, `CorsOptions::validate`).
 
 ### Changed
 
+- Rebranded the project, crates, and tooling from `tsnx` to `rustnx` (`RustNX`), including `rustnx-*` crates, the `rustnx` CLI binary, `RUSTNX_ENVIRONMENT` / `RUSTNX_PORT`, `__rustnx_migrations`, `https://nxigma.dev/problems/...`, and repository URLs.
 - `WebError` gains the `RequestTimeout` variant (408).
 - Connection errors are reported through `tracing` instead of `eprintln!`.
 

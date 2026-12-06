@@ -13,12 +13,12 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
-use tsnx_hosting::{
+use rustnx_hosting::{
     CancellationToken, Configuration, Host, HostApplicationBuilder, HostApplicationBuilderSettings,
     HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceProvider, shutdown_signal,
 };
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::cors::{CorsOptions, cors_middleware};

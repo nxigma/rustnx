@@ -4,16 +4,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use http::StatusCode;
+use rustnx_hosting::DiError;
 use serde::Serialize;
-use tsnx_hosting::DiError;
 
 use crate::problem::ProblemDetails;
 use crate::response::{Results, WebResponse};
 
-pub const REQUEST_BINDING_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/request-binding";
+pub const REQUEST_BINDING_PROBLEM_TYPE: &str = "https://nxigma.dev/problems/request-binding";
 pub const REQUEST_BINDING_PROBLEM_TITLE: &str = "One or more request binding errors occurred.";
-pub const VALIDATION_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/validation";
-pub const TIMEOUT_PROBLEM_TYPE: &str = "https://tsnx.dev/problems/timeout";
+pub const VALIDATION_PROBLEM_TYPE: &str = "https://nxigma.dev/problems/validation";
+pub const TIMEOUT_PROBLEM_TYPE: &str = "https://nxigma.dev/problems/timeout";
 
 pub trait CustomError: std::error::Error + Send + Sync + 'static {
     fn as_any(&self) -> &(dyn Any + Send + Sync);

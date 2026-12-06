@@ -9,7 +9,7 @@ use crate::config::Configuration;
 pub struct LoggingOptions {
     /// Default log level (e.g. `"info"`, `"debug"`, `"warn"`).
     pub default_level: String,
-    /// Per-target/module log level overrides (e.g. `"tsnx_web" -> "debug"`).
+    /// Per-target/module log level overrides (e.g. `"rustnx_web" -> "debug"`).
     pub levels: BTreeMap<String, String>,
 }
 

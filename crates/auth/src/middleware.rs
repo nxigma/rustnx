@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use http::{HeaderValue, StatusCode, header};
-use tsnx_hosting::ServiceCollection;
-use tsnx_web::{RequestContext, Results, WebApplication};
+use rustnx_hosting::ServiceCollection;
+use rustnx_web::{RequestContext, Results, WebApplication};
 
 use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};

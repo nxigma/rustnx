@@ -1,12 +1,12 @@
-# Data Access (`tsnx-data`)
+# Data Access (`rustnx-data`)
 
-`tsnx-data` provides an `Entity`, `DbSet<E>`, `ChangeTracker`, fluent `DbQuery`, `DbContext`, and `Migrator` layer built on `sqlx` (`AnyPool`) and `sea-query`.
+`rustnx-data` provides an `Entity`, `DbSet<E>`, `ChangeTracker`, fluent `DbQuery`, `DbContext`, and `Migrator` layer built on `sqlx` (`AnyPool`) and `sea-query`.
 
 ## Registering `DbContext`
 
 ```rust
-use tsnx_data::{DataServiceCollectionExt, DbContext, DbContextOptions};
-use tsnx_web::{FromServices, Results, WebApplication};
+use rustnx_data::{DataServiceCollectionExt, DbContext, DbContextOptions};
+use rustnx_web::{FromServices, Results, WebApplication};
 
 let mut builder = WebApplication::builder();
 builder
@@ -32,7 +32,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 
 ## Migrations & Health Checks
 
-- **Code-first**: Implement `Migration` (`id`, `up`, `down`) using `SchemaManager` (`create_table`, `drop_table`, `execute`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__tsnx_migrations`).
-- **Compile-time discovery (`tsnx-data-build`)**: Call `tsnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `tsnx_data::include_migrations!()`.
-- **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` or manage them from the terminal with `tsnx db add <name>`, `tsnx db status`, `tsnx db migrate`, and `tsnx db rollback`.
-- Register `DatabaseHealthCheck::new(pool)` with `tsnx-health-checks` for `SELECT 1` readiness probes.
+- **Code-first**: Implement `Migration` (`id`, `up`, `down`) using `SchemaManager` (`create_table`, `drop_table`, `execute`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__rustnx_migrations`).
+- **Compile-time discovery (`rustnx-data-build`)**: Call `rustnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `rustnx_data::include_migrations!()`.
+- **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` or manage them from the terminal with `rustnx db add <name>`, `rustnx db status`, `rustnx db migrate`, and `rustnx db rollback`.
+- Register `DatabaseHealthCheck::new(pool)` with `rustnx-health-checks` for `SELECT 1` readiness probes.

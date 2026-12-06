@@ -4,13 +4,13 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use serde_json::{Value, json};
-use tokio::sync::Notify;
-use tsnx_web::{
+use rustnx_web::{
     ConcurrencyLimiter, ConcurrencyOptions, FixedWindowLimiter, FixedWindowOptions,
     RateLimitPolicy, Results, SlidingWindowOptions, TokenBucketLimiter, TokenBucketOptions,
     WebApplication, WebResponse,
 };
+use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 fn request(uri: &str, headers: &[(&str, &str)]) -> Request<Full<Bytes>> {
     let mut builder = Request::builder().method("GET").uri(uri);

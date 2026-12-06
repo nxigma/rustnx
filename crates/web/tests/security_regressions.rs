@@ -6,8 +6,8 @@
 //! handlers, `RLIMIT_NOFILE`) and live in their own test binaries.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -15,15 +15,15 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body::{Body, Frame};
 use http_body_util::Full;
+use rustnx_hosting::{AsyncDispose, DisposeFuture};
+use rustnx_web::{
+    CancellationToken, CorsPolicy, DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT,
+    DEFAULT_MAX_CONNECTIONS, HttpServerOptions, RequestContext, Results, WebApplication,
+    WebApplicationBuilder, WebError, WebResponse, WebResult,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
-use tsnx_hosting::{AsyncDispose, DisposeFuture};
-use tsnx_web::{
-    CancellationToken, CorsPolicy, DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT,
-    DEFAULT_MAX_CONNECTIONS, HttpServerOptions, RequestContext, Results, WebApplication,
-    WebApplicationBuilder, WebError, WebResult,
-};
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -147,11 +147,14 @@ async fn wait_for_count(counter: &AtomicUsize, expected: usize) {
 async fn request_scope_disposables_are_disposed_after_every_request() {
     let scoped = Arc::new(AtomicUsize::new(0));
     let transient = Arc::new(AtomicUsize::new(0));
+    let seen_in_on_completed = Arc::new(Mutex::new(Vec::new()));
     let mut app = builder_with_disposables(&scoped, &transient).build();
 
     let observed = Arc::clone(&scoped);
+    let recorded = Arc::clone(&seen_in_on_completed);
     app.map_get("/work", move |ctx: RequestContext| {
         let observed = Arc::clone(&observed);
+        let recorded = Arc::clone(&recorded);
         async move {
             // Resolved twice: the scoped instance is shared, the transient one is not.
             let _a = ctx.services().get::<ScopedResource>().unwrap();
@@ -160,8 +163,11 @@ async fn request_scope_disposables_are_disposed_after_every_request() {
             let _t2 = ctx.services().get::<TransientResource>().unwrap();
 
             ctx.on_completed(move |_| async move {
-                // Completion hooks still run before the scope is torn down.
-                assert_eq!(observed.load(Ordering::SeqCst), 0);
+                // Completion hooks run before the request scope is torn down.
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(observed.load(Ordering::SeqCst));
             });
             Results::text(StatusCode::OK, "ok")
         }
@@ -177,6 +183,7 @@ async fn request_scope_disposables_are_disposed_after_every_request() {
     assert_eq!(second.status(), StatusCode::OK);
     assert_eq!(scoped.load(Ordering::SeqCst), 2);
     assert_eq!(transient.load(Ordering::SeqCst), 4);
+    assert_eq!(*seen_in_on_completed.lock().unwrap(), vec![0, 1]);
 }
 
 #[tokio::test]
@@ -194,9 +201,19 @@ async fn request_scope_is_disposed_when_handler_errors_or_panics() {
     })
     .unwrap();
 
+    app.map_get("/error", |ctx: RequestContext| async move {
+        let _resource = ctx.services().get::<ScopedResource>().unwrap();
+        Err::<WebResponse, _>(WebError::Internal("handler error".into()))
+    })
+    .unwrap();
+
     let response = app.handle(get("/panic")).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(scoped.load(Ordering::SeqCst), 1);
+
+    let error_response = app.handle(get("/error")).await;
+    assert_eq!(error_response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(scoped.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -422,4 +439,17 @@ fn web_application_build_fails_for_insecure_named_cors_policy() {
 
     let error = builder.try_build().err().expect("insecure CORS must fail");
     assert!(error.to_string().contains("Partners"), "{error}");
+}
+
+#[test]
+#[should_panic(expected = "allow_credentials")]
+fn web_application_build_panics_for_insecure_cors_policy() {
+    let mut builder = WebApplication::builder();
+    builder.add_cors(|cors| {
+        cors.add_default_policy(|policy| {
+            policy.allow_any_origin().allow_credentials();
+        });
+    });
+
+    let _ = builder.build();
 }

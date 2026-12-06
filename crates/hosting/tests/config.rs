@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
-use serde_json::json;
-use tempfile::tempdir;
-use tsnx_hosting::{
+use rustnx_hosting::{
     CommandLineConfigurationProvider, Configuration, DiError,
     EnvironmentVariablesConfigurationProvider, JsonConfigurationProvider,
     MemoryConfigurationProvider,
 };
+use serde::Deserialize;
+use serde_json::json;
+use tempfile::tempdir;
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
@@ -49,11 +49,11 @@ fn configuration_layers_override_in_order_and_bind_structs() {
         ("Database__Port".to_string(), "6432".to_string()),
         (
             "Cors__AllowedOrigins__0".to_string(),
-            "https://app.tsnx.dev".to_string(),
+            "https://app.nxigma.dev".to_string(),
         ),
         (
             "Cors__AllowedOrigins__1".to_string(),
-            "https://admin.tsnx.dev".to_string(),
+            "https://admin.nxigma.dev".to_string(),
         ),
     ]);
 
@@ -98,8 +98,8 @@ fn configuration_layers_override_in_order_and_bind_structs() {
     assert_eq!(
         cors.allowed_origins,
         vec![
-            "https://app.tsnx.dev".to_string(),
-            "https://admin.tsnx.dev".to_string(),
+            "https://app.nxigma.dev".to_string(),
+            "https://admin.nxigma.dev".to_string(),
         ]
     );
 }

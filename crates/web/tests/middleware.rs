@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::Full;
-use tsnx_web::{Results, WebApplication, WebError};
+use rustnx_web::{Results, WebApplication, WebError};
 
 fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
     Request::builder()
@@ -142,7 +142,7 @@ async fn global_middleware_runs_for_not_found() {
 #[tokio::test]
 async fn http_logging_middleware_preserves_responses_and_skips_configured_paths() {
     let mut app = WebApplication::builder().build();
-    app.use_http_logging_with(tsnx_web::HttpLoggingOptions {
+    app.use_http_logging_with(rustnx_web::HttpLoggingOptions {
         include_query: true,
         skip_paths: vec!["/health".to_string()],
     });

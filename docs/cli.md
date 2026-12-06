@@ -1,6 +1,6 @@
-# TSNX CLI
+# RustNX CLI
 
-`tsnx` discovers Cargo workspaces with `cargo metadata`, scaffolds Rust projects, manages workspace members and inter-crate references, and delegates build/test/run/check/watch workflows to Cargo.
+`rustnx` discovers Cargo workspaces with `cargo metadata`, scaffolds Rust projects, manages workspace members and inter-crate references, and delegates build/test/run/check/watch workflows to Cargo.
 
 ## Install
 
@@ -8,48 +8,48 @@
 cargo install --path apps/cli
 ```
 
-The binary is named `tsnx`.
+The binary is named `rustnx`.
 
 ## Commands
 
 ```bash
-tsnx new console Hello
-tsnx new library Domain --path crates/domain
-tsnx new webapi OrdersApi --path apps/orders-api
+rustnx new console Hello
+rustnx new library Domain --path crates/domain
+rustnx new webapi OrdersApi --path apps/orders-api
 
-tsnx build
-tsnx build --workspace
-tsnx build -p tsnx-cli --release
+rustnx build
+rustnx build --workspace
+rustnx build -p rustnx-cli --release
 
-tsnx run
-tsnx run -p tsnx-cli -- --help
+rustnx run
+rustnx run -p rustnx-cli -- --help
 
-tsnx test
-tsnx test --workspace
+rustnx test
+rustnx test --workspace
 
-tsnx check --workspace --all-targets
-tsnx restore
-tsnx clean --workspace
+rustnx check --workspace --all-targets
+rustnx restore
+rustnx clean --workspace
 
-tsnx watch run -p orders-api
-tsnx watch test --workspace
+rustnx watch run -p orders-api
+rustnx watch test --workspace
 
-tsnx graph
-tsnx graph --json
+rustnx graph
+rustnx graph --json
 
-tsnx workspace init --members crates/*
-tsnx workspace list
-tsnx workspace add crates/domain
-tsnx workspace remove crates/domain
+rustnx workspace init --members crates/*
+rustnx workspace list
+rustnx workspace add crates/domain
+rustnx workspace remove crates/domain
 
-tsnx ref add domain --project orders-api
-tsnx ref list orders-api
-tsnx ref remove domain --project orders-api
+rustnx ref add domain --project orders-api
+rustnx ref list orders-api
+rustnx ref remove domain --project orders-api
 
-tsnx db add create_orders
-tsnx db status
-tsnx db migrate
-tsnx db rollback
+rustnx db add create_orders
+rustnx db status
+rustnx db migrate
+rustnx db rollback
 ```
 
 ## Behavior

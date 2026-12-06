@@ -350,7 +350,7 @@ impl HostApplicationBuilder {
 
         let environment_name = settings
             .environment_name
-            .or_else(|| env::var("RSNX_ENVIRONMENT").ok())
+            .or_else(|| env::var("RUSTNX_ENVIRONMENT").ok())
             .or_else(|| env::var("ENVIRONMENT").ok())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Production".to_string());

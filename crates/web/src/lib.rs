@@ -50,4 +50,4 @@ pub use rate_limit::{
 };
 pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
-pub use tsnx_hosting::CancellationToken;
+pub use rustnx_hosting::CancellationToken;

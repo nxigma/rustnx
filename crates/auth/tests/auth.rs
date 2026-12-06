@@ -1,11 +1,11 @@
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Empty};
-use serde_json::{Map, Value};
-use tsnx_auth::{
+use rustnx_auth::{
     ApiKeyOptions, AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
     AuthWebApplicationExt, Claim, ClaimsPrincipal, FromUser, JwtBearerOptions, issue_hs256_token,
 };
-use tsnx_web::{Results, WebApplication};
+use rustnx_web::{Results, WebApplication};
+use serde_json::{Map, Value};
 
 const TEST_SECRET: &[u8] = b"super-secret-signing-key-for-tests-1234";
 
@@ -17,7 +17,7 @@ fn req(method: Method, path: &str, headers: &[(&str, &str)]) -> Request<Empty<by
     builder.body(Empty::new()).unwrap()
 }
 
-async fn body_text(res: tsnx_web::WebResponse) -> String {
+async fn body_text(res: rustnx_web::WebResponse) -> String {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8(bytes.to_vec()).unwrap()
 }

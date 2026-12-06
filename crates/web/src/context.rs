@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Uri};
+use rustnx_hosting::{CancellationToken, ServiceProvider};
 use serde::de::DeserializeOwned;
-use tsnx_hosting::{CancellationToken, ServiceProvider};
 
 use crate::error::{WebError, WebResult};
 use crate::extract::{FromBody, FromHeader, FromQuery, FromRequest, FromRoute};
@@ -85,7 +85,7 @@ impl RequestContext {
         timed_out: Arc<AtomicBool>,
     ) -> Self {
         let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
-        let trace_id = format!("tsnx-{seq:016x}");
+        let trace_id = format!("rustnx-{seq:016x}");
         let host = headers
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok())

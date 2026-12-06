@@ -1,12 +1,12 @@
 # Rate Limiting
 
-`tsnx-web` includes rate limiting middleware supporting **Fixed Window**, **Sliding Window**, **Token Bucket**, and **Concurrency** limiters with dynamic partitioning and per-route/group policy overrides.
+`rustnx-web` includes rate limiting middleware supporting **Fixed Window**, **Sliding Window**, **Token Bucket**, and **Concurrency** limiters with dynamic partitioning and per-route/group policy overrides.
 
 ## Configuration
 
 ```rust
 use std::time::Duration;
-use tsnx_web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, SlidingWindowOptions};
+use rustnx_web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, SlidingWindowOptions};
 
 let mut builder = WebApplication::builder();
 builder.add_rate_limiter(|rl| {

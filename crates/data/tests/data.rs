@@ -1,13 +1,13 @@
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
-use serde::Serialize;
-use tsnx_data::{
+use rustnx_data::{
     ColumnDef, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
     DbContextOptions, DbPool, Entity, Expr, Migration, MigrationFuture, Migrator, Order, Result,
     Row, SchemaManager, Table, col,
 };
-use tsnx_health_checks::{HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt};
-use tsnx_web::{FromServices, Results, WebApplication};
+use rustnx_health_checks::{HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt};
+use rustnx_web::{FromServices, Results, WebApplication};
+use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct OrderItem {
@@ -215,7 +215,7 @@ async fn web_application_resolves_scoped_db_context_and_health_check() {
         .add_health_checks()
         .add_check_factory(|ctx| {
             let pool = ctx.get::<DbPool>()?;
-            Ok(tsnx_health_checks::HealthCheckRegistration::new(
+            Ok(rustnx_health_checks::HealthCheckRegistration::new(
                 "database",
                 std::sync::Arc::new(DatabaseHealthCheck::new((*pool).clone())),
             ))
@@ -294,10 +294,10 @@ async fn sql_file_migrator_from_dir_status_migrate_and_rollback() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("tsnx_data_mig_{nanos}"));
+    let dir = std::env::temp_dir().join(format!("rustnx_data_mig_{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let (up, down) = tsnx_data::scaffold_sql_migration(&dir, "CreateUsers").unwrap();
+    let (up, down) = rustnx_data::scaffold_sql_migration(&dir, "CreateUsers").unwrap();
     std::fs::write(
         &up,
         "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
