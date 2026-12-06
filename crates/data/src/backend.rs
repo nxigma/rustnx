@@ -11,6 +11,7 @@ use sqlx::query::Query as SqlxQuery;
 use sqlx::{Any, AnyPool, Executor};
 
 use crate::error::{DataError, Result};
+use crate::tracker::QueryTrackingBehavior;
 
 static DRIVERS_INIT: Once = Once::new();
 
@@ -106,6 +107,7 @@ pub struct DbContextOptions {
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout_secs: u64,
+    pub query_tracking_behavior: QueryTrackingBehavior,
 }
 
 impl Default for DbContextOptions {
@@ -115,6 +117,7 @@ impl Default for DbContextOptions {
             max_connections: 10,
             min_connections: 1,
             acquire_timeout_secs: 30,
+            query_tracking_behavior: QueryTrackingBehavior::TrackAll,
         }
     }
 }
@@ -125,6 +128,12 @@ impl DbContextOptions {
             connection_string: connection_string.into(),
             ..Default::default()
         }
+    }
+
+    /// Sets the default [`QueryTrackingBehavior`] for scoped [`crate::DbContext`] instances.
+    pub fn with_query_tracking_behavior(mut self, behavior: QueryTrackingBehavior) -> Self {
+        self.query_tracking_behavior = behavior;
+        self
     }
 }
 

@@ -19,7 +19,7 @@ pub use migration::{
 pub use query::{DbQuery, DbSet};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;
-pub use tracker::{ChangeTracker, EntityState};
+pub use tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
 
 /// Includes the `migration_registry.rs` generated in `OUT_DIR` by `rustnx-data-build`.
 #[macro_export]

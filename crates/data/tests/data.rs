@@ -2,8 +2,8 @@ use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use rustnx_data::{
     ColumnDef, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
-    DbContextOptions, DbPool, Entity, Expr, Migration, MigrationFuture, Migrator, Order, Result,
-    Row, SchemaManager, Table, col,
+    DbContextOptions, DbPool, Entity, EntityState, Expr, Migration, MigrationFuture, Migrator,
+    Order, QueryTrackingBehavior, Result, Row, SchemaManager, Table, col,
 };
 use rustnx_health_checks::{HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt};
 use rustnx_web::{FromServices, Results, WebApplication};
@@ -89,6 +89,7 @@ async fn setup_sqlite_pool() -> DbPool {
         max_connections: 1,
         min_connections: 1,
         acquire_timeout_secs: 5,
+        ..Default::default()
     };
     DbPool::connect(&opts).await.unwrap()
 }
@@ -209,6 +210,7 @@ async fn web_application_resolves_scoped_db_context_and_health_check() {
         max_connections: 1,
         min_connections: 1,
         acquire_timeout_secs: 5,
+        ..Default::default()
     });
     builder
         .services()
@@ -322,4 +324,165 @@ async fn sql_file_migrator_from_dir_status_migrate_and_rollback() {
     assert!(!migrator.status().await.unwrap()[0].applied);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn as_no_tracking_and_find_no_tracking_do_not_attach_entities_to_change_tracker() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let seed = DbContext::new(pool.clone());
+    seed.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "Alice".to_string(),
+        total_cents: 1000,
+    });
+    seed.set::<OrderItem>().add(&OrderItem {
+        id: 2,
+        customer: "Bob".to_string(),
+        total_cents: 2000,
+    });
+    seed.save_changes().await.unwrap();
+
+    let db = DbContext::new(pool.clone());
+    assert_eq!(db.tracked_count(), 0);
+
+    // DbSet::as_no_tracking() and DbQuery::as_no_tracking() leave ChangeTracker empty.
+    let list = db
+        .set::<OrderItem>()
+        .as_no_tracking()
+        .to_list()
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(db.tracked_count(), 0);
+    assert_eq!(db.state_of::<OrderItem>(&1), None);
+    assert_eq!(db.state_of::<OrderItem>(&2), None);
+
+    // DbSet::find_no_tracking() also leaves ChangeTracker empty.
+    let found = db
+        .set::<OrderItem>()
+        .find_no_tracking(1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.customer, "Alice");
+    assert_eq!(db.tracked_count(), 0);
+    assert_eq!(db.state_of::<OrderItem>(&1), None);
+
+    // Tracked query / find() attaches entities as Unchanged.
+    let tracked = db.set::<OrderItem>().find(1).await.unwrap().unwrap();
+    assert_eq!(tracked.id, 1);
+    assert_eq!(db.tracked_count(), 1);
+    assert_eq!(db.state_of::<OrderItem>(&1), Some(EntityState::Unchanged));
+}
+
+#[tokio::test]
+async fn query_tracking_behavior_no_tracking_disables_default_tracking_and_as_tracking_overrides() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)]);
+    migrator.migrate().await.unwrap();
+
+    let seed = DbContext::new(pool.clone());
+    seed.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "Alice".to_string(),
+        total_cents: 1000,
+    });
+    seed.save_changes().await.unwrap();
+
+    // Direct DbContext configured with NoTracking
+    let db = DbContext::new(pool.clone())
+        .with_query_tracking_behavior(QueryTrackingBehavior::NoTracking);
+    assert_eq!(
+        db.query_tracking_behavior(),
+        QueryTrackingBehavior::NoTracking
+    );
+
+    let items = db.set::<OrderItem>().to_list().await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(db.tracked_count(), 0);
+
+    assert!(db.set::<OrderItem>().find(1).await.unwrap().is_some());
+    assert_eq!(db.tracked_count(), 0);
+
+    // .as_tracking() overrides context-level NoTracking per query
+    let tracked = db.set::<OrderItem>().as_tracking().to_list().await.unwrap();
+    assert_eq!(tracked.len(), 1);
+    assert_eq!(db.tracked_count(), 1);
+    assert_eq!(db.state_of::<OrderItem>(&1), Some(EntityState::Unchanged));
+}
+
+#[tokio::test]
+async fn di_applies_db_context_options_query_tracking_behavior() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_db_context(
+        DbContextOptions {
+            connection_string: "sqlite::memory:".to_string(),
+            max_connections: 1,
+            min_connections: 1,
+            acquire_timeout_secs: 5,
+            ..Default::default()
+        }
+        .with_query_tracking_behavior(QueryTrackingBehavior::NoTracking),
+    );
+
+    let mut app = builder.build();
+    {
+        let pool = app.services().get::<DbPool>().unwrap();
+        let migrator = Migrator::new((*pool).clone(), vec![Box::new(CreateOrdersTable)]);
+        migrator.migrate().await.unwrap();
+
+        let seed = DbContext::new((*pool).clone());
+        seed.set::<OrderItem>().add(&OrderItem {
+            id: 7,
+            customer: "DIUser".to_string(),
+            total_cents: 500,
+        });
+        seed.save_changes().await.unwrap();
+    }
+
+    app.map_get(
+        "/orders",
+        |FromServices(db): FromServices<DbContext>| async move {
+            let items = db.set::<OrderItem>().to_list().await.unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(
+                db.query_tracking_behavior(),
+                QueryTrackingBehavior::NoTracking
+            );
+            assert_eq!(db.tracked_count(), 0);
+
+            let tracked = db.set::<OrderItem>().as_tracking().to_list().await.unwrap();
+            assert_eq!(tracked.len(), 1);
+            assert_eq!(db.tracked_count(), 1);
+            Results::ok()
+        },
+    )
+    .unwrap();
+
+    let res = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/orders")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[test]
+fn query_tracking_behavior_deserializes_snake_and_pascal_case() {
+    let snake_no: QueryTrackingBehavior = serde_json::from_str(r#""no_tracking""#).unwrap();
+    let pascal_no: QueryTrackingBehavior = serde_json::from_str(r#""NoTracking""#).unwrap();
+    let snake_all: QueryTrackingBehavior = serde_json::from_str(r#""track_all""#).unwrap();
+    let pascal_all: QueryTrackingBehavior = serde_json::from_str(r#""TrackAll""#).unwrap();
+
+    assert_eq!(snake_no, QueryTrackingBehavior::NoTracking);
+    assert_eq!(pascal_no, QueryTrackingBehavior::NoTracking);
+    assert_eq!(snake_all, QueryTrackingBehavior::TrackAll);
+    assert_eq!(pascal_all, QueryTrackingBehavior::TrackAll);
 }

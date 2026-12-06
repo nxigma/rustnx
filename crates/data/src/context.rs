@@ -6,12 +6,13 @@ use crate::backend::{DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
 use crate::query::DbSet;
-use crate::tracker::ChangeTracker;
+use crate::tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
 
 /// EF Core-like unit of work managing [`DbSet`] access, [`ChangeTracker`], and transactional [`DbContext::save_changes`].
 pub struct DbContext {
     pool: DbPool,
     tracker: Mutex<ChangeTracker>,
+    query_tracking_behavior: QueryTrackingBehavior,
 }
 
 impl DbContext {
@@ -20,7 +21,24 @@ impl DbContext {
         Self {
             pool,
             tracker: Mutex::new(ChangeTracker::new()),
+            query_tracking_behavior: QueryTrackingBehavior::TrackAll,
         }
+    }
+
+    /// Sets the default [`QueryTrackingBehavior`] for queries started from this context.
+    pub fn with_query_tracking_behavior(mut self, behavior: QueryTrackingBehavior) -> Self {
+        self.query_tracking_behavior = behavior;
+        self
+    }
+
+    /// Returns the default [`QueryTrackingBehavior`] for this context.
+    pub fn query_tracking_behavior(&self) -> QueryTrackingBehavior {
+        self.query_tracking_behavior
+    }
+
+    /// Updates the default [`QueryTrackingBehavior`] for this context.
+    pub fn set_query_tracking_behavior(&mut self, behavior: QueryTrackingBehavior) {
+        self.query_tracking_behavior = behavior;
     }
 
     /// Returns the underlying [`DbPool`].
@@ -30,7 +48,27 @@ impl DbContext {
 
     /// Returns a [`DbSet`] for entity type `E`.
     pub fn set<E: Entity>(&self) -> DbSet<'_, E> {
-        DbSet::new(&self.pool, &self.tracker)
+        DbSet::new(
+            &self.pool,
+            &self.tracker,
+            self.query_tracking_behavior == QueryTrackingBehavior::TrackAll,
+        )
+    }
+
+    /// Returns the total number of entities currently tracked in the [`ChangeTracker`].
+    pub fn tracked_count(&self) -> usize {
+        self.tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .tracked_count()
+    }
+
+    /// Returns the tracked [`EntityState`] for entity `E` with primary key `key`, if tracked.
+    pub fn state_of<E: Entity>(&self, key: &E::Key) -> Option<EntityState> {
+        self.tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .state_of::<E>(key)
     }
 
     /// Returns the number of tracked pending (`Added` / `Modified` / `Deleted`) changes.
@@ -125,6 +163,8 @@ fn register_pool_and_context(services: &mut ServiceCollection) {
 
     services.add_scoped(|ctx| {
         let pool = ctx.get::<DbPool>()?;
-        Ok(DbContext::new((*pool).clone()))
+        let options = ctx.get::<Options<DbContextOptions>>()?;
+        Ok(DbContext::new((*pool).clone())
+            .with_query_tracking_behavior(options.query_tracking_behavior))
     });
 }

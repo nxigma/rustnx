@@ -13,14 +13,20 @@ use crate::tracker::ChangeTracker;
 pub struct DbSet<'a, E: Entity> {
     pool: &'a DbPool,
     tracker: &'a Mutex<ChangeTracker>,
+    default_tracking: bool,
     _marker: PhantomData<fn() -> E>,
 }
 
 impl<'a, E: Entity> DbSet<'a, E> {
-    pub(crate) fn new(pool: &'a DbPool, tracker: &'a Mutex<ChangeTracker>) -> Self {
+    pub(crate) fn new(
+        pool: &'a DbPool,
+        tracker: &'a Mutex<ChangeTracker>,
+        default_tracking: bool,
+    ) -> Self {
         Self {
             pool,
             tracker,
+            default_tracking,
             _marker: PhantomData,
         }
     }
@@ -36,9 +42,28 @@ impl<'a, E: Entity> DbSet<'a, E> {
             pool: self.pool,
             tracker: self.tracker,
             select,
-            tracking: true,
+            tracking: self.default_tracking,
             _marker: PhantomData,
         }
+    }
+
+    /// Starts a fluent query over `E` with change tracking disabled.
+    pub fn as_no_tracking(&self) -> DbQuery<'a, E> {
+        self.query().as_no_tracking()
+    }
+
+    /// Starts a fluent query over `E` with change tracking enabled.
+    pub fn as_tracking(&self) -> DbQuery<'a, E> {
+        self.query().as_tracking()
+    }
+
+    /// Finds an entity by primary key without attaching it to [`ChangeTracker`].
+    pub async fn find_no_tracking(&self, key: E::Key) -> Result<Option<E>> {
+        self.query()
+            .as_no_tracking()
+            .filter(Expr::col(col(E::KEY_COLUMN)).eq(E::key_value(&key)))
+            .first_or_default()
+            .await
     }
 
     /// Finds an entity by primary key and attaches it to the change tracker if found.
@@ -129,6 +154,12 @@ impl<'a, E: Entity> DbQuery<'a, E> {
     /// Disables attaching loaded entities to [`ChangeTracker`].
     pub fn as_no_tracking(mut self) -> Self {
         self.tracking = false;
+        self
+    }
+
+    /// Enables attaching loaded entities to [`ChangeTracker`].
+    pub fn as_tracking(mut self) -> Self {
+        self.tracking = true;
         self
     }
 

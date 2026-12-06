@@ -28,6 +28,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 ## Querying & Change Tracking
 
 - **Querying**: `db.set::<E>().find(id).await?`, `db.set::<E>().to_list().await?`, or fluent `db.set::<E>().query().filter(...).order_by(...).skip(...).take(...).as_no_tracking().to_list().await?`.
+- **No-Tracking Shortcuts & Context Default**: Call `db.set::<E>().as_no_tracking()`, `db.set::<E>().find_no_tracking(id)`, or configure `DbContextOptions::with_query_tracking_behavior(QueryTrackingBehavior::NoTracking)` (or `DbContext::with_query_tracking_behavior`) for read-heavy contexts, overriding per query with `.as_tracking()`.
 - **Unit of Work**: `add`, `update`, `remove`, and `remove_by_key` record `Added`, `Modified`, and `Deleted` states in `ChangeTracker`. `db.save_changes().await?` executes all pending statements inside a single SQL transaction, rolling back automatically on any error.
 
 ## Migrations & Health Checks

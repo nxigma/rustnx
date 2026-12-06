@@ -3,9 +3,23 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use sea_query::{Expr, Query, SimpleExpr, Values as SeaValues};
+use serde::Deserialize;
 
 use crate::backend::DbBackend;
 use crate::entity::{Entity, col};
+
+/// Default change-tracking behavior for queries executed against a [`crate::DbContext`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryTrackingBehavior {
+    /// Attach loaded entities to [`ChangeTracker`] as `Unchanged` (the default).
+    #[default]
+    #[serde(alias = "TrackAll")]
+    TrackAll,
+    /// Do not attach loaded entities to [`ChangeTracker`] unless `.as_tracking()` is called.
+    #[serde(alias = "NoTracking")]
+    NoTracking,
+}
 
 /// Tracking state of an entity inside [`ChangeTracker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +205,10 @@ impl ChangeTracker {
             .values()
             .filter(|e| e.state() != EntityState::Unchanged)
             .count()
+    }
+
+    pub fn tracked_count(&self) -> usize {
+        self.entries.len()
     }
 
     pub fn clear(&mut self) {
