@@ -48,8 +48,9 @@ rustnx ref remove domain --project orders-api
 
 rustnx db add create_orders
 rustnx db status
-rustnx db migrate
-rustnx db rollback
+rustnx db migrate --dry-run
+rustnx db migrate --lock-timeout 30 --statement-timeout 60 --ddl-lock-timeout 5
+rustnx db rollback --steps 1
 ```
 
 ## Behavior
@@ -60,4 +61,4 @@ rustnx db rollback
 - `graph` reads the resolved Cargo dependency graph and prints the topological build order (`--json` for tooling).
 - `workspace` initializes (`init`), lists (`list`), adds (`add`), and removes (`remove`) workspace members using `toml_edit`, respecting existing member globs such as `crates/*`.
 - `ref` adds, removes, and lists inter-crate path dependencies in `Cargo.toml` and rejects changes that would introduce a dependency cycle.
-- `db` scaffolds timestamped `.up.sql` / `.down.sql` migrations (`add`) and runs `status`, `migrate`, and `rollback` using `--connection` or `Database:ConnectionString` from `appsettings.json`.
+- `db` scaffolds non-overwriting timestamped `.up.sql` / `.down.sql` migrations (`add`) and runs `status` (including `[checksum mismatch]` and `[missing]`), `migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`) using `--connection` or `Database:ConnectionString` from `appsettings.json`.

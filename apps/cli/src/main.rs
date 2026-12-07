@@ -255,6 +255,12 @@ enum DbCommand {
         /// Timeout in seconds to wait for the database migration lock
         #[arg(long, default_value_t = 30, value_name = "SECS")]
         lock_timeout: u64,
+        /// Optional timeout in seconds for each migration step execution
+        #[arg(long, value_name = "SECS")]
+        statement_timeout: Option<u64>,
+        /// Optional timeout in seconds for DDL table lock acquisition (Postgres/MySQL)
+        #[arg(long, value_name = "SECS")]
+        ddl_lock_timeout: Option<u64>,
         /// Optional custom lock key namespace for PostgreSQL/MySQL advisory locks
         #[arg(long, value_name = "KEY")]
         lock_key: Option<String>,
@@ -285,6 +291,12 @@ enum DbCommand {
         /// Timeout in seconds to wait for the database migration lock
         #[arg(long, default_value_t = 30, value_name = "SECS")]
         lock_timeout: u64,
+        /// Optional timeout in seconds for each migration step execution
+        #[arg(long, value_name = "SECS")]
+        statement_timeout: Option<u64>,
+        /// Optional timeout in seconds for DDL table lock acquisition (Postgres/MySQL)
+        #[arg(long, value_name = "SECS")]
+        ddl_lock_timeout: Option<u64>,
         /// Optional custom lock key namespace for PostgreSQL/MySQL advisory locks
         #[arg(long, value_name = "KEY")]
         lock_key: Option<String>,
@@ -822,6 +834,8 @@ fn run_db(args: DbArgs) -> Result<i32> {
             dir,
             connection,
             lock_timeout,
+            statement_timeout,
+            ddl_lock_timeout,
             lock_key,
             dry_run,
             allow_out_of_order,
@@ -835,10 +849,16 @@ fn run_db(args: DbArgs) -> Result<i32> {
                 let pool =
                     rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
                 let mut migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
-                migrator = configure_migrator_lock(migrator, lock_timeout, lock_key)
-                    .with_allow_out_of_order(allow_out_of_order)
-                    .with_allow_missing_applied(allow_missing_applied)
-                    .with_verify_checksums(!no_verify_checksums);
+                migrator = configure_migrator_options(
+                    migrator,
+                    lock_timeout,
+                    statement_timeout,
+                    ddl_lock_timeout,
+                    lock_key,
+                )
+                .with_allow_out_of_order(allow_out_of_order)
+                .with_allow_missing_applied(allow_missing_applied)
+                .with_verify_checksums(!no_verify_checksums);
 
                 if dry_run {
                     let pending = migrator.plan_migrate().await?;
@@ -867,6 +887,8 @@ fn run_db(args: DbArgs) -> Result<i32> {
             connection,
             steps,
             lock_timeout,
+            statement_timeout,
+            ddl_lock_timeout,
             lock_key,
         } => {
             let migrations_dir = resolve_path(&cwd, dir);
@@ -879,9 +901,11 @@ fn run_db(args: DbArgs) -> Result<i32> {
             rt.block_on(async move {
                 let pool =
                     rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = configure_migrator_lock(
+                let migrator = configure_migrator_options(
                     rustnx_data::Migrator::from_dir(pool, &migrations_dir)?,
                     lock_timeout,
+                    statement_timeout,
+                    ddl_lock_timeout,
                     lock_key,
                 );
                 let mut rolled_back_count = 0usize;
@@ -928,12 +952,20 @@ fn run_db(args: DbArgs) -> Result<i32> {
     }
 }
 
-fn configure_migrator_lock(
+fn configure_migrator_options(
     mut migrator: rustnx_data::Migrator,
     lock_timeout_secs: u64,
+    statement_timeout_secs: Option<u64>,
+    ddl_lock_timeout_secs: Option<u64>,
     lock_key: Option<String>,
 ) -> rustnx_data::Migrator {
     migrator = migrator.with_lock_timeout(std::time::Duration::from_secs(lock_timeout_secs));
+    if let Some(secs) = statement_timeout_secs {
+        migrator = migrator.with_statement_timeout(std::time::Duration::from_secs(secs));
+    }
+    if let Some(secs) = ddl_lock_timeout_secs {
+        migrator = migrator.with_ddl_lock_timeout(std::time::Duration::from_secs(secs));
+    }
     if let Some(key) = lock_key {
         migrator = migrator.with_lock_key(key);
     }

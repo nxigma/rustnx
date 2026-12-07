@@ -1372,3 +1372,127 @@ async fn migrator_status_detailed_and_plan_migrate_report_states_and_dry_run() {
     assert_eq!(missing_status[1].id, "001_items");
     assert_eq!(missing_status[1].state, MigrationState::Missing);
 }
+
+#[tokio::test]
+async fn migrator_supports_non_transactional_migration_for_vacuum() {
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(CreateOrdersTable),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "20261207_002_vacuum",
+                "-- rustnx:no-transaction\nVACUUM;",
+                None,
+            )),
+        ],
+    );
+    let applied = migrator.migrate().await.unwrap();
+    assert_eq!(
+        applied,
+        vec!["20261203_001_create_orders", "20261207_002_vacuum"]
+    );
+    assert_eq!(migrator.applied_migrations().await.unwrap(), applied);
+}
+
+#[tokio::test]
+async fn migrator_enforces_statement_timeout_and_rolls_back_atomically() {
+    use std::time::Duration;
+
+    struct SlowMigration;
+
+    impl Migration for SlowMigration {
+        fn id(&self) -> &str {
+            "20261207_001_slow"
+        }
+
+        fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema
+                    .execute("CREATE TABLE slow_items (id INTEGER PRIMARY KEY)")
+                    .await?;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok(())
+            })
+        }
+
+        fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema.execute("DROP TABLE IF EXISTS slow_items").await?;
+                Ok(())
+            })
+        }
+    }
+
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(pool.clone(), vec![Box::new(SlowMigration)])
+        .with_statement_timeout(Duration::from_millis(50));
+
+    match migrator.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(
+            msg.contains("statement timeout"),
+            "expected statement timeout error, got: {msg}"
+        ),
+        other => panic!("expected statement timeout Migration error, got: {other:?}"),
+    }
+
+    assert!(
+        pool.execute_raw("SELECT COUNT(*) FROM slow_items")
+            .await
+            .is_err()
+    );
+    assert!(migrator.applied_migrations().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn migrator_defers_sqlite_foreign_keys_when_enabled() {
+    let seed_sql = "CREATE TABLE parents (id INTEGER PRIMARY KEY);
+         CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parents(id));
+         INSERT INTO parents (id) VALUES (1);
+         INSERT INTO children (id, parent_id) VALUES (10, 1);";
+    let rebuild_parent_sql =
+        "DELETE FROM parents WHERE id = 1; INSERT INTO parents (id) VALUES (1);";
+
+    // Without defer_foreign_keys, deleting referenced parent immediately fails.
+    let pool_strict = setup_sqlite_pool().await;
+    pool_strict
+        .execute_raw("PRAGMA foreign_keys = ON;")
+        .await
+        .unwrap();
+    pool_strict.execute_raw(seed_sql).await.unwrap();
+    let strict_mig = Migrator::new(
+        pool_strict,
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "001_rebuild_parent",
+            rebuild_parent_sql,
+            None,
+        ))],
+    );
+    assert!(strict_mig.migrate().await.is_err());
+
+    // With `-- rustnx:defer-foreign-keys`, SQLite runs `PRAGMA defer_foreign_keys = ON` inside the step transaction.
+    let pool_deferred = setup_sqlite_pool().await;
+    pool_deferred
+        .execute_raw("PRAGMA foreign_keys = ON;")
+        .await
+        .unwrap();
+    pool_deferred.execute_raw(seed_sql).await.unwrap();
+    let deferred_mig = Migrator::new(
+        pool_deferred.clone(),
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "001_rebuild_parent",
+            format!("-- rustnx:defer-foreign-keys\n{rebuild_parent_sql}"),
+            None,
+        ))],
+    );
+    assert_eq!(
+        deferred_mig.migrate().await.unwrap(),
+        vec!["001_rebuild_parent"]
+    );
+    assert!(
+        pool_deferred
+            .execute_raw("DELETE FROM parents WHERE id = 1")
+            .await
+            .is_err()
+    );
+}

@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::future::Future;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sea_query::{
@@ -98,6 +100,91 @@ fn is_sqlite_busy_error(err: &sqlx::Error) -> bool {
     }
     let msg = err.to_string().to_ascii_lowercase();
     msg.contains("database is locked") || msg.contains("database table is locked")
+}
+
+fn sql_has_directive(sql: &str, directive: &str) -> bool {
+    for line in sql.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(comment) = trimmed.strip_prefix("--") else {
+            break;
+        };
+        if comment.trim().eq_ignore_ascii_case(directive) {
+            return true;
+        }
+    }
+    false
+}
+
+fn pg_set_timeout_sql(setting: &str, timeout: Duration, local: bool) -> String {
+    let ms = if timeout.is_zero() {
+        0
+    } else {
+        timeout.as_millis().max(1).min(i32::MAX as u128)
+    };
+    let scope = if local { "LOCAL" } else { "SESSION" };
+    format!("SET {scope} {setting} = '{ms}ms'")
+}
+
+fn pg_reset_timeout_sql(setting: &str) -> String {
+    format!("RESET {setting}")
+}
+
+fn mysql_set_lock_wait_timeout_sql(timeout: Duration) -> String {
+    let secs = if timeout.is_zero() {
+        1
+    } else {
+        timeout.as_secs().clamp(1, 31_536_000)
+    };
+    format!("SET SESSION lock_wait_timeout = {secs}")
+}
+
+fn mysql_set_max_execution_time_sql(timeout: Duration) -> String {
+    let ms = if timeout.is_zero() {
+        0
+    } else {
+        timeout.as_millis().max(1).min(u32::MAX as u128)
+    };
+    format!("SET SESSION max_execution_time = {ms}")
+}
+
+async fn sqlite_begin_immediate(conn: &mut PoolConnection<Any>, timeout: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match (&mut *conn).execute("BEGIN IMMEDIATE").await {
+            Ok(_) => return Ok(()),
+            Err(err) if is_sqlite_busy_error(&err) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(DataError::Migration(format!(
+                        "timed out after {}ms acquiring sqlite migration lock: {err}",
+                        timeout.as_millis()
+                    )));
+                }
+                tokio::time::sleep(LOCK_POLL_INTERVAL).await;
+            }
+            Err(err) => return Err(DataError::Database(err)),
+        }
+    }
+}
+
+fn write_new_file(path: &Path, contents: &str) -> Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                DataError::Migration(format!("migration file already exists: {}", path.display()))
+            } else {
+                DataError::Migration(format!("failed to create {}: {err}", path.display()))
+            }
+        })?;
+    file.write_all(contents.as_bytes()).map_err(|err| {
+        DataError::Migration(format!("failed to write {}: {err}", path.display()))
+    })?;
+    Ok(())
 }
 
 fn history_table_create_stmt() -> TableCreateStatement {
@@ -258,11 +345,30 @@ impl<'a> SchemaManager<'a> {
     pub async fn execute(&self, sql: &str) -> Result<u64> {
         self.execute_sql(sql).await
     }
+
+    /// Defers foreign key constraint checks until commit within the active migration transaction.
+    ///
+    /// On SQLite, toggling `PRAGMA foreign_keys` inside a transaction has no effect; use
+    /// `PRAGMA defer_foreign_keys = ON` (invoked by this method) instead.
+    pub async fn defer_foreign_keys(&self) -> Result<()> {
+        match self.pool().backend() {
+            DbBackend::Sqlite => {
+                self.execute_sql("PRAGMA defer_foreign_keys = ON").await?;
+            }
+            DbBackend::Postgres => {
+                self.execute_sql("SET CONSTRAINTS ALL DEFERRED").await?;
+            }
+            DbBackend::Mysql => {}
+        }
+        Ok(())
+    }
 }
 
 struct MigrationLock {
     backend: DbBackend,
     lock_key: Option<String>,
+    sqlite_in_tx: AtomicBool,
+    force_close_on_release: AtomicBool,
     conn: Arc<AsyncMutex<Option<PoolConnection<Any>>>>,
 }
 
@@ -273,25 +379,12 @@ impl MigrationLock {
         let deadline = tokio::time::Instant::now() + timeout;
 
         match backend {
-            DbBackend::Sqlite => loop {
-                match (&mut *conn).execute("BEGIN IMMEDIATE").await {
-                    Ok(_) => break,
-                    Err(err) if is_sqlite_busy_error(&err) => {
-                        if tokio::time::Instant::now() >= deadline {
-                            let _ = conn.close().await;
-                            return Err(DataError::Migration(format!(
-                                "timed out after {}ms acquiring sqlite migration lock: {err}",
-                                timeout.as_millis()
-                            )));
-                        }
-                        tokio::time::sleep(LOCK_POLL_INTERVAL).await;
-                    }
-                    Err(err) => {
-                        let _ = conn.close().await;
-                        return Err(DataError::Database(err));
-                    }
+            DbBackend::Sqlite => {
+                if let Err(err) = sqlite_begin_immediate(&mut conn, timeout).await {
+                    let _ = conn.close().await;
+                    return Err(err);
                 }
-            },
+            }
             DbBackend::Postgres => {
                 let try_sql = pg_try_lock_sql(lock_key);
                 loop {
@@ -360,8 +453,119 @@ impl MigrationLock {
         Ok(Self {
             backend,
             lock_key: lock_key.map(ToOwned::to_owned),
+            sqlite_in_tx: AtomicBool::new(backend == DbBackend::Sqlite),
+            force_close_on_release: AtomicBool::new(false),
             conn: Arc::new(AsyncMutex::new(Some(conn))),
         })
+    }
+
+    async fn pause_sqlite_tx_for_non_transactional(&self) -> Result<()> {
+        if self.backend != DbBackend::Sqlite || !self.sqlite_in_tx.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
+        (&mut **conn).execute("COMMIT").await?;
+        self.sqlite_in_tx.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn resume_sqlite_tx(&self, timeout: Duration) -> Result<()> {
+        if self.backend != DbBackend::Sqlite || self.sqlite_in_tx.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
+        sqlite_begin_immediate(conn, timeout).await?;
+        self.sqlite_in_tx.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn apply_step_timeouts(
+        &self,
+        transactional: bool,
+        ddl_lock_timeout: Option<Duration>,
+        statement_timeout: Option<Duration>,
+    ) -> Result<()> {
+        match self.backend {
+            DbBackend::Sqlite => Ok(()),
+            DbBackend::Postgres => {
+                let local = transactional;
+                if let Some(t) = ddl_lock_timeout {
+                    self.execute_raw(&pg_set_timeout_sql("lock_timeout", t, local))
+                        .await?;
+                }
+                if let Some(t) = statement_timeout {
+                    self.execute_raw(&pg_set_timeout_sql("statement_timeout", t, local))
+                        .await?;
+                }
+                Ok(())
+            }
+            DbBackend::Mysql => {
+                if let Some(t) = ddl_lock_timeout {
+                    self.execute_raw(&mysql_set_lock_wait_timeout_sql(t))
+                        .await?;
+                }
+                if let Some(t) = statement_timeout {
+                    self.execute_raw(&mysql_set_max_execution_time_sql(t))
+                        .await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn reset_session_timeouts(
+        &self,
+        transactional: bool,
+        ddl_lock_timeout: Option<Duration>,
+        statement_timeout: Option<Duration>,
+    ) {
+        match self.backend {
+            DbBackend::Sqlite => {}
+            DbBackend::Postgres => {
+                if !transactional {
+                    if ddl_lock_timeout.is_some()
+                        && let Err(err) = self
+                            .execute_raw(&pg_reset_timeout_sql("lock_timeout"))
+                            .await
+                    {
+                        tracing::warn!(error = %err, "failed to reset postgres lock_timeout; will close connection");
+                        self.force_close_on_release.store(true, Ordering::SeqCst);
+                    }
+                    if statement_timeout.is_some()
+                        && let Err(err) = self
+                            .execute_raw(&pg_reset_timeout_sql("statement_timeout"))
+                            .await
+                    {
+                        tracing::warn!(error = %err, "failed to reset postgres statement_timeout; will close connection");
+                        self.force_close_on_release.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            DbBackend::Mysql => {
+                if ddl_lock_timeout.is_some()
+                    && let Err(err) = self
+                        .execute_raw("SET SESSION lock_wait_timeout = DEFAULT")
+                        .await
+                {
+                    tracing::warn!(error = %err, "failed to reset mysql lock_wait_timeout; will close connection");
+                    self.force_close_on_release.store(true, Ordering::SeqCst);
+                }
+                if statement_timeout.is_some()
+                    && let Err(err) = self
+                        .execute_raw("SET SESSION max_execution_time = DEFAULT")
+                        .await
+                {
+                    tracing::warn!(error = %err, "failed to reset mysql max_execution_time; will close connection");
+                    self.force_close_on_release.store(true, Ordering::SeqCst);
+                }
+            }
+        }
     }
 
     fn schema_manager<'a>(&'a self, pool: &'a DbPool) -> SchemaManager<'a> {
@@ -450,14 +654,19 @@ impl MigrationLock {
 
         let release_res: Result<()> = match self.backend {
             DbBackend::Sqlite => {
-                let sql = if commit_sqlite { "COMMIT" } else { "ROLLBACK" };
-                if let Err(err) = (&mut **conn).execute(sql).await {
-                    if commit_sqlite {
-                        let _ = (&mut **conn).execute("ROLLBACK").await;
-                    }
-                    Err(DataError::Database(err))
-                } else {
+                if !self.sqlite_in_tx.load(Ordering::SeqCst) {
                     Ok(())
+                } else {
+                    let sql = if commit_sqlite { "COMMIT" } else { "ROLLBACK" };
+                    if let Err(err) = (&mut **conn).execute(sql).await {
+                        if commit_sqlite {
+                            let _ = (&mut **conn).execute("ROLLBACK").await;
+                        }
+                        Err(DataError::Database(err))
+                    } else {
+                        self.sqlite_in_tx.store(false, Ordering::SeqCst);
+                        Ok(())
+                    }
                 }
             }
             DbBackend::Postgres => {
@@ -520,14 +729,12 @@ impl MigrationLock {
 
         let conn = guard.take();
         drop(guard);
-        if let Err(err) = release_res {
+        if release_res.is_err() || self.force_close_on_release.load(Ordering::SeqCst) {
             if let Some(conn) = conn {
                 let _ = conn.close().await;
             }
-            return Err(err);
         }
-
-        Ok(())
+        release_res
     }
 }
 
@@ -563,6 +770,20 @@ pub trait Migration: Send + Sync {
         None
     }
 
+    /// Whether [`Migrator`] wraps this migration inside a transaction (`true` by default).
+    ///
+    /// Return `false` for operations disallowed inside transactions (such as PostgreSQL
+    /// `CREATE INDEX CONCURRENTLY` or `VACUUM`).
+    fn transactional(&self) -> bool {
+        true
+    }
+
+    /// Whether [`Migrator`] enables deferred foreign keys (`PRAGMA defer_foreign_keys = ON` on
+    /// SQLite, `SET CONSTRAINTS ALL DEFERRED` on PostgreSQL) inside a transactional migration.
+    fn defer_foreign_keys(&self) -> bool {
+        false
+    }
+
     /// Applies the migration.
     fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a>;
 
@@ -575,6 +796,8 @@ pub struct Migrator {
     pool: DbPool,
     migrations: Vec<Box<dyn Migration>>,
     lock_timeout: Duration,
+    statement_timeout: Option<Duration>,
+    ddl_lock_timeout: Option<Duration>,
     lock_key: Option<String>,
     verify_checksums: bool,
     allow_out_of_order: bool,
@@ -587,6 +810,8 @@ impl Migrator {
             pool,
             migrations,
             lock_timeout: DEFAULT_LOCK_TIMEOUT,
+            statement_timeout: None,
+            ddl_lock_timeout: None,
             lock_key: None,
             verify_checksums: true,
             allow_out_of_order: false,
@@ -604,6 +829,30 @@ impl Migrator {
     /// Returns the configured database migration lock acquisition timeout.
     pub fn lock_timeout(&self) -> Duration {
         self.lock_timeout
+    }
+
+    /// Configures a per-migration execution timeout (`tokio::time::timeout` plus PostgreSQL
+    /// `statement_timeout` / MySQL `max_execution_time`).
+    pub fn with_statement_timeout(mut self, timeout: Duration) -> Self {
+        self.statement_timeout = Some(timeout);
+        self
+    }
+
+    /// Returns the configured migration statement timeout, if any.
+    pub fn statement_timeout(&self) -> Option<Duration> {
+        self.statement_timeout
+    }
+
+    /// Configures how long DDL statements wait for table locks (PostgreSQL `lock_timeout` /
+    /// MySQL `lock_wait_timeout`) so migrations fail fast instead of queueing production traffic.
+    pub fn with_ddl_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.ddl_lock_timeout = Some(timeout);
+        self
+    }
+
+    /// Returns the configured DDL table lock timeout, if any.
+    pub fn ddl_lock_timeout(&self) -> Option<Duration> {
+        self.ddl_lock_timeout
     }
 
     /// Configures an optional custom lock key namespace for PostgreSQL/MySQL advisory locks.
@@ -806,15 +1055,55 @@ impl Migrator {
                     continue;
                 }
 
+                let transactional = migration.transactional();
+                let defer_fks = migration.defer_foreign_keys();
                 let step_name = format!("rustnx_mig_{idx}");
-                lock.begin_step(&step_name).await?;
-                tracing::info!(migration = %id, "applying migration");
-
                 let checksum = migration.checksum().unwrap_or_default();
+
+                if transactional {
+                    lock.begin_step(&step_name).await?;
+                } else {
+                    lock.pause_sqlite_tx_for_non_transactional().await?;
+                }
+
+                tracing::info!(migration = %id, transactional, "applying migration");
+
                 let step_res: Result<i64> = async {
+                    lock.apply_step_timeouts(
+                        transactional,
+                        self.ddl_lock_timeout,
+                        self.statement_timeout,
+                    )
+                    .await?;
+                    if transactional && defer_fks {
+                        schema.defer_foreign_keys().await?;
+                    }
+
                     let started = tokio::time::Instant::now();
-                    migration.up(&schema).await?;
+                    if let Some(stmt_timeout) = self.statement_timeout {
+                        tokio::time::timeout(stmt_timeout, migration.up(&schema))
+                            .await
+                            .map_err(|_| {
+                                DataError::Migration(format!(
+                                    "migration '{id}' exceeded statement timeout of {}ms",
+                                    stmt_timeout.as_millis()
+                                ))
+                            })??;
+                    } else {
+                        migration.up(&schema).await?;
+                    }
                     let execution_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+
+                    if !transactional {
+                        lock.reset_session_timeouts(
+                            false,
+                            self.ddl_lock_timeout,
+                            self.statement_timeout,
+                        )
+                        .await;
+                        lock.resume_sqlite_tx(self.lock_timeout).await?;
+                    }
+
                     let applied_at = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -843,16 +1132,30 @@ impl Migrator {
 
                 match step_res {
                     Ok(execution_ms) => {
-                        if let Err(err) = lock.commit_step(&step_name).await {
-                            if let Err(rb_err) = lock.rollback_step(&step_name).await {
-                                tracing::warn!(
-                                    step = %step_name,
-                                    error = %rb_err,
-                                    "failed to roll back migration step after commit failure"
-                                );
-                                sqlite_commit_on_release = false;
+                        if transactional {
+                            if let Err(err) = lock.commit_step(&step_name).await {
+                                if let Err(rb_err) = lock.rollback_step(&step_name).await {
+                                    tracing::warn!(
+                                        step = %step_name,
+                                        error = %rb_err,
+                                        "failed to roll back migration step after commit failure"
+                                    );
+                                    sqlite_commit_on_release = false;
+                                }
+                                lock.reset_session_timeouts(
+                                    true,
+                                    self.ddl_lock_timeout,
+                                    self.statement_timeout,
+                                )
+                                .await;
+                                return Err(err);
                             }
-                            return Err(err);
+                            lock.reset_session_timeouts(
+                                true,
+                                self.ddl_lock_timeout,
+                                self.statement_timeout,
+                            )
+                            .await;
                         }
                         tracing::info!(migration = %id, execution_ms, "applied migration");
                         newly_applied.push(id);
@@ -861,15 +1164,25 @@ impl Migrator {
                         tracing::warn!(
                             migration = %id,
                             error = %err,
-                            "migration failed; rolling back step"
+                            transactional,
+                            "migration failed"
                         );
-                        if let Err(rb_err) = lock.rollback_step(&step_name).await {
-                            tracing::warn!(
-                                step = %step_name,
-                                error = %rb_err,
-                                "failed to roll back migration step"
-                            );
-                            sqlite_commit_on_release = false;
+                        if transactional {
+                            if let Err(rb_err) = lock.rollback_step(&step_name).await {
+                                tracing::warn!(
+                                    step = %step_name,
+                                    error = %rb_err,
+                                    "failed to roll back migration step"
+                                );
+                                sqlite_commit_on_release = false;
+                            }
+                        } else {
+                            lock.reset_session_timeouts(
+                                false,
+                                self.ddl_lock_timeout,
+                                self.statement_timeout,
+                            )
+                            .await;
                         }
                         return Err(err);
                     }
@@ -909,9 +1222,15 @@ impl Migrator {
                 )));
             };
 
+            let transactional = migration.transactional();
+            let defer_fks = migration.defer_foreign_keys();
             let step_name = "rustnx_mig_rollback";
-            lock.begin_step(step_name).await?;
-            tracing::info!(migration = %last_id, "rolling back migration");
+            if transactional {
+                lock.begin_step(step_name).await?;
+            } else {
+                lock.pause_sqlite_tx_for_non_transactional().await?;
+            }
+            tracing::info!(migration = %last_id, transactional, "rolling back migration");
 
             let schema = lock.schema_manager(&self.pool);
             let mut delete = Query::delete();
@@ -921,25 +1240,72 @@ impl Migrator {
             let (sql, values) = self.pool.backend().build_delete(&delete);
 
             let step_res: Result<i64> = async {
+                lock.apply_step_timeouts(
+                    transactional,
+                    self.ddl_lock_timeout,
+                    self.statement_timeout,
+                )
+                .await?;
+                if transactional && defer_fks {
+                    schema.defer_foreign_keys().await?;
+                }
+
                 let started = tokio::time::Instant::now();
-                migration.down(&schema).await?;
+                if let Some(stmt_timeout) = self.statement_timeout {
+                    tokio::time::timeout(stmt_timeout, migration.down(&schema))
+                        .await
+                        .map_err(|_| {
+                            DataError::Migration(format!(
+                                "migration '{last_id}' rollback exceeded statement timeout of {}ms",
+                                stmt_timeout.as_millis()
+                            ))
+                        })??;
+                } else {
+                    migration.down(&schema).await?;
+                }
+                let execution_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+
+                if !transactional {
+                    lock.reset_session_timeouts(
+                        false,
+                        self.ddl_lock_timeout,
+                        self.statement_timeout,
+                    )
+                    .await;
+                    lock.resume_sqlite_tx(self.lock_timeout).await?;
+                }
+
                 lock.execute_bound(&sql, values).await?;
-                Ok(started.elapsed().as_millis().min(i64::MAX as u128) as i64)
+                Ok(execution_ms)
             }
             .await;
 
             match step_res {
                 Ok(execution_ms) => {
-                    if let Err(err) = lock.commit_step(step_name).await {
-                        if let Err(rb_err) = lock.rollback_step(step_name).await {
-                            tracing::warn!(
-                                step = %step_name,
-                                error = %rb_err,
-                                "failed to roll back migration step after commit failure"
-                            );
-                            sqlite_commit_on_release = false;
+                    if transactional {
+                        if let Err(err) = lock.commit_step(step_name).await {
+                            if let Err(rb_err) = lock.rollback_step(step_name).await {
+                                tracing::warn!(
+                                    step = %step_name,
+                                    error = %rb_err,
+                                    "failed to roll back migration step after commit failure"
+                                );
+                                sqlite_commit_on_release = false;
+                            }
+                            lock.reset_session_timeouts(
+                                true,
+                                self.ddl_lock_timeout,
+                                self.statement_timeout,
+                            )
+                            .await;
+                            return Err(err);
                         }
-                        return Err(err);
+                        lock.reset_session_timeouts(
+                            true,
+                            self.ddl_lock_timeout,
+                            self.statement_timeout,
+                        )
+                        .await;
                     }
                     tracing::info!(migration = %last_id, execution_ms, "rolled back migration");
                     Ok(Some(last_id))
@@ -948,15 +1314,25 @@ impl Migrator {
                     tracing::warn!(
                         migration = %last_id,
                         error = %err,
-                        "migration rollback failed; rolling back step"
+                        transactional,
+                        "migration rollback failed"
                     );
-                    if let Err(rb_err) = lock.rollback_step(step_name).await {
-                        tracing::warn!(
-                            step = %step_name,
-                            error = %rb_err,
-                            "failed to roll back migration step"
-                        );
-                        sqlite_commit_on_release = false;
+                    if transactional {
+                        if let Err(rb_err) = lock.rollback_step(step_name).await {
+                            tracing::warn!(
+                                step = %step_name,
+                                error = %rb_err,
+                                "failed to roll back migration step"
+                            );
+                            sqlite_commit_on_release = false;
+                        }
+                    } else {
+                        lock.reset_session_timeouts(
+                            false,
+                            self.ddl_lock_timeout,
+                            self.statement_timeout,
+                        )
+                        .await;
                     }
                     Err(err)
                 }
@@ -1178,6 +1554,22 @@ impl Migration for SqlFileMigration {
         Some(sha256_hex(self.up_sql.as_bytes()))
     }
 
+    fn transactional(&self) -> bool {
+        !sql_has_directive(&self.up_sql, "rustnx:no-transaction")
+            && !self
+                .down_sql
+                .as_deref()
+                .is_some_and(|d| sql_has_directive(d, "rustnx:no-transaction"))
+    }
+
+    fn defer_foreign_keys(&self) -> bool {
+        sql_has_directive(&self.up_sql, "rustnx:defer-foreign-keys")
+            || self
+                .down_sql
+                .as_deref()
+                .is_some_and(|d| sql_has_directive(d, "rustnx:defer-foreign-keys"))
+    }
+
     fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
         Box::pin(async move {
             if !self.up_sql.trim().is_empty() {
@@ -1239,12 +1631,11 @@ pub fn scaffold_sql_migration(dir: impl AsRef<Path>, name: &str) -> Result<(Path
     let up_path = dir.join(format!("{id}.up.sql"));
     let down_path = dir.join(format!("{id}.down.sql"));
 
-    fs::write(&up_path, format!("-- Migration {id} (up)\n")).map_err(|err| {
-        DataError::Migration(format!("failed to write {}: {err}", up_path.display()))
-    })?;
-    fs::write(&down_path, format!("-- Migration {id} (down)\n")).map_err(|err| {
-        DataError::Migration(format!("failed to write {}: {err}", down_path.display()))
-    })?;
+    write_new_file(&up_path, &format!("-- Migration {id} (up)\n"))?;
+    if let Err(err) = write_new_file(&down_path, &format!("-- Migration {id} (down)\n")) {
+        let _ = fs::remove_file(&up_path);
+        return Err(err);
+    }
 
     Ok((up_path, down_path))
 }
@@ -1293,5 +1684,62 @@ mod tests {
         let custom_mysql = mysql_get_lock_sql(Some("evil'); DROP TABLE orders;--"), 15);
         assert!(custom_mysql.contains("COALESCE(DATABASE(), 'default')"));
         assert!(!custom_mysql.contains("DROP TABLE"));
+    }
+
+    #[test]
+    fn sql_directive_parsing_detects_leading_directives_only() {
+        assert!(sql_has_directive(
+            "\n-- comment\n-- rustnx:no-transaction\nCREATE INDEX CONCURRENTLY idx ON t(a);",
+            "rustnx:no-transaction"
+        ));
+        assert!(sql_has_directive(
+            "-- RUSTNX:DEFER-FOREIGN-KEYS\nDELETE FROM parents;",
+            "rustnx:defer-foreign-keys"
+        ));
+        assert!(!sql_has_directive(
+            "CREATE TABLE t (id INT);\n-- rustnx:no-transaction",
+            "rustnx:no-transaction"
+        ));
+    }
+
+    #[test]
+    fn session_timeout_sql_generators_produce_expected_queries() {
+        assert_eq!(
+            pg_set_timeout_sql("lock_timeout", Duration::from_millis(500), true),
+            "SET LOCAL lock_timeout = '500ms'"
+        );
+        assert_eq!(
+            pg_set_timeout_sql("statement_timeout", Duration::from_secs(5), false),
+            "SET SESSION statement_timeout = '5000ms'"
+        );
+        assert_eq!(pg_reset_timeout_sql("lock_timeout"), "RESET lock_timeout");
+        assert_eq!(
+            mysql_set_lock_wait_timeout_sql(Duration::from_secs(3)),
+            "SET SESSION lock_wait_timeout = 3"
+        );
+        assert_eq!(
+            mysql_set_max_execution_time_sql(Duration::from_millis(2500)),
+            "SET SESSION max_execution_time = 2500"
+        );
+    }
+
+    #[test]
+    fn write_new_file_refuses_to_overwrite_existing_file() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustnx_mig_create_new_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("001_test.up.sql");
+
+        write_new_file(&path, "first").unwrap();
+        match write_new_file(&path, "second") {
+            Err(DataError::Migration(msg)) => assert!(msg.contains("already exists")),
+            other => panic!("expected AlreadyExists migration error, got: {other:?}"),
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
