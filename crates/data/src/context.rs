@@ -11,7 +11,9 @@ use crate::backend::{DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
 use crate::query::DbSet;
-use crate::tracker::{ChangeTracker, ChangeTrackerSnapshot, EntityState, QueryTrackingBehavior};
+use crate::tracker::{
+    ChangeTracker, ChangeTrackerSnapshot, EntityState, PendingStatement, QueryTrackingBehavior,
+};
 
 pub(crate) struct ActiveTransaction {
     pub(crate) tx: Transaction<'static, Any>,
@@ -63,6 +65,17 @@ fn validate_savepoint_name(name: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+fn concurrency_conflict_error(state: EntityState, table: &str, key_repr: &str) -> DataError {
+    let op = match state {
+        EntityState::Modified => "update",
+        EntityState::Deleted => "delete",
+        EntityState::Added | EntityState::Unchanged => "write",
+    };
+    DataError::ConcurrencyConflict(format!(
+        "{op} on table '{table}' for key {key_repr} affected 0 rows (entity does not exist or was concurrently modified)",
+    ))
 }
 
 struct UowDropGuard<'a> {
@@ -343,9 +356,27 @@ impl DbContext {
             };
 
             let mut total_affected = 0usize;
-            for (sql, values) in statements {
+            for stmt in statements {
+                let PendingStatement {
+                    sql,
+                    values,
+                    state,
+                    table,
+                    key_repr,
+                } = stmt;
                 match bind_any_query(&sql, values).execute(&mut *active.tx).await {
-                    Ok(res) => total_affected += res.rows_affected() as usize,
+                    Ok(res) => {
+                        let affected = res.rows_affected() as usize;
+                        if matches!(state, EntityState::Modified | EntityState::Deleted)
+                            && affected == 0
+                        {
+                            if let Some(name) = auto_sp {
+                                rollback_savepoint_or_poison(active, &name).await;
+                            }
+                            return Err(concurrency_conflict_error(state, table, &key_repr));
+                        }
+                        total_affected += affected;
+                    }
                     Err(err) => {
                         if let Some(name) = auto_sp {
                             rollback_savepoint_or_poison(active, &name).await;
@@ -379,9 +410,20 @@ impl DbContext {
         let mut tx = self.pool.inner().begin().await?;
         let mut total_affected = 0usize;
 
-        for (sql, values) in statements {
+        for stmt in statements {
+            let PendingStatement {
+                sql,
+                values,
+                state,
+                table,
+                key_repr,
+            } = stmt;
             let res = bind_any_query(&sql, values).execute(&mut *tx).await?;
-            total_affected += res.rows_affected() as usize;
+            let affected = res.rows_affected() as usize;
+            if matches!(state, EntityState::Modified | EntityState::Deleted) && affected == 0 {
+                return Err(concurrency_conflict_error(state, table, &key_repr));
+            }
+            total_affected += affected;
         }
 
         tx.commit().await?;

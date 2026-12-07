@@ -7,7 +7,7 @@ use sqlx::Row;
 use crate::backend::DbPool;
 use crate::context::{SharedActiveTx, fetch_all_bound, fetch_optional_bound};
 use crate::entity::{Entity, col};
-use crate::error::Result;
+use crate::error::{DataError, Result};
 use crate::tracker::ChangeTracker;
 
 /// Typed set of [`Entity`] records within a [`crate::DbContext`].
@@ -48,6 +48,7 @@ impl<'a, E: Entity> DbSet<'a, E> {
             active_tx: self.active_tx,
             select,
             tracking: self.default_tracking,
+            validation_error: None,
             _marker: PhantomData,
         }
     }
@@ -129,7 +130,18 @@ pub struct DbQuery<'a, E: Entity> {
     active_tx: &'a SharedActiveTx,
     select: SelectStatement,
     tracking: bool,
+    validation_error: Option<DataError>,
     _marker: PhantomData<fn() -> E>,
+}
+
+fn validate_mapped_column<E: Entity>(column: &str) -> Result<()> {
+    if E::columns().contains(&column) {
+        return Ok(());
+    }
+    Err(DataError::InvalidEntity(format!(
+        "column '{column}' is not mapped on entity table '{}'",
+        E::TABLE_NAME
+    )))
 }
 
 impl<'a, E: Entity> DbQuery<'a, E> {
@@ -139,10 +151,30 @@ impl<'a, E: Entity> DbQuery<'a, E> {
         self
     }
 
-    /// Adds an `ORDER BY` clause.
+    /// Adds an `ORDER BY` clause for a mapped entity column (`E::columns()`).
+    ///
+    /// If `column` is not part of `E::columns()`, query execution returns
+    /// [`DataError::InvalidEntity`] instead of querying unmapped columns.
     pub fn order_by(mut self, column: &str, order: Order) -> Self {
-        self.select.order_by(col(column), order);
+        match validate_mapped_column::<E>(column) {
+            Ok(()) => {
+                self.select.order_by(col(column), order);
+            }
+            Err(err) => {
+                if self.validation_error.is_none() {
+                    self.validation_error = Some(err);
+                }
+            }
+        }
         self
+    }
+
+    /// Validated `ORDER BY` builder returning [`DataError::InvalidEntity`] immediately if `column`
+    /// is not mapped in `E::columns()`.
+    pub fn try_order_by(mut self, column: &str, order: Order) -> Result<Self> {
+        validate_mapped_column::<E>(column)?;
+        self.select.order_by(col(column), order);
+        Ok(self)
     }
 
     /// Sets `OFFSET`.
@@ -171,6 +203,9 @@ impl<'a, E: Entity> DbQuery<'a, E> {
 
     /// Executes the query and returns all matching entities.
     pub async fn to_list(self) -> Result<Vec<E>> {
+        if let Some(err) = self.validation_error {
+            return Err(err);
+        }
         let (sql, values) = self.pool.backend().build_select(&self.select);
         let rows = fetch_all_bound(self.pool, self.active_tx, &sql, values).await?;
         let mut results = Vec::with_capacity(rows.len());
@@ -190,6 +225,9 @@ impl<'a, E: Entity> DbQuery<'a, E> {
 
     /// Executes the query and returns the first matching entity, if any.
     pub async fn first_or_default(mut self) -> Result<Option<E>> {
+        if let Some(err) = self.validation_error {
+            return Err(err);
+        }
         self.select.limit(1);
         let (sql, values) = self.pool.backend().build_select(&self.select);
         let Some(row) = fetch_optional_bound(self.pool, self.active_tx, &sql, values).await? else {
@@ -207,6 +245,9 @@ impl<'a, E: Entity> DbQuery<'a, E> {
 
     /// Executes a `COUNT(*)` query for the current filter.
     pub async fn count(mut self) -> Result<i64> {
+        if let Some(err) = self.validation_error {
+            return Err(err);
+        }
         self.select.clear_selects();
         self.select.clear_order_by();
         self.select.expr(Expr::col(sea_query::Asterisk).count());

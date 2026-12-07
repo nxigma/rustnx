@@ -1496,3 +1496,203 @@ async fn migrator_defers_sqlite_foreign_keys_when_enabled() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn add_then_update_on_same_entity_preserves_insert_with_updated_values() {
+    let pool = setup_sqlite_pool().await;
+    Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)])
+        .migrate()
+        .await
+        .unwrap();
+
+    let db = DbContext::new(pool.clone());
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "Initial".to_string(),
+        total_cents: 100,
+    });
+    db.set::<OrderItem>().update(&OrderItem {
+        id: 1,
+        customer: "UpdatedBeforeInsert".to_string(),
+        total_cents: 250,
+    });
+
+    assert_eq!(db.state_of::<OrderItem>(&1), Some(EntityState::Added));
+    let affected = db.save_changes().await.unwrap();
+    assert_eq!(affected, 1);
+
+    let verify = DbContext::new(pool);
+    let stored = verify.set::<OrderItem>().find(1).await.unwrap().unwrap();
+    assert_eq!(stored.customer, "UpdatedBeforeInsert");
+    assert_eq!(stored.total_cents, 250);
+}
+
+#[tokio::test]
+async fn save_changes_returns_concurrency_conflict_for_missing_update_or_delete_and_rolls_back() {
+    let pool = setup_sqlite_pool().await;
+    Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)])
+        .migrate()
+        .await
+        .unwrap();
+
+    let db = DbContext::new(pool.clone());
+
+    // 1. Update targeting non-existent row fails with ConcurrencyConflict.
+    db.set::<OrderItem>().update(&OrderItem {
+        id: 404,
+        customer: "Ghost".to_string(),
+        total_cents: 10,
+    });
+    assert!(matches!(
+        db.save_changes().await,
+        Err(DataError::ConcurrencyConflict(_))
+    ));
+    db.clear_tracker();
+
+    // 2. Delete targeting non-existent row fails with ConcurrencyConflict.
+    db.set::<OrderItem>().remove_by_key(&405);
+    assert!(matches!(
+        db.save_changes().await,
+        Err(DataError::ConcurrencyConflict(_))
+    ));
+    db.clear_tracker();
+
+    // 3. Combined valid insert + invalid update inside a transaction rolls back atomically via auto-savepoint.
+    let tx = db.begin_transaction().await.unwrap();
+    db.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "ShouldRollback".to_string(),
+        total_cents: 500,
+    });
+    db.set::<OrderItem>().update(&OrderItem {
+        id: 999,
+        customer: "MissingTarget".to_string(),
+        total_cents: 999,
+    });
+    assert!(matches!(
+        db.save_changes().await,
+        Err(DataError::ConcurrencyConflict(_))
+    ));
+    tx.commit().await.unwrap();
+
+    let verify = DbContext::new(pool);
+    assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn default_sqlite_memory_pool_shares_single_database_even_when_max_connections_exceeds_one() {
+    // Default options (`sqlite::memory:`) clamp to 1 connection.
+    let pool_default = DbPool::connect(&DbContextOptions::default()).await.unwrap();
+    Migrator::new(pool_default.clone(), vec![Box::new(CreateOrdersTable)])
+        .migrate()
+        .await
+        .unwrap();
+
+    let db_default = DbContext::new(pool_default.clone());
+    db_default.set::<OrderItem>().add(&OrderItem {
+        id: 1,
+        customer: "DefaultPool".to_string(),
+        total_cents: 100,
+    });
+    db_default.save_changes().await.unwrap();
+
+    // Even when a caller explicitly sets max_connections: 10 / min_connections: 2 on unshared `sqlite::memory:`,
+    // DbPool clamps to 1 persistent connection so concurrent queries see the same in-memory DB.
+    let multi_opts = DbContextOptions {
+        connection_string: "sqlite::memory:".to_string(),
+        max_connections: 10,
+        min_connections: 2,
+        acquire_timeout_secs: 5,
+        ..Default::default()
+    };
+    let pool_clamped = DbPool::connect(&multi_opts).await.unwrap();
+    Migrator::new(pool_clamped.clone(), vec![Box::new(CreateOrdersTable)])
+        .migrate()
+        .await
+        .unwrap();
+
+    let db_clamped = DbContext::new(pool_clamped.clone());
+    db_clamped.set::<OrderItem>().add(&OrderItem {
+        id: 2,
+        customer: "ClampedPool".to_string(),
+        total_cents: 200,
+    });
+    db_clamped.save_changes().await.unwrap();
+
+    let ctx_a = DbContext::new(pool_default);
+    let ctx_b = DbContext::new(pool_clamped);
+    let set_a = ctx_a.set::<OrderItem>();
+    let set_b = ctx_b.set::<OrderItem>();
+    let (res_a, res_b) = tokio::join!(set_a.count(), set_b.count());
+    assert_eq!(res_a.unwrap(), 1);
+    assert_eq!(res_b.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn database_health_check_hides_raw_error_by_default_and_allows_opt_in() {
+    use rustnx_health_checks::{HealthCheck, HealthCheckContext, HealthStatus};
+    use rustnx_hosting::CancellationToken;
+
+    let pool = DbPool::connect_lazy(&DbContextOptions::new(
+        "sqlite:///nonexistent_rustnx_health_dir/db.sqlite?mode=ro",
+    ))
+    .unwrap();
+    let ctx = HealthCheckContext {
+        cancellation_token: CancellationToken::new(),
+    };
+
+    let masked = DatabaseHealthCheck::new(pool.clone())
+        .check(ctx.clone())
+        .await;
+    assert_eq!(masked.status, HealthStatus::Unhealthy);
+    assert!(masked.error.is_none());
+
+    let detailed = DatabaseHealthCheck::new(pool)
+        .with_error_details(true)
+        .check(ctx)
+        .await;
+    assert_eq!(detailed.status, HealthStatus::Unhealthy);
+    assert!(detailed.error.is_some());
+}
+
+#[tokio::test]
+async fn query_order_by_rejects_unmapped_columns() {
+    let pool = setup_sqlite_pool().await;
+    Migrator::new(pool.clone(), vec![Box::new(CreateOrdersTable)])
+        .migrate()
+        .await
+        .unwrap();
+
+    let db = DbContext::new(pool);
+
+    assert!(matches!(
+        db.set::<OrderItem>()
+            .query()
+            .order_by("password_hash", Order::Asc)
+            .to_list()
+            .await,
+        Err(DataError::InvalidEntity(_))
+    ));
+    assert!(matches!(
+        db.set::<OrderItem>()
+            .query()
+            .order_by("password_hash", Order::Asc)
+            .first_or_default()
+            .await,
+        Err(DataError::InvalidEntity(_))
+    ));
+    assert!(matches!(
+        db.set::<OrderItem>()
+            .query()
+            .order_by("password_hash", Order::Asc)
+            .count()
+            .await,
+        Err(DataError::InvalidEntity(_))
+    ));
+    assert!(matches!(
+        db.set::<OrderItem>()
+            .query()
+            .try_order_by("password_hash", Order::Asc),
+        Err(DataError::InvalidEntity(_))
+    ));
+}

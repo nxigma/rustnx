@@ -30,11 +30,19 @@ pub enum EntityState {
     Deleted,
 }
 
+pub(crate) struct PendingStatement {
+    pub(crate) sql: String,
+    pub(crate) values: SeaValues,
+    pub(crate) state: EntityState,
+    pub(crate) table: &'static str,
+    pub(crate) key_repr: String,
+}
+
 pub(crate) trait TrackedEntry: Send + Sync {
     fn clone_box(&self) -> Box<dyn TrackedEntry>;
     fn state(&self) -> EntityState;
     fn set_state(&mut self, state: EntityState);
-    fn build_statement(&self, backend: DbBackend) -> Option<(String, SeaValues)>;
+    fn build_statement(&self, backend: DbBackend, key_repr: &str) -> Option<PendingStatement>;
 }
 
 struct EntityEntry<E: Entity> {
@@ -82,15 +90,15 @@ impl<E: Entity> TrackedEntry for EntityEntry<E> {
         self.state = state;
     }
 
-    fn build_statement(&self, backend: DbBackend) -> Option<(String, SeaValues)> {
-        match self.state {
-            EntityState::Unchanged => None,
+    fn build_statement(&self, backend: DbBackend, key_repr: &str) -> Option<PendingStatement> {
+        let (sql, values) = match self.state {
+            EntityState::Unchanged => return None,
             EntityState::Added => {
                 let mut stmt = Query::insert();
                 stmt.into_table(col(self.table))
                     .columns(self.columns.iter().map(|c| col(c)))
                     .values_panic(self.values.iter().cloned().map(SimpleExpr::from));
-                Some(backend.build_insert(&stmt))
+                backend.build_insert(&stmt)
             }
             EntityState::Modified => {
                 let mut stmt = Query::update();
@@ -101,15 +109,22 @@ impl<E: Entity> TrackedEntry for EntityEntry<E> {
                     }
                 }
                 stmt.and_where(Expr::col(col(self.key_column)).eq(self.key_value.clone()));
-                Some(backend.build_update(&stmt))
+                backend.build_update(&stmt)
             }
             EntityState::Deleted => {
                 let mut stmt = Query::delete();
                 stmt.from_table(col(self.table))
                     .and_where(Expr::col(col(self.key_column)).eq(self.key_value.clone()));
-                Some(backend.build_delete(&stmt))
+                backend.build_delete(&stmt)
             }
-        }
+        };
+        Some(PendingStatement {
+            sql,
+            values,
+            state: self.state,
+            table: self.table,
+            key_repr: key_repr.to_string(),
+        })
     }
 }
 
@@ -173,12 +188,17 @@ impl ChangeTracker {
 
     pub fn update<E: Entity>(&mut self, entity: &E) {
         let entry_key = EntryKey::of::<E>(&entity.key());
-        if !self.entries.contains_key(&entry_key) {
-            self.order.push(entry_key.clone());
-        }
+        let next_state = match self.entries.get(&entry_key) {
+            Some(existing) if existing.state() == EntityState::Added => EntityState::Added,
+            Some(_) => EntityState::Modified,
+            None => {
+                self.order.push(entry_key.clone());
+                EntityState::Modified
+            }
+        };
         self.entries.insert(
             entry_key,
-            Box::new(EntityEntry::<E>::from_entity(entity, EntityState::Modified)),
+            Box::new(EntityEntry::<E>::from_entity(entity, next_state)),
         );
     }
 
@@ -251,11 +271,14 @@ impl ChangeTracker {
         self.entries = snapshot.entries;
     }
 
-    pub(crate) fn pending_statements(&self, backend: DbBackend) -> Vec<(String, SeaValues)> {
+    pub(crate) fn pending_statements(&self, backend: DbBackend) -> Vec<PendingStatement> {
         self.order
             .iter()
-            .filter_map(|key| self.entries.get(key))
-            .filter_map(|entry| entry.build_statement(backend))
+            .filter_map(|key| {
+                self.entries
+                    .get(key)
+                    .and_then(|entry| entry.build_statement(backend, &key.key_repr))
+            })
             .collect()
     }
 

@@ -110,11 +110,40 @@ pub struct DbContextOptions {
     pub query_tracking_behavior: QueryTrackingBehavior,
 }
 
+fn is_unshared_sqlite_memory(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let (base, query) = lower.split_once('?').unwrap_or((&lower, ""));
+    let has_shared_cache = query.split('&').any(|part| part == "cache=shared");
+    if has_shared_cache {
+        return false;
+    }
+    let is_memory_uri = matches!(base, ":memory:" | "sqlite::memory:" | "sqlite://:memory:");
+    let is_memory_mode =
+        lower.starts_with("sqlite:") && query.split('&').any(|part| part == "mode=memory");
+    is_memory_uri || is_memory_mode
+}
+
+fn build_pool_options(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOptions {
+    let pool_opts =
+        if backend == DbBackend::Sqlite && is_unshared_sqlite_memory(&options.connection_string) {
+            AnyPoolOptions::new()
+                .max_connections(1)
+                .min_connections(1)
+                .idle_timeout(None)
+                .max_lifetime(None)
+        } else {
+            AnyPoolOptions::new()
+                .max_connections(options.max_connections)
+                .min_connections(options.min_connections)
+        };
+    pool_opts.acquire_timeout(Duration::from_secs(options.acquire_timeout_secs))
+}
+
 impl Default for DbContextOptions {
     fn default() -> Self {
         Self {
             connection_string: "sqlite::memory:".to_string(),
-            max_connections: 10,
+            max_connections: 1,
             min_connections: 1,
             acquire_timeout_secs: 30,
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
@@ -124,8 +153,15 @@ impl Default for DbContextOptions {
 
 impl DbContextOptions {
     pub fn new(connection_string: impl Into<String>) -> Self {
+        let conn = connection_string.into();
+        let max_connections = if is_unshared_sqlite_memory(&conn) {
+            1
+        } else {
+            10
+        };
         Self {
-            connection_string: connection_string.into(),
+            connection_string: conn,
+            max_connections,
             ..Default::default()
         }
     }
@@ -154,11 +190,7 @@ impl DbPool {
             .parse()
             .map_err(DataError::Database)?;
 
-        let pool = AnyPoolOptions::new()
-            .max_connections(options.max_connections)
-            .min_connections(options.min_connections)
-            .acquire_timeout(Duration::from_secs(options.acquire_timeout_secs))
-            .connect_lazy_with(connect_opts);
+        let pool = build_pool_options(options, backend).connect_lazy_with(connect_opts);
 
         Ok(Self { pool, backend })
     }
@@ -172,10 +204,7 @@ impl DbPool {
             .parse()
             .map_err(DataError::Database)?;
 
-        let pool = AnyPoolOptions::new()
-            .max_connections(options.max_connections)
-            .min_connections(options.min_connections)
-            .acquire_timeout(Duration::from_secs(options.acquire_timeout_secs))
+        let pool = build_pool_options(options, backend)
             .connect_with(connect_opts)
             .await?;
 
@@ -247,5 +276,34 @@ pub fn dialect_builder(backend: DbBackend) -> &'static dyn QueryBuilder {
         DbBackend::Sqlite => &SqliteQueryBuilder,
         DbBackend::Postgres => &PostgresQueryBuilder,
         DbBackend::Mysql => &MysqlQueryBuilder,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unshared_sqlite_memory_detection_and_default_pool_sizes() {
+        assert!(is_unshared_sqlite_memory("sqlite::memory:"));
+        assert!(is_unshared_sqlite_memory(":memory:"));
+        assert!(is_unshared_sqlite_memory("sqlite://:memory:"));
+        assert!(is_unshared_sqlite_memory("sqlite::memory:?mode=rwc"));
+        assert!(is_unshared_sqlite_memory("sqlite://file.db?mode=memory"));
+
+        assert!(!is_unshared_sqlite_memory("sqlite::memory:?cache=shared"));
+        assert!(!is_unshared_sqlite_memory(
+            "sqlite://file.db?mode=memory&cache=shared"
+        ));
+        assert!(!is_unshared_sqlite_memory("sqlite://app.db"));
+        assert!(!is_unshared_sqlite_memory("postgres://localhost/app"));
+
+        assert_eq!(DbContextOptions::default().max_connections, 1);
+        assert_eq!(DbContextOptions::new("sqlite::memory:").max_connections, 1);
+        assert_eq!(DbContextOptions::new("sqlite://app.db").max_connections, 10);
+        assert_eq!(
+            DbContextOptions::new("sqlite::memory:?cache=shared").max_connections,
+            10
+        );
     }
 }
