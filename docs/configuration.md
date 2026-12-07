@@ -13,7 +13,7 @@
 
 ## Layering & Reading Keys
 
-Keys are case-insensitive and use `:` as the hierarchy delimiter:
+Configuration follows the ASP.NET Core `IConfiguration` + `ConfigurationBinder` model: keys are ASCII case-insensitive, use `:` as the hierarchy delimiter (`__` in environment variables), and store scalar values alongside child keys on the same node. On Linux, OS environment variables such as `MAIL=/var/mail/<user>` coexist cleanly with a `"Mail": { "Host": ... }` section without overwriting child keys, environment variable values retain raw strings (preserving leading zeros such as `"001234"`), and prefix matching in `EnvironmentVariablesConfigurationProvider::with_prefix` is ASCII case-insensitive.
 
 ```rust
 use serde_json::json;
@@ -35,7 +35,7 @@ let port = config.get_string("Server:Port"); // Some("9000")
 
 ## Typed Section Binding
 
-Bind any section (or root with `""`) into a `serde::Deserialize` struct via `bind::<T>(section)`:
+Bind any section (or root via `bind_root::<T>()`) into a `serde::Deserialize` struct via `bind::<T>(section)`. Struct fields and enum variants match configuration keys case-insensitively (including snake_case / PascalCase / SCREAMING_SNAKE_CASE across JSON and environment variables), numeric array indices sort numerically (`0`, `2`, `10`), and `ConfigurationSection` exposes `exists()`, `get_section(key)`, and `get_children()`:
 
 ```rust
 use serde::Deserialize;
