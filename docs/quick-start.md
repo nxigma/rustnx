@@ -4,14 +4,14 @@ Build an HTTP Web API with Dependency Injection, declarative `From*` parameter b
 
 ## Minimal Web API
 
-Add the `rustnx` facade crate to your `Cargo.toml`:
+Add `rustnx` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
 http = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.6", features = ["web"] }
+rustnx = { version = "0.6.1", features = ["web"] }
 ```
 
 ```rust

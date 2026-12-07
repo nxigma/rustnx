@@ -1,12 +1,12 @@
-# Data Access (`rustnx-data`)
+# Data Access (`rustnx::data`)
 
-`rustnx-data` provides an `Entity`, `DbSet<E>`, `ChangeTracker`, fluent `DbQuery`, `DbContext`, and `Migrator` layer built on `sqlx` (`AnyPool`) and `sea-query`.
+`rustnx::data` (enable `data-sqlite`, `data-postgres`, or `data-mysql` on `rustnx`) provides an `Entity`, `DbSet<E>`, `ChangeTracker`, fluent `DbQuery`, `DbContext`, and `Migrator` layer built on `sqlx` (`AnyPool`) and `sea-query`.
 
 ## Registering `DbContext`
 
 ```rust
-use rustnx_data::{DataServiceCollectionExt, DbContext, DbContextOptions};
-use rustnx_web::{FromServices, Results, WebApplication};
+use rustnx::data::{DataServiceCollectionExt, DbContext, DbContextOptions};
+use rustnx::web::{FromServices, Results, WebApplication};
 
 let mut builder = WebApplication::builder();
 builder
@@ -41,6 +41,6 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 ## Migrations & Health Checks
 
 - **Code-first**: Implement `Migration` (`id`, `up`, `down`, optional `transactional()` / `defer_foreign_keys()`) using `SchemaManager` (`create_table`, `drop_table`, `execute`, `defer_foreign_keys`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__rustnx_migrations`). Each `migrate()` / `rollback_last()` step applies DDL and updates `__rustnx_migrations` (`checksum`, `applied_at`, `execution_ms`) atomically in a single transaction while holding a database-level migration lock (PostgreSQL advisory lock, MySQL per-database `GET_LOCK`, or SQLite `BEGIN IMMEDIATE`, configurable via `Migrator::with_lock_timeout` and `Migrator::with_lock_key`). Use `with_statement_timeout` and `with_ddl_lock_timeout` so slow DDL fails fast instead of queueing production traffic. Override `transactional() -> false` (or place `-- rustnx:no-transaction` at the top of a `.sql` migration) for non-transactional operations like PostgreSQL `CREATE INDEX CONCURRENTLY` or `VACUUM`. On SQLite, toggling `PRAGMA foreign_keys` inside a `BEGIN IMMEDIATE` transaction is ignored by SQLite — override `defer_foreign_keys() -> true` (or `-- rustnx:defer-foreign-keys`) to execute `PRAGMA defer_foreign_keys = ON` within the migration transaction. Duplicate/invalid IDs, tampered checksums (`with_verify_checksums`), missing applied migrations (`with_allow_missing_applied`), out-of-order pending migrations (`with_allow_out_of_order`), and orphaned `.down.sql` files are rejected fail-closed by default.
-- **Compile-time discovery (`rustnx-data-build`)**: Call `rustnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `rustnx_data::include_migrations!()`.
+- **Compile-time discovery (`rustnx-data-build`)**: Call `rustnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `rustnx::data::include_migrations!()` (bringing `use rustnx::data as rustnx_data;` into scope when depending only on `rustnx`).
 - **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` (or inspect/dry-run via `status_detailed()` and `plan_migrate()`, with structured `tracing` migration logs), or manage them from the terminal with `rustnx db add <name>` (fails rather than overwriting existing files), `rustnx db status` (reporting `[applied]`, `[pending]`, `[checksum mismatch]`, and `[missing]`), `rustnx db migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rustnx db rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`).
-- Register `DatabaseHealthCheck::new(pool)` with `rustnx-health-checks` for `SELECT 1` readiness probes (raw database error messages are logged via `tracing::warn!` and hidden from public health payloads unless `.with_error_details(true)` is enabled).
+- Register `DatabaseHealthCheck::new(pool)` with `rustnx::health_checks` for `SELECT 1` readiness probes (raw database error messages are logged via `tracing::warn!` and hidden from public health payloads unless `.with_error_details(true)` is enabled).

@@ -1,15 +1,15 @@
-# Authentication & Authorization (`rustnx-auth`)
+# Authentication & Authorization (`rustnx::auth`)
 
-`rustnx-auth` provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, JWT Bearer, and API Key support.
+`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, JWT Bearer, and API Key support.
 
 ## Setup
 
 ```rust
-use rustnx_auth::{
+use rustnx::auth::{
     AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
     AuthWebApplicationExt, FromUser, JwtBearerOptions,
 };
-use rustnx_web::{Results, WebApplication};
+use rustnx::web::{Results, WebApplication};
 
 let mut builder = WebApplication::builder();
 builder

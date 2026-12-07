@@ -1,6 +1,6 @@
-# Logging (`rustnx-hosting` & `rustnx-web`)
+# Logging (`rustnx::hosting` & `rustnx::web`)
 
-`rustnx-hosting` configures `tracing` from `Logging:LogLevel` in `Configuration` (with `RUST_LOG` override support), and `rustnx-web` provides HTTP request logging middleware.
+`rustnx::hosting` configures `tracing` from `Logging:LogLevel` in `Configuration` (with `RUST_LOG` override support), and `rustnx::web` provides HTTP request logging middleware.
 
 ## Configuring Log Levels
 
@@ -25,7 +25,7 @@ In `appsettings.json`:
 Enable request logging on `WebApplication`:
 
 ```rust
-use rustnx_web::{HttpLoggingOptions, WebApplication};
+use rustnx::web::{HttpLoggingOptions, WebApplication};
 
 let mut app = WebApplication::builder().build();
 app.use_http_logging_with(HttpLoggingOptions {

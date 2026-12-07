@@ -1,6 +1,6 @@
-# Configuration (`rustnx-hosting`)
+# Configuration (`rustnx::hosting`)
 
-`rustnx-hosting` provides a layered `Configuration` system where later providers override earlier ones.
+`rustnx::hosting` provides a layered `Configuration` system where later providers override earlier ones.
 
 ## Providers
 
@@ -17,7 +17,7 @@ Configuration follows the ASP.NET Core `IConfiguration` + `ConfigurationBinder` 
 
 ```rust
 use serde_json::json;
-use rustnx_hosting::{
+use rustnx::hosting::{
     CommandLineConfigurationProvider, Configuration, EnvironmentVariablesConfigurationProvider,
     JsonConfigurationProvider, MemoryConfigurationProvider,
 };

@@ -1,4 +1,4 @@
-# Options Pattern (`rustnx-hosting`)
+# Options Pattern (`rustnx::hosting`)
 
 `Options<T>` provides strongly-typed, validated configuration objects backed by the DI container.
 
@@ -8,7 +8,7 @@ Use `OptionsServiceCollectionExt` (`add_options::<T>()` and `configure_options::
 
 ```rust
 use serde::Deserialize;
-use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
+use rustnx::hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]

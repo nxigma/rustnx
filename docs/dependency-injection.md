@@ -1,6 +1,6 @@
-# Dependency Injection (`rustnx-hosting`)
+# Dependency Injection (`rustnx::hosting`)
 
-`rustnx-hosting` provides a thread-safe Dependency Injection container with `Singleton`, `Scoped`, and `Transient` lifetimes.
+`rustnx::hosting` provides a thread-safe Dependency Injection container with `Singleton`, `Scoped`, and `Transient` lifetimes.
 
 ## Service Lifetimes
 
@@ -11,7 +11,7 @@
 | `Transient` | `add_transient` | Instantiated fresh on every resolution |
 
 ```rust
-use rustnx_hosting::{ServiceCollection, ServiceProvider};
+use rustnx::hosting::{ServiceCollection, ServiceProvider};
 
 let mut services = ServiceCollection::new();
 services.add_singleton(|_| Ok(DatabasePool::connect()));
@@ -41,7 +41,7 @@ services.add_singleton_arc::<dyn Clock, _>(|_| Ok(Arc::new(SystemClock)));
 let clock = scope.get_arc::<dyn Clock>()?;
 ```
 
-In `rustnx-web` handlers, concrete services are extracted via `FromServices<T>` and trait-object services via `FromServicesArc<dyn Trait>`.
+In `rustnx::web` handlers, concrete services are extracted via `FromServices<T>` and trait-object services via `FromServicesArc<dyn Trait>`.
 
 ## Multi-Registration, Tokens, and Installers
 

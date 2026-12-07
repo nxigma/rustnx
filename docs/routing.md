@@ -1,6 +1,6 @@
 # Routing & Endpoints
 
-`rustnx-web` maps HTTP methods to asynchronous handlers backed by `matchit` route matching and typed endpoint metadata.
+`rustnx::web` maps HTTP methods to asynchronous handlers backed by `matchit` route matching and typed endpoint metadata.
 
 ## Mapping Routes
 
@@ -8,7 +8,7 @@
 
 ```rust
 use http::StatusCode;
-use rustnx_web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, WebApplication};
 
 let mut app = WebApplication::builder().build();
 
@@ -37,7 +37,7 @@ Related routes can be encapsulated in a struct implementing `Endpoint`:
 
 ```rust
 use http::StatusCode;
-use rustnx_web::{Endpoint, Results, WebApplication, WebResult};
+use rustnx::web::{Endpoint, Results, WebApplication, WebResult};
 
 struct CatalogEndpoints;
 

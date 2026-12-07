@@ -29,7 +29,7 @@
 
 ```rust
 use http::StatusCode;
-use rustnx_web::ProblemDetails;
+use rustnx::web::ProblemDetails;
 
 app.map_get("/conflict", || async {
     ProblemDetails::new(StatusCode::CONFLICT, "Warehouse already exists")

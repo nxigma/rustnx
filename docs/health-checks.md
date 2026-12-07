@@ -1,17 +1,17 @@
-# Health Checks (`rustnx-health-checks`)
+# Health Checks (`rustnx::health_checks`)
 
-`rustnx-health-checks` provides concurrent health probe execution, tag filtering (liveness vs readiness), per-check timeouts, and HTTP endpoint mapping.
+`rustnx::health_checks` (enable the `health-checks` feature on `rustnx`) provides concurrent health probe execution, tag filtering (liveness vs readiness), per-check timeouts, and HTTP endpoint mapping.
 
 ## Registering & Mapping Health Checks
 
 ```rust
 use std::sync::Arc;
 use std::time::Duration;
-use rustnx_health_checks::{
+use rustnx::health_checks::{
     HealthCheckOptions, HealthCheckRegistration, HealthCheckResult,
     HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt,
 };
-use rustnx_web::WebApplication;
+use rustnx::web::WebApplication;
 
 let mut builder = WebApplication::builder();
 builder

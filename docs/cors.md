@@ -1,6 +1,6 @@
 # CORS
 
-`rustnx-web` provides Cross-Origin Resource Sharing (CORS) middleware with default/named policies, preflight short-circuiting, credentials origin reflection, and route/group overrides.
+`rustnx::web` provides Cross-Origin Resource Sharing (CORS) middleware with default/named policies, preflight short-circuiting, credentials origin reflection, and route/group overrides.
 
 ## Configuration & Registration
 

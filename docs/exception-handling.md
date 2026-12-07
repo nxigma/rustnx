@@ -1,6 +1,6 @@
 # Exception Handling & Problem Details
 
-`rustnx-web` provides a centralized error boundary, panic protection, and RFC 9457 Problem Details customization.
+`rustnx::web` provides a centralized error boundary, panic protection, and RFC 9457 Problem Details customization.
 
 ## Custom Domain Errors & `ExceptionHandler` Chain
 
@@ -8,7 +8,7 @@ Application and domain errors can be wrapped via `WebError::custom(err)` and han
 
 ```rust
 use http::StatusCode;
-use rustnx_web::{
+use rustnx::web::{
     ExceptionHandler, ExceptionHandlerFuture, ProblemDetails, RequestContext, Results,
     WebApplication, WebError, WebResponse,
 };

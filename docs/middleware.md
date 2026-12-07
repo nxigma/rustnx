@@ -20,7 +20,7 @@ Middleware with scoped or singleton DI dependencies can implement `MiddlewareSer
 
 ```rust
 use std::sync::Arc;
-use rustnx_web::{MiddlewareService, Next, RequestContext, router::BoxFuture};
+use rustnx::web::{MiddlewareService, Next, RequestContext, router::BoxFuture};
 
 struct TenantMiddleware {
     resolver: Arc<TenantResolver>,
