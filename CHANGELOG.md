@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-07
+
+### Added
+
+- **Unified `rustnx` facade crate (`crates/rustnx`)**: Official primary entry point re-exporting `rustnx::{hosting, web, auth, data, health_checks, prelude}` behind optional feature flags (`web` enabled by default, plus `auth`, `health-checks`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, and `full`).
+
+### Changed
+
+- **Official documentation & scaffolding**: Updated `README.md` (Quick Start, badge, crates list), `docs/quick-start.md`, and the `rustnx new webapi` template (`crates/core/src/scaffold.rs`) to use `rustnx` and `rustnx::web::*` as the primary public API.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

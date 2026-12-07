@@ -1,0 +1,36 @@
+[package]
+name = "rustnx"
+description = "Unified facade crate for the RustNX backend application framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["web"]
+web = ["dep:rustnx-web"]
+auth = ["web", "dep:rustnx-auth"]
+health-checks = ["web", "dep:rustnx-health-checks"]
+data = ["dep:rustnx-data"]
+data-sqlite = ["data", "rustnx-data/sqlite"]
+data-postgres = ["data", "rustnx-data/postgres"]
+data-mysql = ["data", "rustnx-data/mysql"]
+full = ["web", "auth", "health-checks", "data-sqlite"]
+
+[dependencies]
+rustnx-hosting = { version = "0.6.1", path = "../hosting" }
+rustnx-web = { version = "0.6.1", path = "../web", optional = true }
+rustnx-auth = { version = "0.6.1", path = "../auth", optional = true }
+rustnx-health-checks = { version = "0.6.1", path = "../health-checks", optional = true }
+rustnx-data = { version = "0.6.1", path = "../data", default-features = false, optional = true }
+
+[dev-dependencies]
+bytes = "1.12.2"
+http = "1.6.0"
+http-body-util = "0.1.5"
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

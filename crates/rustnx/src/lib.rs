@@ -1,0 +1,52 @@
+//! Unified facade crate re-exporting RustNX runtime modules and extension traits.
+//!
+//! Enable only the features your application needs (for example `web`, `auth`, `health-checks`,
+//! `data-postgres`, `data-sqlite`, `data-mysql`, or `full`).
+
+pub use rustnx_hosting as hosting;
+
+#[cfg(feature = "web")]
+pub use rustnx_web as web;
+
+#[cfg(feature = "auth")]
+pub use rustnx_auth as auth;
+
+#[cfg(feature = "data")]
+pub use rustnx_data as data;
+
+#[cfg(feature = "health-checks")]
+pub use rustnx_health_checks as health_checks;
+
+/// Commonly used types and extension traits across enabled RustNX modules.
+pub mod prelude {
+    pub use crate::hosting::{
+        BackgroundService, Configuration, Host, HostApplicationBuilder, HostOptions,
+        HostServiceCollectionExt, HostedService, Options, OptionsServiceCollectionExt,
+        ServiceCollection, ServiceLifetime, ServiceProvider, StartupValidator,
+    };
+
+    #[cfg(feature = "web")]
+    pub use crate::web::{
+        EndpointFilter, FromBody, FromHeader, FromQuery, FromRoute, FromServices, FromServicesArc,
+        HttpContext, IntoResponse, Json, Middleware, Next, ProblemDetails, Results, RouteGroup,
+        WebApplication, WebApplicationBuilder, WebError, WebResponse, WebResult,
+    };
+
+    #[cfg(feature = "auth")]
+    pub use crate::auth::{
+        AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
+        AuthWebApplicationExt, ClaimsPrincipal, FromUser,
+    };
+
+    #[cfg(feature = "health-checks")]
+    pub use crate::health_checks::{
+        HealthCheck, HealthCheckContext, HealthCheckResult, HealthChecksServiceCollectionExt,
+        HealthChecksWebApplicationExt, HealthStatus,
+    };
+
+    #[cfg(feature = "data")]
+    pub use crate::data::{
+        DataServiceCollectionExt, DatabaseHealthCheck, DbContext, DbContextOptions, DbPool, DbSet,
+        DbTransaction, Entity, QueryTrackingBehavior,
+    };
+}

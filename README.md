@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://crates.io/crates/rustnx-web"><img src="https://img.shields.io/crates/v/rustnx-web?color=2563eb&label=crates.io" alt="crates.io version" /></a>
+  <a href="https://crates.io/crates/rustnx"><img src="https://img.shields.io/crates/v/rustnx?color=2563eb&label=crates.io" alt="crates.io version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb.svg" alt="License: MIT" /></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.85.0-047857" alt="Rust Version" /></a>
   <img src="https://img.shields.io/badge/status-experimental-d97706.svg" alt="Status: Experimental" />
@@ -26,7 +26,7 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.6.0)
+### What's Implemented (v0.6.1)
 
 - **Dependency Injection & Hosting (`rustnx-hosting`)**: `Singleton`, `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with startup/shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and reverse-order `AsyncDispose`.
 - **Web API (`rustnx-web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), and RFC 9457 Problem Details.
@@ -39,6 +39,7 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 | Crate | Path | Purpose |
 | --- | --- | --- |
+| `rustnx` | [`crates/rustnx`](./crates/rustnx) | Unified facade crate (`rustnx::{hosting, web, auth, data, health_checks, prelude}`) |
 | `rustnx-hosting` | [`crates/hosting`](./crates/hosting) | DI container, configuration, options, and host lifecycle |
 | `rustnx-web` | [`crates/web`](./crates/web) | HTTP server, routing, extractors, middleware, and Problem Details |
 | `rustnx-auth` | [`crates/auth`](./crates/auth) | JWT Bearer, API Key, and policy/role authorization |
@@ -60,13 +61,20 @@ cargo run -p rustnx-cli -- workspace list
 
 See [docs/cli.md](./docs/cli.md) for the full command reference.
 
-## Web
+## Quick Start
 
-`crates/web` integrates with `rustnx-hosting` for configuration, hosted services, and per-request DI scopes:
+`rustnx` is the official unified entry point that re-exports `rustnx::{hosting, web, auth, data, health_checks, prelude}` behind optional Cargo features (`web` is enabled by default; add `auth`, `data-sqlite`, `data-postgres`, `data-mysql`, `health-checks`, or `full` as needed):
+
+```toml
+[dependencies]
+http = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+rustnx = { version = "0.6.1", features = ["web"] }
+```
 
 ```rust
 use http::StatusCode;
-use rustnx_web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, WebApplication};
 
 let mut app = WebApplication::builder().build();
 
@@ -77,7 +85,7 @@ app.map_get("/hello/:name", |FromRoute(name): FromRoute<String>| async move {
 app.run(([127, 0, 0, 1], 3000)).await?;
 ```
 
-Run the bundled example with `cargo run -p rustnx-web --example hello`.
+Individual `rustnx-*` crates remain available if you prefer fine-grained dependencies. Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 

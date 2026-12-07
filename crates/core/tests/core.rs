@@ -66,11 +66,12 @@ fn creates_webapi_project() {
     .unwrap();
 
     let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
-    assert!(manifest.contains("rustnx-web"));
-    assert!(manifest.contains("rustnx-hosting"));
+    assert!(manifest.contains("rustnx = { version ="));
+    assert!(manifest.contains("features = [\"web\"]"));
     assert!(target.join("appsettings.json").is_file());
 
     let main_rs = fs::read_to_string(target.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("use rustnx::web::{Results, WebApplication};"));
     assert!(main_rs.contains("WebApplication::builder_with_args"));
     assert!(main_rs.contains("Hello from orders-api!"));
 }
