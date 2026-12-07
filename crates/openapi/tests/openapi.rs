@@ -672,3 +672,71 @@ fn auth_feature_emits_bearer_security_scheme_and_401_403_problem_refs() {
     );
     assert!(val["paths"]["/public"]["get"].get("security").is_none());
 }
+
+#[cfg(feature = "scalar")]
+#[tokio::test]
+async fn scalar_ui_serves_escaped_html_and_excludes_route_from_openapi() {
+    use http::header;
+    use rustnx_openapi::{ScalarOptions, ScalarWebApplicationExt};
+
+    let mut app = WebApplication::builder().build();
+    app.api_get("/ping", || async { Results::ok() }).unwrap();
+    app.map_scalar_with(
+        "/docs",
+        ScalarOptions::new()
+            .with_title("Catalog <API> & \"Docs\"")
+            .with_theme("kepler")
+            .with_openapi_url("/custom/openapi.json")
+            .with_custom_css("body { background: #111; }</style><script>alert(1)</script>")
+            .with_configuration("hideModels", true),
+    )
+    .unwrap();
+    app.map_scalar_api_reference().unwrap();
+
+    // Mounted Scalar routes (including custom `/docs`) are excluded from OpenAPI paths.
+    let doc = app.generate_openapi().unwrap();
+    let val = assert_valid_openapi_31(&doc);
+    assert!(val["paths"]["/ping"]["get"].is_object());
+    assert!(val["paths"].get("/docs").is_none());
+    assert!(val["paths"].get("/scalar/v1").is_none());
+
+    let docs_resp = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/docs")
+                .body(rustnx_web::WebBody::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(docs_resp.status(), StatusCode::OK);
+    let content_type = docs_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(content_type.contains("text/html"));
+    let body = docs_resp.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+
+    assert!(html.contains("<title>Catalog &lt;API&gt; &amp; &quot;Docs&quot;</title>"));
+    assert!(html.contains("data-url=\"/custom/openapi.json\""));
+    assert!(html.contains("&quot;theme&quot;:&quot;kepler&quot;"));
+    assert!(html.contains("&quot;hideModels&quot;:true"));
+    assert!(!html.contains("</style><script>"));
+    assert!(html.contains("@scalar/api-reference"));
+
+    let default_resp = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/scalar/v1")
+                .body(rustnx_web::WebBody::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(default_resp.status(), StatusCode::OK);
+    let default_body = default_resp.into_body().collect().await.unwrap().to_bytes();
+    let default_html = std::str::from_utf8(&default_body).unwrap();
+    assert!(default_html.contains("data-url=\"/openapi/v1.json\""));
+}

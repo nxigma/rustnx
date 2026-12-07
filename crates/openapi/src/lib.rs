@@ -6,6 +6,8 @@ pub mod generator;
 pub mod options;
 pub mod params;
 pub mod registry;
+#[cfg(feature = "scalar")]
+pub mod scalar;
 
 pub use docs_override::{OpenApiEndpointDocs, PropertyDocs, RequestBodyDocs};
 pub use document::{
@@ -25,5 +27,10 @@ pub use registry::{
     NameConflictPolicy, OpenApiSchemaEntry, OpenApiSchemaRegistry, PROBLEM_DETAILS_SCHEMA_NAME,
     SchemaNameContext, SchemaReferenceAction, SchemaReferenceIdFn, is_valid_component_name,
     problem_details_schema, sanitize_component_name,
+};
+#[cfg(feature = "scalar")]
+pub use scalar::{
+    DEFAULT_SCALAR_CDN_URL, DEFAULT_SCALAR_PATH, ScalarOptions, ScalarWebApplicationExt,
+    render_scalar_page,
 };
 pub use schemars::{self, JsonSchema};

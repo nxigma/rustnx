@@ -54,6 +54,9 @@ pub mod prelude {
         PropertyDocs, RequestBodyDocs,
     };
 
+    #[cfg(feature = "openapi-scalar")]
+    pub use crate::openapi::{ScalarOptions, ScalarWebApplicationExt};
+
     #[cfg(feature = "data")]
     pub use crate::data::{
         DataServiceCollectionExt, DatabaseHealthCheck, DbContext, DbContextOptions, DbPool, DbSet,

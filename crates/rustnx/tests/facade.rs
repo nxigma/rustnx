@@ -171,3 +171,36 @@ async fn facade_openapi_serves_generated_spec() {
     assert_eq!(spec["info"]["title"], "Facade API");
     assert!(spec["paths"]["/items/{id}"]["get"].is_object());
 }
+
+#[cfg(feature = "openapi-scalar")]
+#[tokio::test]
+async fn facade_openapi_scalar_serves_docs_ui() {
+    use http::{Method, Request, StatusCode, header};
+    use http_body_util::{BodyExt, Empty};
+    use rustnx::openapi::ScalarWebApplicationExt;
+    use rustnx::web::WebApplication;
+
+    let mut app = WebApplication::builder().build();
+    app.map_scalar("/docs").unwrap();
+
+    let response = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/docs")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(content_type.contains("text/html"));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("/openapi/v1.json"));
+    assert!(html.contains("@scalar/api-reference"));
+}

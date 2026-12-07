@@ -13,6 +13,7 @@ categories.workspace = true
 [features]
 default = []
 auth = ["dep:rustnx-auth"]
+scalar = []
 
 [dependencies]
 http = "1.6.0"

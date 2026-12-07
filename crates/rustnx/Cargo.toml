@@ -16,11 +16,12 @@ web = ["dep:rustnx-web"]
 auth = ["web", "dep:rustnx-auth", "rustnx-openapi?/auth"]
 health-checks = ["web", "dep:rustnx-health-checks"]
 openapi = ["web", "dep:rustnx-openapi"]
+openapi-scalar = ["openapi", "rustnx-openapi/scalar"]
 data = ["dep:rustnx-data"]
 data-sqlite = ["data", "rustnx-data/sqlite"]
 data-postgres = ["data", "rustnx-data/postgres"]
 data-mysql = ["data", "rustnx-data/mysql"]
-full = ["web", "auth", "health-checks", "openapi", "data-sqlite"]
+full = ["web", "auth", "health-checks", "openapi-scalar", "data-sqlite"]
 
 [dependencies]
 rustnx-hosting = { version = "0.6.1", path = "../hosting" }

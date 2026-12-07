@@ -87,6 +87,6 @@ When expanding structured binding schemas into OpenAPI `parameters[]`:
 - **Positive:** Smaller, non-duplicated OpenAPI 3.1 documents with clean `$ref`s compatible with typed client generators; compile-time safety without proc-macro magic or linker surprises; strict CI guardrails against undocumented routes and broken doc overrides.
 - **Negative / Trade-offs:** Projects registering schemas via `map_*` instead of `api_*` must call `.register_schema::<T>()` or `.produces_json` / `.accepts_json`, and complex nested query objects require explicit error handling or docs rather than implicit serialization guesses.
 
-## Out of Scope (Phase 2)
+## Phase 2 Update: Interactive Scalar UI
 
-- **Interactive API UI:** Serving Scalar or Swagger UI (e.g., `app.map_scalar("/docs")` as a lightweight single-HTML page) is intentionally excluded from `crates/openapi` core in Phase 1 and will be added in Phase 2 behind a feature flag or separate crate once the OpenAPI 3.1 spec generator stabilizes.
+- **Scalar UI behind optional feature flag (`scalar` / `openapi-scalar`):** `app.map_scalar("/docs")`, `app.map_scalar_with(...)`, and `app.map_scalar_api_reference()` (default `/scalar/v1`) serve a lightweight standalone HTML page embedding `@scalar/api-reference` without adding dependencies to `rustnx-openapi` core. Mounted Scalar routes are marked excluded so custom paths such as `/docs` never pollute generated OpenAPI paths.

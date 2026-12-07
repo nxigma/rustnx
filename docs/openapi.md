@@ -111,4 +111,31 @@ app.export_openapi("openapi.json")?;
 app.export_openapi_strict("openapi.json")?;
 ```
 
-See [ADR 0001](./decisions/0001-openapi-3-1-and-schema-binding.md) for architectural rationale and future plans (including `map_scalar` UI in Phase 2).
+## Scalar UI (Optional Feature)
+
+Enable `openapi-scalar` on `rustnx` (or `scalar` on `rustnx-openapi`) to serve a lightweight HTML page embedding Scalar UI:
+
+```rust
+use rustnx::openapi::{
+    OpenApiWebApplicationExt, ScalarOptions, ScalarWebApplicationExt,
+};
+
+if app.environment().is_development() {
+    app.map_openapi("/openapi/v1.json")?;
+    app.map_scalar("/docs")?;
+
+    // Or mount with custom options or at the default `/scalar/v1`:
+    app.map_scalar_with(
+        "/reference",
+        ScalarOptions::new()
+            .with_title("Catalog API Docs")
+            .with_theme("moon")
+            .with_openapi_url("/openapi/v1.json"),
+    )?;
+    app.map_scalar_api_reference()?;
+}
+```
+
+Mounted Scalar routes (including custom paths such as `/docs`) are automatically excluded from the generated OpenAPI document.
+
+See [ADR 0001](./decisions/0001-openapi-3-1-and-schema-binding.md) for architectural rationale.
