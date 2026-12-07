@@ -325,3 +325,153 @@ fn db_add_status_migrate_and_rollback_workflow() {
     assert!(rollback_out.status.success());
     assert!(String::from_utf8_lossy(&rollback_out.stdout).contains("Rolled back migration"));
 }
+
+#[test]
+fn db_migrate_dry_run_status_diagnostics_and_multi_step_rollback() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+
+    let db_path = root.join("cli_hardening.db");
+    let conn_url = format!("sqlite://{}?mode=rwc", db_path.display());
+    fs::write(
+        root.join("appsettings.json"),
+        format!(r#"{{"Database":{{"ConnectionString":"{conn_url}"}}}}"#),
+    )
+    .unwrap();
+
+    let mig_dir = root.join("migrations");
+    fs::create_dir_all(&mig_dir).unwrap();
+    let first_up_orig = "CREATE TABLE first_t (id INTEGER PRIMARY KEY);";
+    let first_down_orig = "DROP TABLE first_t;";
+    let second_up_orig = "CREATE TABLE second_t (id INTEGER PRIMARY KEY);";
+    let second_down_orig = "DROP TABLE second_t;";
+
+    fs::write(mig_dir.join("001_first.up.sql"), first_up_orig).unwrap();
+    fs::write(mig_dir.join("001_first.down.sql"), first_down_orig).unwrap();
+    fs::write(mig_dir.join("002_second.up.sql"), second_up_orig).unwrap();
+    fs::write(mig_dir.join("002_second.down.sql"), second_down_orig).unwrap();
+
+    // 1. Dry-run plans without applying.
+    let dry_out = rustnx()
+        .current_dir(root)
+        .args([
+            "db",
+            "migrate",
+            "--dry-run",
+            "--lock-timeout",
+            "15",
+            "--lock-key",
+            "cli_test",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(dry_stdout.contains("Would apply migration 001_first"));
+    assert!(dry_stdout.contains("Would apply migration 002_second"));
+
+    let status_pending = rustnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(status_pending.status.success());
+    let pending_stdout = String::from_utf8_lossy(&status_pending.stdout);
+    assert!(pending_stdout.contains("[pending] 001_first"));
+    assert!(pending_stdout.contains("[pending] 002_second"));
+
+    // 2. Apply migrations.
+    let apply_out = rustnx()
+        .current_dir(root)
+        .args([
+            "db",
+            "migrate",
+            "--lock-timeout",
+            "15",
+            "--lock-key",
+            "cli_test",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        apply_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&apply_out.stderr)
+    );
+
+    // 3. Tamper 001_first.up.sql -> status reports [checksum mismatch] and dry-run fails closed.
+    fs::write(
+        mig_dir.join("001_first.up.sql"),
+        "CREATE TABLE first_t (id INTEGER PRIMARY KEY, tampered TEXT);",
+    )
+    .unwrap();
+    let status_mismatch = rustnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(status_mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&status_mismatch.stdout).contains("[checksum mismatch] 001_first")
+    );
+
+    let dry_tampered = rustnx()
+        .current_dir(root)
+        .args(["db", "migrate", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!dry_tampered.status.success());
+    assert!(String::from_utf8_lossy(&dry_tampered.stderr).contains("checksum mismatch"));
+
+    // 4. Restore 001_first and remove 002_second.* -> status reports [missing] 002_second.
+    fs::write(mig_dir.join("001_first.up.sql"), first_up_orig).unwrap();
+    fs::remove_file(mig_dir.join("002_second.up.sql")).unwrap();
+    fs::remove_file(mig_dir.join("002_second.down.sql")).unwrap();
+    let status_missing = rustnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(status_missing.status.success());
+    assert!(String::from_utf8_lossy(&status_missing.stdout).contains("[missing] 002_second"));
+
+    // 5. Restore 002_second and roll back 2 steps.
+    fs::write(mig_dir.join("002_second.up.sql"), second_up_orig).unwrap();
+    fs::write(mig_dir.join("002_second.down.sql"), second_down_orig).unwrap();
+    let rb_out = rustnx()
+        .current_dir(root)
+        .args([
+            "db",
+            "rollback",
+            "--steps",
+            "2",
+            "--lock-timeout",
+            "15",
+            "--lock-key",
+            "cli_test",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rb_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rb_out.stderr)
+    );
+    let rb_stdout = String::from_utf8_lossy(&rb_out.stdout);
+    assert!(rb_stdout.contains("Rolled back migration 002_second"));
+    assert!(rb_stdout.contains("Rolled back migration 001_first"));
+
+    let status_final = rustnx()
+        .current_dir(root)
+        .args(["db", "status"])
+        .output()
+        .unwrap();
+    assert!(status_final.status.success());
+    let final_stdout = String::from_utf8_lossy(&status_final.stdout);
+    assert!(final_stdout.contains("[pending] 001_first"));
+    assert!(final_stdout.contains("[pending] 002_second"));
+}

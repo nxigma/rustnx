@@ -13,8 +13,8 @@ pub use entity::{Entity, col};
 pub use error::{DataError, Result};
 pub use health::DatabaseHealthCheck;
 pub use migration::{
-    Migration, MigrationFuture, MigrationMeta, MigrationStatus, Migrator, SchemaManager,
-    SqlFileMigration, scaffold_sql_migration,
+    AppliedMigration, Migration, MigrationFuture, MigrationMeta, MigrationState, MigrationStatus,
+    MigrationStatusEntry, Migrator, SchemaManager, SqlFileMigration, scaffold_sql_migration,
 };
 pub use query::{DbQuery, DbSet};
 pub use sea_query::{ColumnDef, Expr, Order, Table};

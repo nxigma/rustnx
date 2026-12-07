@@ -811,3 +811,564 @@ async fn nested_unit_of_work_failed_savepoint_rollback_poisons_outer_transaction
     let verify = DbContext::new(pool);
     assert_eq!(verify.set::<OrderItem>().count().await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn migrator_rolls_back_partial_migration_atomically_and_allows_retry() {
+    struct PartialMigration {
+        should_fail: bool,
+    }
+
+    impl Migration for PartialMigration {
+        fn id(&self) -> &str {
+            "20261207_002_create_partial_items"
+        }
+
+        fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema
+                    .execute(
+                        "CREATE TABLE partial_items (id INTEGER PRIMARY KEY, label TEXT NOT NULL)",
+                    )
+                    .await?;
+                schema
+                    .execute("INSERT INTO orders (id, customer, total_cents) VALUES (901, 'Partial', 50)")
+                    .await?;
+                if self.should_fail {
+                    return Err(DataError::Migration(
+                        "simulated mid-migration failure".into(),
+                    ));
+                }
+                Ok(())
+            })
+        }
+
+        fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema.execute("DROP TABLE IF EXISTS partial_items").await?;
+                Ok(())
+            })
+        }
+    }
+
+    let pool = setup_sqlite_pool().await;
+    let failing = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(CreateOrdersTable),
+            Box::new(PartialMigration { should_fail: true }),
+        ],
+    );
+    let err = failing.migrate().await.unwrap_err();
+    assert!(matches!(err, DataError::Migration(_)));
+
+    // First migration succeeded, failed second migration rolled back completely.
+    assert_eq!(
+        failing.applied_migrations().await.unwrap(),
+        vec!["20261203_001_create_orders"]
+    );
+    let db = DbContext::new(pool.clone());
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 0);
+    assert!(
+        pool.execute_raw("SELECT COUNT(*) FROM partial_items")
+            .await
+            .is_err()
+    );
+
+    // Retrying with the fixed migration succeeds cleanly without manual cleanup.
+    let fixed = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(CreateOrdersTable),
+            Box::new(PartialMigration { should_fail: false }),
+        ],
+    );
+    let newly_applied = fixed.migrate().await.unwrap();
+    assert_eq!(newly_applied, vec!["20261207_002_create_partial_items"]);
+    assert_eq!(
+        fixed.applied_migrations().await.unwrap(),
+        vec![
+            "20261203_001_create_orders",
+            "20261207_002_create_partial_items"
+        ]
+    );
+    assert_eq!(db.set::<OrderItem>().count().await.unwrap(), 1);
+    assert!(
+        pool.execute_raw("SELECT COUNT(*) FROM partial_items")
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn migrator_rollback_last_is_atomic_when_down_fails_midway() {
+    struct FailingDownMigration;
+
+    impl Migration for FailingDownMigration {
+        fn id(&self) -> &str {
+            "20261207_002_failing_down"
+        }
+
+        fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema
+                    .execute("CREATE TABLE rollback_guard (id INTEGER PRIMARY KEY)")
+                    .await?;
+                Ok(())
+            })
+        }
+
+        fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema.execute("DROP TABLE rollback_guard").await?;
+                Err(DataError::Migration("simulated down failure".into()))
+            })
+        }
+    }
+
+    let pool = setup_sqlite_pool().await;
+    let migrator = Migrator::new(
+        pool.clone(),
+        vec![Box::new(CreateOrdersTable), Box::new(FailingDownMigration)],
+    );
+    migrator.migrate().await.unwrap();
+
+    let err = migrator.rollback_last().await.unwrap_err();
+    assert!(matches!(err, DataError::Migration(_)));
+
+    // Both the dropped table and history row must be preserved atomically.
+    assert!(
+        pool.execute_raw("SELECT COUNT(*) FROM rollback_guard")
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        migrator.applied_migrations().await.unwrap(),
+        vec!["20261203_001_create_orders", "20261207_002_failing_down"]
+    );
+}
+
+#[tokio::test]
+async fn migrator_serializes_concurrent_replicas_with_lock() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct CountingSlowMigration {
+        executions: Arc<AtomicUsize>,
+    }
+
+    impl Migration for CountingSlowMigration {
+        fn id(&self) -> &str {
+            "20261207_001_create_replicas_table"
+        }
+
+        fn up<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                self.executions.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                schema
+                    .execute("CREATE TABLE replica_items (id INTEGER PRIMARY KEY)")
+                    .await?;
+                Ok(())
+            })
+        }
+
+        fn down<'a>(&'a self, schema: &'a SchemaManager<'a>) -> MigrationFuture<'a> {
+            Box::pin(async move {
+                schema.execute("DROP TABLE IF EXISTS replica_items").await?;
+                Ok(())
+            })
+        }
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rustnx_data_mig_lock_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let conn = format!("sqlite://{}?mode=rwc", dir.join("mig.db").display());
+
+    let opts = DbContextOptions {
+        connection_string: conn,
+        max_connections: 4,
+        min_connections: 1,
+        acquire_timeout_secs: 5,
+        ..Default::default()
+    };
+    let pool_a = DbPool::connect(&opts).await.unwrap();
+    let pool_b = DbPool::connect(&opts).await.unwrap();
+
+    let executions = Arc::new(AtomicUsize::new(0));
+    let migrator_a = Migrator::new(
+        pool_a,
+        vec![Box::new(CountingSlowMigration {
+            executions: Arc::clone(&executions),
+        })],
+    )
+    .with_lock_timeout(Duration::from_secs(5));
+    let migrator_b = Migrator::new(
+        pool_b,
+        vec![Box::new(CountingSlowMigration {
+            executions: Arc::clone(&executions),
+        })],
+    )
+    .with_lock_timeout(Duration::from_secs(5));
+
+    let (res_a, res_b) = tokio::join!(migrator_a.migrate(), migrator_b.migrate());
+    let applied_a = res_a.unwrap();
+    let applied_b = res_b.unwrap();
+
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+    let mut all_applied = [applied_a.len(), applied_b.len()];
+    all_applied.sort();
+    assert_eq!(all_applied, [0, 1]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn migrator_returns_timeout_error_when_migration_lock_is_held() {
+    use sqlx::Executor;
+    use std::time::Duration;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rustnx_data_mig_timeout_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let conn = format!("sqlite://{}?mode=rwc", dir.join("lock.db").display());
+
+    let opts = DbContextOptions {
+        connection_string: conn,
+        max_connections: 1,
+        min_connections: 1,
+        acquire_timeout_secs: 5,
+        ..Default::default()
+    };
+    let pool1 = DbPool::connect(&opts).await.unwrap();
+    let pool2 = DbPool::connect(&opts).await.unwrap();
+    pool2.execute_raw("PRAGMA busy_timeout = 50").await.unwrap();
+
+    let mut holder = pool1.inner().acquire().await.unwrap();
+    (&mut *holder).execute("BEGIN IMMEDIATE").await.unwrap();
+
+    let migrator = Migrator::new(pool2, vec![Box::new(CreateOrdersTable)])
+        .with_lock_timeout(Duration::from_millis(150));
+    match migrator.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(
+            msg.contains("timed out"),
+            "expected lock timeout error, got: {msg}"
+        ),
+        other => panic!("expected DataError::Migration timeout, got: {other:?}"),
+    }
+
+    (&mut *holder).execute("ROLLBACK").await.unwrap();
+    drop(holder);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn migrator_records_checksum_and_audit_metadata_and_rejects_tampered_sql() {
+    let pool = setup_sqlite_pool().await;
+    let initial = Migrator::new(
+        pool.clone(),
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "20261207_001_items",
+            "CREATE TABLE audit_items (id INTEGER PRIMARY KEY);",
+            Some("DROP TABLE audit_items;"),
+        ))],
+    );
+    assert_eq!(initial.migrate().await.unwrap(), vec!["20261207_001_items"]);
+
+    let records = initial.applied_migration_records().await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, "20261207_001_items");
+    assert_eq!(records[0].checksum.len(), 64);
+    assert!(records[0].applied_at > 0);
+    assert!(records[0].execution_ms >= 0);
+
+    // Modifying already-applied SQL must be rejected when checksum verification is enabled.
+    let tampered = Migrator::new(
+        pool.clone(),
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "20261207_001_items",
+            "CREATE TABLE audit_items (id INTEGER PRIMARY KEY, extra TEXT);",
+            Some("DROP TABLE audit_items;"),
+        ))],
+    );
+    match tampered.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(
+            msg.contains("checksum mismatch"),
+            "expected checksum mismatch error, got: {msg}"
+        ),
+        other => panic!("expected checksum mismatch Migration error, got: {other:?}"),
+    }
+
+    let bypassed = Migrator::new(
+        pool,
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "20261207_001_items",
+            "CREATE TABLE audit_items (id INTEGER PRIMARY KEY, extra TEXT);",
+            Some("DROP TABLE audit_items;"),
+        ))],
+    )
+    .with_verify_checksums(false);
+    assert!(bypassed.migrate().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn migrator_upgrades_legacy_history_table_without_breaking_existing_rows() {
+    let pool = setup_sqlite_pool().await;
+    pool.execute_raw(
+        "CREATE TABLE __rustnx_migrations (id VARCHAR(255) NOT NULL PRIMARY KEY);
+         CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT NOT NULL, total_cents INTEGER NOT NULL);
+         INSERT INTO __rustnx_migrations (id) VALUES ('20261203_001_create_orders');",
+    )
+    .await
+    .unwrap();
+
+    let migrator = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(CreateOrdersTable),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "20261207_002_notes",
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+                Some("DROP TABLE notes;"),
+            )),
+        ],
+    );
+    let newly_applied = migrator.migrate().await.unwrap();
+    assert_eq!(newly_applied, vec!["20261207_002_notes"]);
+
+    let records = migrator.applied_migration_records().await.unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].id, "20261203_001_create_orders");
+    assert_eq!(records[0].checksum, "");
+    assert_eq!(records[0].applied_at, 0);
+    assert_eq!(records[0].execution_ms, 0);
+    assert_eq!(records[1].id, "20261207_002_notes");
+    assert_eq!(records[1].checksum.len(), 64);
+    assert!(records[1].applied_at > 0);
+}
+
+#[tokio::test]
+async fn migrator_rejects_duplicate_invalid_missing_and_out_of_order_migrations() {
+    // 1. Duplicate IDs rejected.
+    let pool = setup_sqlite_pool().await;
+    let dup = Migrator::new(
+        pool.clone(),
+        vec![Box::new(CreateOrdersTable), Box::new(CreateOrdersTable)],
+    );
+    match dup.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(msg.contains("duplicate migration id")),
+        other => panic!("expected duplicate id error, got: {other:?}"),
+    }
+
+    // 2. Empty / whitespace / overly long IDs rejected.
+    for bad_id in ["", " 001_padded", "x".repeat(256).as_str()] {
+        let invalid = Migrator::new(
+            pool.clone(),
+            vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+                bad_id,
+                "SELECT 1;",
+                None,
+            ))],
+        );
+        match invalid.migrate().await {
+            Err(DataError::Migration(msg)) => assert!(msg.contains("invalid migration id")),
+            other => panic!("expected invalid id error for {bad_id:?}, got: {other:?}"),
+        }
+    }
+
+    // 3. Missing applied migration rejected unless explicitly overridden.
+    let seed = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "001_first",
+                "CREATE TABLE t1 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "003_third",
+                "CREATE TABLE t3 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+        ],
+    );
+    seed.migrate().await.unwrap();
+
+    let missing_first = Migrator::new(
+        pool.clone(),
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "003_third",
+            "CREATE TABLE t3 (id INTEGER PRIMARY KEY);",
+            None,
+        ))],
+    );
+    match missing_first.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(msg.contains("missing from migrator")),
+        other => panic!("expected missing migration error, got: {other:?}"),
+    }
+
+    let allowed_missing = Migrator::new(
+        pool.clone(),
+        vec![Box::new(rustnx_data::SqlFileMigration::embedded(
+            "003_third",
+            "CREATE TABLE t3 (id INTEGER PRIMARY KEY);",
+            None,
+        ))],
+    )
+    .with_allow_missing_applied(true);
+    assert!(allowed_missing.migrate().await.unwrap().is_empty());
+
+    // 4. Out-of-order pending migration (002 inserted before already-applied 003) rejected by default.
+    let out_of_order = Migrator::new(
+        pool.clone(),
+        vec![
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "001_first",
+                "CREATE TABLE t1 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "002_second",
+                "CREATE TABLE t2 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "003_third",
+                "CREATE TABLE t3 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+        ],
+    );
+    match out_of_order.migrate().await {
+        Err(DataError::Migration(msg)) => assert!(msg.contains("out-of-order pending migration")),
+        other => panic!("expected out-of-order error, got: {other:?}"),
+    }
+
+    let allowed_out_of_order = Migrator::new(
+        pool,
+        vec![
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "001_first",
+                "CREATE TABLE t1 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "002_second",
+                "CREATE TABLE t2 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+            Box::new(rustnx_data::SqlFileMigration::embedded(
+                "003_third",
+                "CREATE TABLE t3 (id INTEGER PRIMARY KEY);",
+                None,
+            )),
+        ],
+    )
+    .with_allow_out_of_order(true);
+    assert_eq!(
+        allowed_out_of_order.migrate().await.unwrap(),
+        vec!["002_second"]
+    );
+}
+
+#[tokio::test]
+async fn migrator_from_dir_rejects_orphaned_down_sql() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("rustnx_data_orphan_down_{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("20261207_001_orphan.down.sql"), "DROP TABLE foo;").unwrap();
+
+    let pool = setup_sqlite_pool().await;
+    match Migrator::from_dir(pool, &dir) {
+        Err(DataError::Migration(msg)) => assert!(msg.contains("orphaned down migration")),
+        Ok(_) => panic!("expected orphaned down migration error, got Ok"),
+        Err(other) => panic!("expected Migration error, got: {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn migrator_status_detailed_and_plan_migrate_report_states_and_dry_run() {
+    use rustnx_data::{MigrationState, SqlFileMigration};
+
+    let pool = setup_sqlite_pool().await;
+    let mig_one = || {
+        SqlFileMigration::embedded(
+            "001_items",
+            "CREATE TABLE detailed_items (id INTEGER PRIMARY KEY);",
+            Some("DROP TABLE detailed_items;"),
+        )
+    };
+    let mig_two = || {
+        SqlFileMigration::embedded(
+            "002_tags",
+            "CREATE TABLE detailed_tags (id INTEGER PRIMARY KEY);",
+            Some("DROP TABLE detailed_tags;"),
+        )
+    };
+
+    // Dry-run plans both pending migrations without executing DDL.
+    let initial = Migrator::new(pool.clone(), vec![Box::new(mig_one()), Box::new(mig_two())]);
+    assert_eq!(
+        initial.plan_migrate().await.unwrap(),
+        vec!["001_items", "002_tags"]
+    );
+    assert!(
+        pool.execute_raw("SELECT COUNT(*) FROM detailed_items")
+            .await
+            .is_err()
+    );
+
+    let before = initial.status_detailed().await.unwrap();
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].state, MigrationState::Pending);
+    assert_eq!(before[1].state, MigrationState::Pending);
+    assert_eq!(before[0].applied_at, None);
+
+    // Apply only 001_items first.
+    Migrator::new(pool.clone(), vec![Box::new(mig_one())])
+        .migrate()
+        .await
+        .unwrap();
+
+    // Status with [001_items (applied), 002_tags (pending)].
+    let mid = Migrator::new(pool.clone(), vec![Box::new(mig_one()), Box::new(mig_two())]);
+    assert_eq!(mid.plan_migrate().await.unwrap(), vec!["002_tags"]);
+    let mid_status = mid.status_detailed().await.unwrap();
+    assert_eq!(mid_status[0].state, MigrationState::Applied);
+    assert!(mid_status[0].applied_at.is_some());
+    assert!(mid_status[0].execution_ms.is_some());
+    assert_eq!(mid_status[1].state, MigrationState::Pending);
+
+    // Tampered 001_items SQL triggers ChecksumMismatch; missing 001_items triggers Missing.
+    let tampered = Migrator::new(
+        pool.clone(),
+        vec![Box::new(SqlFileMigration::embedded(
+            "001_items",
+            "CREATE TABLE detailed_items (id INTEGER PRIMARY KEY, altered TEXT);",
+            None,
+        ))],
+    );
+    let tampered_status = tampered.status_detailed().await.unwrap();
+    assert_eq!(tampered_status.len(), 1);
+    assert_eq!(tampered_status[0].state, MigrationState::ChecksumMismatch);
+
+    let missing = Migrator::new(pool, vec![Box::new(mig_two())]);
+    let missing_status = missing.status_detailed().await.unwrap();
+    assert_eq!(missing_status.len(), 2);
+    assert_eq!(missing_status[0].id, "002_tags");
+    assert_eq!(missing_status[0].state, MigrationState::Pending);
+    assert_eq!(missing_status[1].id, "001_items");
+    assert_eq!(missing_status[1].state, MigrationState::Missing);
+}

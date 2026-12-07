@@ -252,8 +252,26 @@ enum DbCommand {
         /// Database connection URL (defaults to Database:ConnectionString in appsettings.json)
         #[arg(short, long)]
         connection: Option<String>,
+        /// Timeout in seconds to wait for the database migration lock
+        #[arg(long, default_value_t = 30, value_name = "SECS")]
+        lock_timeout: u64,
+        /// Optional custom lock key namespace for PostgreSQL/MySQL advisory locks
+        #[arg(long, value_name = "KEY")]
+        lock_key: Option<String>,
+        /// Validate and print pending migrations without applying them
+        #[arg(long)]
+        dry_run: bool,
+        /// Allow pending migrations that sort before already-applied migrations
+        #[arg(long)]
+        allow_out_of_order: bool,
+        /// Allow applied migrations in database missing from the local migrations directory
+        #[arg(long)]
+        allow_missing_applied: bool,
+        /// Skip verifying checksums of already-applied migrations
+        #[arg(long)]
+        no_verify_checksums: bool,
     },
-    /// Roll back the most recently applied SQL migration
+    /// Roll back applied SQL migrations
     Rollback {
         /// Migrations directory (defaults to ./migrations)
         #[arg(short, long, default_value = "migrations")]
@@ -261,8 +279,17 @@ enum DbCommand {
         /// Database connection URL (defaults to Database:ConnectionString in appsettings.json)
         #[arg(short, long)]
         connection: Option<String>,
+        /// Number of applied migrations to roll back
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        steps: usize,
+        /// Timeout in seconds to wait for the database migration lock
+        #[arg(long, default_value_t = 30, value_name = "SECS")]
+        lock_timeout: u64,
+        /// Optional custom lock key namespace for PostgreSQL/MySQL advisory locks
+        #[arg(long, value_name = "KEY")]
+        lock_key: Option<String>,
     },
-    /// Show applied and pending SQL migrations
+    /// Show applied, pending, checksum mismatch, and missing SQL migrations
     Status {
         /// Migrations directory (defaults to ./migrations)
         #[arg(short, long, default_value = "migrations")]
@@ -791,36 +818,84 @@ fn run_db(args: DbArgs) -> Result<i32> {
             );
             Ok(0)
         }
-        DbCommand::Migrate { dir, connection } => {
+        DbCommand::Migrate {
+            dir,
+            connection,
+            lock_timeout,
+            lock_key,
+            dry_run,
+            allow_out_of_order,
+            allow_missing_applied,
+            no_verify_checksums,
+        } => {
             let migrations_dir = resolve_path(&cwd, dir);
             let conn = resolve_connection_string(&cwd, connection)?;
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(async move {
                 let pool =
                     rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
-                let applied = migrator.migrate().await?;
-                if applied.is_empty() {
-                    println!("Database is up to date.");
+                let mut migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
+                migrator = configure_migrator_lock(migrator, lock_timeout, lock_key)
+                    .with_allow_out_of_order(allow_out_of_order)
+                    .with_allow_missing_applied(allow_missing_applied)
+                    .with_verify_checksums(!no_verify_checksums);
+
+                if dry_run {
+                    let pending = migrator.plan_migrate().await?;
+                    if pending.is_empty() {
+                        println!("Database is up to date (dry-run).");
+                    } else {
+                        for id in pending {
+                            println!("Would apply migration {id}");
+                        }
+                    }
                 } else {
-                    for id in applied {
-                        println!("Applied migration {id}");
+                    let applied = migrator.migrate().await?;
+                    if applied.is_empty() {
+                        println!("Database is up to date.");
+                    } else {
+                        for id in applied {
+                            println!("Applied migration {id}");
+                        }
                     }
                 }
                 Ok::<_, anyhow::Error>(0)
             })
         }
-        DbCommand::Rollback { dir, connection } => {
+        DbCommand::Rollback {
+            dir,
+            connection,
+            steps,
+            lock_timeout,
+            lock_key,
+        } => {
             let migrations_dir = resolve_path(&cwd, dir);
             let conn = resolve_connection_string(&cwd, connection)?;
+            if steps == 0 {
+                println!("No migrations rolled back (steps = 0).");
+                return Ok(0);
+            }
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(async move {
                 let pool =
                     rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
-                let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
-                match migrator.rollback_last().await? {
-                    Some(id) => println!("Rolled back migration {id}"),
-                    None => println!("No applied migrations to roll back."),
+                let migrator = configure_migrator_lock(
+                    rustnx_data::Migrator::from_dir(pool, &migrations_dir)?,
+                    lock_timeout,
+                    lock_key,
+                );
+                let mut rolled_back_count = 0usize;
+                for _ in 0..steps {
+                    match migrator.rollback_last().await? {
+                        Some(id) => {
+                            println!("Rolled back migration {id}");
+                            rolled_back_count += 1;
+                        }
+                        None => break,
+                    }
+                }
+                if rolled_back_count == 0 {
+                    println!("No applied migrations to roll back.");
                 }
                 Ok::<_, anyhow::Error>(0)
             })
@@ -833,12 +908,17 @@ fn run_db(args: DbArgs) -> Result<i32> {
                 let pool =
                     rustnx_data::DbPool::connect(&rustnx_data::DbContextOptions::new(conn)).await?;
                 let migrator = rustnx_data::Migrator::from_dir(pool, &migrations_dir)?;
-                let statuses = migrator.status().await?;
+                let statuses = migrator.status_detailed().await?;
                 if statuses.is_empty() {
                     println!("No migrations found in {}.", migrations_dir.display());
                 } else {
                     for entry in statuses {
-                        let label = if entry.applied { "applied" } else { "pending" };
+                        let label = match entry.state {
+                            rustnx_data::MigrationState::Applied => "applied",
+                            rustnx_data::MigrationState::Pending => "pending",
+                            rustnx_data::MigrationState::ChecksumMismatch => "checksum mismatch",
+                            rustnx_data::MigrationState::Missing => "missing",
+                        };
                         println!("  [{label}] {}", entry.id);
                     }
                 }
@@ -846,6 +926,18 @@ fn run_db(args: DbArgs) -> Result<i32> {
             })
         }
     }
+}
+
+fn configure_migrator_lock(
+    mut migrator: rustnx_data::Migrator,
+    lock_timeout_secs: u64,
+    lock_key: Option<String>,
+) -> rustnx_data::Migrator {
+    migrator = migrator.with_lock_timeout(std::time::Duration::from_secs(lock_timeout_secs));
+    if let Some(key) = lock_key {
+        migrator = migrator.with_lock_key(key);
+    }
+    migrator
 }
 
 fn resolve_connection_string(cwd: &Path, explicit: Option<String>) -> Result<String> {

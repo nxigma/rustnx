@@ -214,11 +214,6 @@ impl DbPool {
             .await?;
         Ok(row)
     }
-
-    pub(crate) async fn execute_bound(&self, sql: &str, values: SeaValues) -> Result<u64> {
-        let res = bind_any_query(sql, values).execute(&self.pool).await?;
-        Ok(res.rows_affected())
-    }
 }
 
 pub(crate) fn bind_any_query<'q>(
