@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-auth"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "http",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1435,7 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cargo_metadata",
  "glob",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "http",
@@ -1469,11 +1469,11 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data-build"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "rustnx-health-checks"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "http",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-hosting"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-web"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "futures-core",

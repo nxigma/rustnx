@@ -26,12 +26,12 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.5.0)
+### What's Implemented (v0.6.0)
 
-- **Dependency Injection & Hosting (`rustnx-hosting`)**: `Singleton`, `Scoped`, and `Transient` lifetimes, build-time singleton validation, layered `Configuration` (`Memory`, `Json`, env vars, CLI args), `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with startup/shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and reverse-order `AsyncDispose`.
+- **Dependency Injection & Hosting (`rustnx-hosting`)**: `Singleton`, `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with startup/shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and reverse-order `AsyncDispose`.
 - **Web API (`rustnx-web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), and RFC 9457 Problem Details.
 - **Authentication & Authorization (`rustnx-auth`)**: `ClaimsPrincipal`, `FromUser`, JWT Bearer (`validate_exp`, `validate_nbf`, >= 32-byte HS256 secret enforcement), API Key (`constant_time_eq`), policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
-- **Data Access & Migrations (`rustnx-data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet`, change tracking, transactional `save_changes`, SQL & code migrations, and compile-time migration registry codegen.
+- **Data Access & Migrations (`rustnx-data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
 - **Observability & Health Checks (`rustnx-health-checks`)**: `tracing` integration, HTTP request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
 - **Workspace & Project CLI (`rustnx-cli`, `rustnx-core`)**: Cargo-backed CLI for project scaffolding (`console`, `library`, `webapi`), `Cargo.toml` workspace member management, inter-crate path dependency wiring with cycle detection, dependency graph inspection (`rustnx graph`), SQL migration commands (`rustnx db`), and watch mode.
 

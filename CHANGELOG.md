@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- **Query no-tracking controls (`rustnx-data`)**: `QueryTrackingBehavior` (`TrackAll` / `NoTracking`), `DbContextOptions::with_query_tracking_behavior`, `DbContext::{query_tracking_behavior, set_query_tracking_behavior, tracked_count, state_of}`, `DbSet::{as_no_tracking, as_tracking, find_no_tracking}`, and `DbQuery::as_tracking`.
+- **Explicit transactions, savepoints, & nested Unit of Work (`rustnx-data`)**: `DbTransaction` (`begin_transaction`, `create_savepoint`, `rollback_to_savepoint`, `release_savepoint`, `commit`, `rollback`, drop rollback cleanup), automatic per-`save_changes` savepoints (`auto_savepoints_enabled`), participating nested `DbContext::unit_of_work` (SQL savepoints + `ChangeTracker` snapshots + cancellation guard), and isolated `DbContext::unit_of_work_new` (`RequiresNew`).
+- **Migration hardening & diagnostics (`rustnx-data`, `rustnx-cli`)**:
+  - Atomic per-step execution (`up`/`down` + `__rustnx_migrations` update in a single transaction) protected by database-level migration locks (PostgreSQL advisory lock, MySQL per-database `GET_LOCK`, SQLite `BEGIN IMMEDIATE`) with `Migrator::with_lock_timeout` and `Migrator::with_lock_key`.
+  - SHA-256 `Migration::checksum`, audit columns (`checksum`, `applied_at`, `execution_ms`) with automatic upgrade of legacy `__rustnx_migrations` tables, `AppliedMigration`, `Migrator::applied_migration_records`, `Migrator::plan_migrate`, and `Migrator::status_detailed` (`MigrationState::{Applied, Pending, ChecksumMismatch, Missing}`).
+  - Non-transactional migration opt-out (`Migration::transactional` / `-- rustnx:no-transaction`), DDL lock-queue & statement timeout protection (`with_statement_timeout`, `with_ddl_lock_timeout`), and `SchemaManager::defer_foreign_keys` (`Migration::defer_foreign_keys` / `-- rustnx:defer-foreign-keys`).
+  - CLI `rustnx db` flags & diagnostics: `status` (`[applied]`, `[pending]`, `[checksum mismatch]`, `[missing]`), `migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`), plus structured `tracing` logs.
+- **ASP.NET Core `ConfigurationSection` helpers (`rustnx-hosting`)**: `exists()`, `get_section(key)`, and `get_children()`.
+
+### Security & Safety
+
+- **Transaction poison protection**: if an internal savepoint rollback fails in `DbContext`, the active transaction is marked poisoned and refuses further SQL operations or commits (`DataError::Transaction`) until rolled back.
+- **Fail-closed migration integrity**: duplicate/invalid IDs, tampered checksums (`with_verify_checksums`), missing applied migrations (`with_allow_missing_applied`), out-of-order pending migrations (`with_allow_out_of_order`), and orphaned `.down.sql` files are rejected by default; `scaffold_sql_migration` now uses `create_new(true)` to prevent overwriting existing files.
+- **Data safety & health masking (`rustnx-data`)**:
+  - `ChangeTracker::update` preserves `EntityState::Added` after `add` so `INSERT` executes with updated values; `DbContext::save_changes` returns `DataError::ConcurrencyConflict` (and rolls back) if an `UPDATE`/`DELETE` affects 0 rows.
+  - Unshared in-memory SQLite (`sqlite::memory:`, `:memory:`, `mode=memory` without `cache=shared`) pools clamp to 1 persistent connection (`DbContextOptions::default().max_connections == 1`).
+  - `DatabaseHealthCheck` hides raw database error messages from public health check payloads by default (logged via `tracing::warn!`; opt-in via `.with_error_details(true)`).
+  - `DbQuery::order_by` / `try_order_by` validate column names against `E::columns()`, rejecting unmapped columns with `DataError::InvalidEntity`.
+
+### Changed
+
+- **ASP.NET Core-style `Configuration` & binder (`rustnx-hosting`)**: `Configuration` now uses a dual-node (`value` + `children`) model so OS scalar environment variables (such as Linux `MAIL=/var/mail/<user>`) coexist cleanly with nested configuration sections (`Mail:Host`), env variables preserve raw strings (preventing leading-zero truncation), env loading is sorted deterministically with ASCII case-insensitive prefix matching, numeric array indices sort numerically, and `bind` / `bind_root` deserialize structs and enum variants case-insensitively across `snake_case`, `PascalCase`, and `SCREAMING_SNAKE_CASE`.
+
 ## [0.5.0] - 2026-12-06
 
 ### Security
