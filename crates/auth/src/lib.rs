@@ -17,5 +17,6 @@ pub use middleware::{
 pub use policy::{
     AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthorizationFailure, AuthorizationPolicy,
     AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationService, AuthorizeRule,
+    endpoint_authorize_rule,
 };
 pub use scheme::{AuthFuture, AuthenticationHandler, AuthenticationResult, AuthenticationService};
