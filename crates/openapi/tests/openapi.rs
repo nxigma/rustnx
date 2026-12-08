@@ -582,7 +582,7 @@ async fn map_openapi_serves_late_routes_and_export_detects_drift() {
     let mut builder = WebApplication::builder();
     builder.add_openapi(|opts| {
         opts.with_title("Served API")
-            .with_version("0.6.1")
+            .with_version("0.6.2")
             .with_strict(true);
     });
 

@@ -26,7 +26,7 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.6.1)
+### What's Implemented (v0.6.2)
 
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton`, `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with startup/shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and reverse-order `AsyncDispose`.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), and RFC 9457 Problem Details.
@@ -69,7 +69,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.6.1", features = ["web"] }
+rustnx = { version = "0.6.2", features = ["web"] }
 ```
 
 ```rust
