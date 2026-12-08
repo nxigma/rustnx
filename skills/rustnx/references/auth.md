@@ -1,0 +1,116 @@
+# Authentication and Authorization
+
+Module: `rustnx::auth` (enable the `auth` feature on `rustnx`).
+
+Canonical doc: `docs/auth.md`.
+
+## Two-Stage Setup
+
+Authentication identifies the caller; authorization enforces policies. Both middleware stages must be attached to the app.
+
+```rust
+use rustnx::auth::{
+    AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt,
+    JwtBearerOptions,
+};
+use rustnx::web::WebApplication;
+
+let mut builder = WebApplication::builder();
+builder
+    .services()
+    .add_authentication()
+    .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(
+        b"replace-with-a-32-byte-or-longer-secret",
+    ));
+builder
+    .services()
+    .add_authorization()
+    .add_policy("CanExport", |policy| {
+        policy.require_claim("scope", Some("export".to_string()))
+    });
+
+let mut app = builder.build();
+app.use_authentication();
+app.use_authorization();
+```
+
+`try_with_hs256_secret` returns `Result`; `with_hs256_secret` panics on a short secret. HS256 secrets must be at least 32 bytes (`MIN_HS256_SECRET_BYTES`). `validate_exp` and `validate_nbf` are on by default. The `Authorization` scheme name is matched case-insensitively.
+
+## Protecting Endpoints and Groups
+
+```rust
+use http::StatusCode;
+use rustnx::auth::{AuthRouteGroupExt, AuthRouteHandlerBuilderExt, FromUser};
+use rustnx::web::Results;
+
+app.map_get("/me", |FromUser(user): FromUser| async move {
+    Results::text(StatusCode::OK, user.subject().unwrap_or("anonymous"))
+})?
+.require_authorization();
+
+app.map_get("/admin", || async { Results::text(StatusCode::OK, "admin") })?
+.require_role("admin");
+
+app.map_get("/export", || async { Results::text(StatusCode::OK, "exported") })?
+.require_authorization_policy("CanExport");
+
+let mut api = app.group("/api");
+api.require_authorization();
+```
+
+- `.require_authorization()`: any authenticated identity.
+- `.require_role("admin")`: role check.
+- `.require_authorization_policy("CanExport")`: named policy.
+- `.allow_anonymous()`: opt out a route or group, including under a fallback policy.
+- Child routes inherit group rules and can override with `allow_anonymous()`.
+
+Endpoints with authorization metadata are validated at startup. If `use_authorization()` is missing at request time, protection fails closed.
+
+## Fallback Policy
+
+```rust
+builder
+    .services()
+    .add_authorization()
+    .set_fallback_policy(|policy| policy.require_authenticated_user());
+```
+
+Protects every unmarked route; public routes must call `.allow_anonymous()`.
+
+## Status Behavior
+
+- Unauthenticated request to a protected route: `401 Unauthorized` with Problem Details and `WWW-Authenticate: Bearer`.
+- Authenticated but policy/role failure: `403 Forbidden`.
+
+## API Keys
+
+```rust
+use rustnx::auth::{ApiKeyOptions, AuthServiceCollectionExt, Claim, ClaimsPrincipal, constant_time_eq};
+
+builder
+    .services()
+    .add_authentication()
+    .add_api_key(ApiKeyOptions::new(|key| async move {
+        if constant_time_eq(key.as_bytes(), b"expected-api-key") {
+            Some(ClaimsPrincipal::authenticated(
+                "ApiKey",
+                vec![Claim::new("sub", "api-client")],
+            ))
+        } else {
+            None
+        }
+    }).with_header("X-Api-Key"));
+```
+
+- Default header is `X-Api-Key`; change with `.with_header`.
+- Compare secrets with `constant_time_eq` or fixed-length cryptographic digests, never `==`.
+- The validator returns `Option<ClaimsPrincipal>`; `None` rejects the request.
+
+## Claims
+
+- `ClaimsPrincipal` exposes `is_authenticated`, `subject()`, and typed claim access used by `FromUser`.
+- `FromUser` works on handlers and resolves the current principal; unauthenticated requests get an anonymous principal unless a route requires authorization.
+
+## Issuing HS256 Tokens
+
+`issue_hs256_token(secret, claims, ttl_secs)` is available from `rustnx::auth` for tests and trusted internal token minting. Do not use it to replace a real identity provider in production.
