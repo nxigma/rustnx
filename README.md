@@ -95,6 +95,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
   - SHA-256 content fingerprints and aggressive immutable cache headers.
   - Build-time ETag/Last-Modified metadata with `304 Not Modified` handling.
   - Zero-copy serving for small assets and an optional built-in embedding macro.
+- **Typed responses & unified OpenAPI routing (`rustnx-web`, `rustnx-openapi`)**: introduce `TypedResults` concrete response types (`Ok<T>`, `Created<T>`, `NoContent`, `NotFound`, `SseResponse`, and union/branching helpers) that emit OpenAPI status/payload metadata directly from handler return types, and unify `map_*` / `api_*` into a single registration path.
 - Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
 ## Documentation
