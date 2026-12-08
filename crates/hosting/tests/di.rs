@@ -188,6 +188,19 @@ fn instance_registration_returns_same_value() {
 }
 
 #[test]
+fn singleton_instance_alias_registers_prebuilt_value() {
+    let mut services = ServiceCollection::new();
+    services.add_singleton_instance(Singleton { value: 43 });
+
+    let provider = ServiceProvider::new(services);
+    let first = provider.get::<Singleton>().unwrap();
+    let second = provider.get::<Singleton>().unwrap();
+
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(first.value, 43);
+}
+
+#[test]
 fn unregistered_service_returns_error() {
     let provider = ServiceProvider::new(ServiceCollection::new());
 

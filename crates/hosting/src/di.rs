@@ -201,6 +201,17 @@ impl ServiceCollection {
         self
     }
 
+    /// Registers a pre-built singleton instance.
+    ///
+    /// This is an alias for [`add_instance`](Self::add_instance) for call sites
+    /// that read more naturally when the singleton lifetime is explicit.
+    pub fn add_singleton_instance<T>(&mut self, instance: T) -> &mut Self
+    where
+        T: Any + Send + Sync + 'static,
+    {
+        self.add_instance(instance)
+    }
+
     pub fn add_singleton_arc<T, F>(&mut self, factory: F) -> &mut Self
     where
         T: ?Sized + Send + Sync + 'static,

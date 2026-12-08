@@ -65,6 +65,7 @@ builder.configure_server(|opts| {
 - **`max_connections`**: Maximum concurrently open connections. When reached, the server stops accepting until a connection closes (pending clients wait in the OS backlog). `None` disables it.
 - Transient `accept()` failures (for example `EMFILE` when file descriptors run out) are logged and retried after a short backoff; they never stop the server.
 - `run()` shuts down gracefully on `SIGINT` and `SIGTERM` (Ctrl+C on non-Unix platforms).
+- Long-lived SSE or streaming handlers should stop when `cancellation_token()` is cancelled; otherwise graceful drain can wait until `shutdown_drain_timeout` expires. SSE responses can chain `.with_cancellation(context.cancellation_token().clone())` to stop automatically.
 
 ## Request Service Scope
 

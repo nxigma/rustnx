@@ -15,7 +15,7 @@ Canonical docs: `docs/dependency-injection.md`, `docs/configuration.md`, `docs/o
 
 | Lifetime | Register | Semantics |
 | --- | --- | --- |
-| Singleton | `add_singleton`, `add_instance` | One instance shared by the provider |
+| Singleton | `add_singleton`, `add_singleton_instance`, `add_instance` | One instance shared by the provider |
 | Scoped | `add_scoped` | One instance per HTTP request scope |
 | Transient | `add_transient` | New instance on every resolution |
 

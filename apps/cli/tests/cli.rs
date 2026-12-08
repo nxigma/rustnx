@@ -114,6 +114,24 @@ fn graph_json_contains_packages_and_order() {
         json["build_order"],
         serde_json::json!(["demo-core", "demo-app"])
     );
+
+    let output = rustnx().current_dir(root).arg("graph").output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Workspace Project Graph: \""));
+    assert!(stdout.contains("Topological Build Order (DAG):"));
+    assert!(stdout.contains("1. demo-core (library)"));
+    assert!(stdout.contains("2. demo-app (console)"));
+    assert!(stdout.contains("Dependency Details:"));
+    assert!(stdout.contains("Project: demo-app"));
+    assert!(stdout.contains("Dependencies: demo-core"));
+    assert!(stdout.contains("Dependents:   (none)"));
+    assert!(stdout.contains("Project: demo-core"));
+    assert!(stdout.contains("Dependents:   demo-app"));
 }
 
 #[test]
@@ -168,6 +186,26 @@ fn workspace_init_and_ref_workflow() {
         String::from_utf8_lossy(&init_out.stderr)
     );
 
+    let init_stdout = String::from_utf8_lossy(&init_out.stdout);
+    assert!(init_stdout.contains("Initialized RustNX workspace:"));
+    assert!(init_stdout.contains("✓ Cargo.toml"));
+    assert!(init_stdout.contains("✓ rustnx.toml"));
+    assert!(init_stdout.contains("✓ AGENTS.md & .agents/skills/rustnx/SKILL.md"));
+    assert!(init_stdout.contains("✓ rust-toolchain.toml & .gitignore"));
+    assert!(init_stdout.contains("✓ apps/ & crates/ directories"));
+
+    for path in [
+        "rustnx.toml",
+        "AGENTS.md",
+        ".agents/skills/rustnx/SKILL.md",
+        "rust-toolchain.toml",
+        ".gitignore",
+        "apps",
+        "crates",
+    ] {
+        assert!(root.join(path).exists(), "missing {path}");
+    }
+
     assert!(
         rustnx()
             .current_dir(root)
@@ -197,6 +235,12 @@ fn workspace_init_and_ref_workflow() {
         "stderr: {}",
         String::from_utf8_lossy(&add_ref.stderr)
     );
+    let add_stdout = String::from_utf8_lossy(&add_ref.stdout);
+    assert!(add_stdout.contains("Added reference api -> domain"));
+    assert!(add_stdout.contains("Source:     api"));
+    assert!(add_stdout.contains("Target:     domain"));
+    assert!(add_stdout.contains("Manifest:   apps/api/Cargo.toml"));
+    assert!(add_stdout.contains("Dependency: domain = { path = \"../../crates/domain\" }"));
 
     let list_ref = rustnx()
         .current_dir(root)

@@ -1,4 +1,5 @@
 pub mod app;
+pub mod assets;
 pub mod context;
 pub mod cors;
 pub mod endpoint;
@@ -14,11 +15,14 @@ pub mod problem;
 pub mod rate_limit;
 pub mod response;
 pub mod router;
+pub mod sse;
+mod static_files;
 
 pub use app::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_BODY_SIZE_BYTES,
     DEFAULT_MAX_CONNECTIONS, HttpServerOptions, WebApplication, WebApplicationBuilder, WebServer,
 };
+pub use assets::{Asset, AssetProvider};
 pub use context::{HttpContext, RequestContext};
 pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder, InvalidCorsPolicy};
 pub use endpoint::Endpoint;
@@ -51,3 +55,4 @@ pub use rate_limit::{
 pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 pub use rustnx_hosting::CancellationToken;
+pub use sse::{BoxSseStream, IntoSseEvent, IntoSseStream, SseEvent, SseResponse};

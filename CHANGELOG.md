@@ -5,18 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-08
 
 ### Added
 
+- **Web response ergonomics (`rustnx-web`)**: `Results::bytes` for buffered binary bodies with an explicit content type, `Results::stream_with_headers` for streamed responses that also need headers such as `Cache-Control`, and `From<Infallible> for WebError` so infallible streams can use `Results::stream` directly.
+- **Workspace CLI feedback (`rustnx-cli`)**: `workspace init` now creates `Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`, `rust-toolchain.toml`, `.gitignore`, and the `apps/` / `crates/` layout (defaulting members to `apps/*` and `crates/*`), with checklist output. `ref add` / `ref remove` now show source, target, manifest, and dependency details; `graph` prints a `Workspace Project Graph` heading, package kinds, and per-project dependency/dependent details.
+- **Server-Sent Events (`rustnx-web`)**: `Results::sse` for generic `Stream` sources, `Results::sse_from_broadcast` / `Results::sse_from_mpsc` for Tokio channels, `SseEvent` / `IntoSseEvent` / `IntoSseStream`, and `SseResponse::with_event_name` / `with_keep_alive` / `with_cancellation`. SSE responses set `text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, and `X-Accel-Buffering: no`; broadcast lag is logged and skipped.
+- **Static file serving (`rustnx-web`)**: `WebApplication::map_static` / `RouteGroup::map_static` serve a canonicalized filesystem root with streamed bodies, inferred content types, `Content-Length`, `index.html` directory resolution, and traversal/symlink-escape protection.
+- **Embedded assets (`rustnx-web`)**: dependency-free `AssetProvider` / `Asset` core with `WebApplication::map_assets`, `RouteGroup::map_assets`, and SPA `map_fallback_to_file`. Keys use relative paths with `index.html` resolution, content types can be overridden per asset, and responses include `Content-Length`. Optional `rust-embed` and `include-dir` adapters are exposed through matching `rustnx` facade features (`include_dir` bytes are copied per response), and `Asset::with_cache_control` sets a per-asset `Cache-Control` header.
+- **Singleton instance alias (`rustnx-hosting`)**: `ServiceCollection::add_singleton_instance` as an explicit-lifetime alias for `add_instance`.
 - **Configurable `BackgroundService` supervision (`rustnx-hosting`)**: `BackgroundServiceOptions`, `RestartPolicy` (`Never` / `OnFailure` / `Always`), `RestartExhaustedBehavior` (`StopHost` / `LogOnly`), `BackoffOptions`, and `add_background_service_with_options`. Supports early-completion handling, cancellation-aware exponential backoff with jitter, consecutive restart budgets with stable-run reset, and per-service error/exhaustion policy while preserving existing `add_background_service` defaults.
 
 ### Changed
 
 - **Hosting lifecycle semantics (`rustnx-hosting`)**: `HostOptions::shutdown_timeout` now applies per hosted service instead of one global deadline, so a slow or failing service no longer prevents earlier services from being stopped. `startup_timeout` remains a single deadline for the whole startup phase, and `HostedService::start` now documents that a failed or cancelled start must clean up its own partial resources. Singleton validation and disposal order are deterministic and follow registration order.
+- Bumped the workspace and internal crate versions to `0.7.0`.
 
 ### Fixed
 
+- **Static & asset route registration (`rustnx-web`)**: `RouteHandlerBuilder` now applies metadata, authorization/CORS/rate-limit attributes, and endpoint filters to all routes registered by `map_static`, `map_assets`, and `map_fallback_to_file` (not just the wildcard route). `static_files::route_patterns` also separates exact (`base`, `base/`) and wildcard (`base/{*path}`) routes so sibling prefixes such as `/assets-v2` are not captured.
+- **SSE broadcast stream (`rustnx-web`)**: `BroadcastSseSource` now reuses its heap future allocation across messages via `tokio_util::sync::ReusableBoxFuture`.
+- **Web bind diagnostics (`rustnx-web`)**: `WebApplication::bind` now reports the requested socket address in bind failures, for example `failed to bind 127.0.0.1:3000: ...`, instead of a bare `Io(Os { ... })` debug value.
 - **Background service observability**: errors from `BackgroundService::execute()` are now logged when `BackgroundServiceExceptionBehavior::Ignore` is set, and early normal completion is logged as a warning. Non-panic task cancellation is logged, and provider disposal is covered by the same per-service shutdown timeout.
 
 ## [0.6.2] - 2026-12-08

@@ -9,7 +9,7 @@ RustNX v0.6.2 targets Rust 1.85+ (edition 2024) and is MIT licensed. It is exper
 rustnx = { version = "0.6.2", features = ["web"] }
 ```
 
-Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `full`.
+Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `full`.
 
 ## Start Here
 

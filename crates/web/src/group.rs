@@ -1,5 +1,7 @@
 use std::any::Any;
 use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
@@ -20,6 +22,7 @@ use crate::middleware::{
 };
 use crate::rate_limit::RateLimitEndpointMetadata;
 use crate::response::WebResponse;
+use crate::{assets, static_files};
 
 pub struct RouteGroup<'a> {
     app: &'a mut WebApplication,
@@ -230,6 +233,90 @@ impl<'a> RouteGroup<'a> {
             filters: self.filters.clone(),
             metadata: self.metadata.clone(),
         }
+    }
+
+    /// Serves files from `root` under this group's path plus `request_path`.
+    ///
+    /// Directory requests resolve to `index.html`. The root is canonicalized at
+    /// registration time and requests that escape it are rejected.
+    pub fn map_static(
+        &mut self,
+        request_path: &str,
+        root: impl AsRef<Path>,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let root = static_files::canonical_root(root)?;
+        let (exact, wildcard) = static_files::route_patterns(request_path);
+
+        let mut extra_ids = Vec::with_capacity(exact.len());
+        for path in &exact {
+            let id = self
+                .map_get(path, static_files::handler(Arc::clone(&root), false))?
+                .id()
+                .clone();
+            extra_ids.push(id);
+        }
+
+        let wildcard_id = self
+            .map_get(&wildcard, static_files::handler(root, true))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(&mut *self.app, wildcard_id).with_extra_ids(extra_ids))
+    }
+
+    /// Serves in-memory or embedded assets from `provider` under this group's
+    /// path plus `request_path`.
+    pub fn map_assets(
+        &mut self,
+        request_path: &str,
+        provider: impl assets::AssetProvider,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let provider: Arc<dyn assets::AssetProvider> = Arc::new(provider);
+        let (exact, wildcard) = static_files::route_patterns(request_path);
+
+        let mut extra_ids = Vec::with_capacity(exact.len());
+        for path in &exact {
+            let id = self
+                .map_get(path, assets::handler(Arc::clone(&provider), false))?
+                .id()
+                .clone();
+            extra_ids.push(id);
+        }
+
+        let wildcard_id = self
+            .map_get(&wildcard, assets::handler(provider, true))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(&mut *self.app, wildcard_id).with_extra_ids(extra_ids))
+    }
+
+    /// Serves `file` from `provider` for requests in this group that do not
+    /// match another route.
+    pub fn map_fallback_to_file(
+        &mut self,
+        file: &str,
+        provider: impl assets::AssetProvider,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let provider: Arc<dyn assets::AssetProvider> = Arc::new(provider);
+        let (path, asset) = assets::resolve_fallback(provider.as_ref(), file)?;
+        let root = assets::root_route(&self.prefix);
+
+        let mut extra_ids = Vec::new();
+        if self.app.metadata(&Method::GET, &root).is_none() {
+            let root_id = self
+                .map_get("/", assets::fallback_handler(asset.clone(), path.clone()))?
+                .id()
+                .clone();
+            extra_ids.push(root_id);
+        }
+
+        let wildcard_id = self
+            .map_get("/{*path}", assets::fallback_handler(asset, path))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(&mut *self.app, wildcard_id).with_extra_ids(extra_ids))
     }
 
     pub fn map_get<H, Args>(&mut self, path: &str, handler: H) -> WebResult<RouteHandlerBuilder<'_>>

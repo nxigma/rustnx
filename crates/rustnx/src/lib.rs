@@ -30,9 +30,10 @@ pub mod prelude {
 
     #[cfg(feature = "web")]
     pub use crate::web::{
-        EndpointFilter, FromBody, FromHeader, FromQuery, FromRoute, FromServices, FromServicesArc,
-        HttpContext, IntoResponse, Json, Middleware, Next, ProblemDetails, Results, RouteGroup,
-        WebApplication, WebApplicationBuilder, WebError, WebResponse, WebResult,
+        Asset, AssetProvider, EndpointFilter, FromBody, FromHeader, FromQuery, FromRoute,
+        FromServices, FromServicesArc, HttpContext, IntoResponse, Json, Middleware, Next,
+        ProblemDetails, Results, RouteGroup, WebApplication, WebApplicationBuilder, WebError,
+        WebResponse, WebResult,
     };
 
     #[cfg(feature = "auth")]
