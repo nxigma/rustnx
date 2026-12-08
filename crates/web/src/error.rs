@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 
@@ -124,6 +125,12 @@ pub enum WebError {
 }
 
 pub type WebResult<T> = std::result::Result<T, WebError>;
+
+impl From<Infallible> for WebError {
+    fn from(value: Infallible) -> Self {
+        match value {}
+    }
+}
 
 impl WebError {
     pub fn custom<E>(error: E) -> Self

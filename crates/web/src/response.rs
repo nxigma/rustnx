@@ -4,7 +4,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_core::Stream;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderMap, HeaderValue, StatusCode, header};
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use serde::Serialize;
@@ -204,6 +204,20 @@ impl Results {
         )
     }
 
+    pub fn bytes(
+        status: StatusCode,
+        body: impl Into<Bytes>,
+        content_type: impl AsRef<str>,
+    ) -> WebResult<WebResponse> {
+        let content_type = HeaderValue::from_str(content_type.as_ref())
+            .map_err(|error| WebError::Internal(error.to_string()))?;
+        Ok(response(
+            status,
+            WebBody::from_bytes(body),
+            Some(content_type),
+        ))
+    }
+
     pub fn stream<S, E>(
         stream: S,
         status: StatusCode,
@@ -213,13 +227,24 @@ impl Results {
         S: Stream<Item = Result<Bytes, E>> + Send + 'static,
         E: Into<WebError> + 'static,
     {
+        Self::stream_with_headers(stream, status, content_type, HeaderMap::new())
+    }
+
+    pub fn stream_with_headers<S, E>(
+        stream: S,
+        status: StatusCode,
+        content_type: impl AsRef<str>,
+        headers: HeaderMap,
+    ) -> WebResult<WebResponse>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Send + 'static,
+        E: Into<WebError> + 'static,
+    {
         let content_type = HeaderValue::from_str(content_type.as_ref())
             .map_err(|error| WebError::Internal(error.to_string()))?;
-        Ok(response(
-            status,
-            WebBody::from_stream(stream),
-            Some(content_type),
-        ))
+        let mut response = response(status, WebBody::from_stream(stream), Some(content_type));
+        response.headers_mut().extend(headers);
+        Ok(response)
     }
 
     pub fn json<T>(status: StatusCode, value: &T) -> WebResult<WebResponse>

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Web response ergonomics (`rustnx-web`)**: `Results::bytes` for buffered binary bodies with an explicit content type, `Results::stream_with_headers` for streamed responses that also need headers such as `Cache-Control`, and `From<Infallible> for WebError` so infallible streams can use `Results::stream` directly.
+- **Singleton instance alias (`rustnx-hosting`)**: `ServiceCollection::add_singleton_instance` as an explicit-lifetime alias for `add_instance`.
 - **Configurable `BackgroundService` supervision (`rustnx-hosting`)**: `BackgroundServiceOptions`, `RestartPolicy` (`Never` / `OnFailure` / `Always`), `RestartExhaustedBehavior` (`StopHost` / `LogOnly`), `BackoffOptions`, and `add_background_service_with_options`. Supports early-completion handling, cancellation-aware exponential backoff with jitter, consecutive restart budgets with stable-run reset, and per-service error/exhaustion policy while preserving existing `add_background_service` defaults.
 
 ### Changed
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Web bind diagnostics (`rustnx-web`)**: `WebApplication::bind` now reports the requested socket address in bind failures, for example `failed to bind 127.0.0.1:3000: ...`, instead of a bare `Io(Os { ... })` debug value.
 - **Background service observability**: errors from `BackgroundService::execute()` are now logged when `BackgroundServiceExceptionBehavior::Ignore` is set, and early normal completion is logged as a warning. Non-panic task cancellation is logged, and provider disposal is covered by the same per-service shutdown timeout.
 
 ## [0.6.2] - 2026-12-08

@@ -551,7 +551,13 @@ impl WebApplication {
     }
 
     pub async fn bind(self, addr: impl Into<SocketAddr>) -> WebResult<WebServer> {
-        let listener = TcpListener::bind(addr.into()).await?;
+        let addr = addr.into();
+        let listener = TcpListener::bind(addr).await.map_err(|error| {
+            WebError::Io(std::io::Error::new(
+                error.kind(),
+                format!("failed to bind {addr}: {error}"),
+            ))
+        })?;
         let local_addr = listener.local_addr()?;
         Ok(WebServer {
             app: Arc::new(self),

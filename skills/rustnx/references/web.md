@@ -94,7 +94,9 @@ Rules:
 | `Results::problem(code, title, detail)` | RFC 9457 `application/problem+json` |
 | `Results::problem_details(problem)` | Structured extensions |
 | `Results::validation_problem(errors, title, status)` | 400 with `errors` map |
+| `Results::bytes(code, body, content_type)` | Buffered bytes with explicit content type |
 | `Results::stream(stream, code, content_type)` | Streamed body |
+| `Results::stream_with_headers(stream, code, content_type, headers)` | Streamed body with extra headers |
 
 `ProblemDetails::new(status, title)` supports `.with_type`, `.with_detail`, `.with_instance`, and `.with_extension(key, value)`.
 
@@ -177,7 +179,7 @@ Reusable filters implement `EndpointFilter` and register with `add_endpoint_filt
 
 ## Context
 
-`RequestContext` exposes `method()`, `path()`, `query()`, `header(name)`, `body()`, `json::<T>()`, `items`, and per-request state. `CancellationToken` is cancelled when the request ends.
+`RequestContext` exposes `method()`, `path()`, `query()`, `header(name)`, `body()`, `json::<T>()`, `items`, and per-request state. `CancellationToken` is cancelled on request timeout and shutdown; stop long-lived streams on it to keep graceful drain prompt.
 
 ## Server Options
 

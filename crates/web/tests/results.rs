@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_core::Stream;
-use http::{Request, StatusCode};
+use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use http_body_util::Full;
 use rustnx_web::{CancellationToken, Json, Results, VALIDATION_PROBLEM_TYPE, WebApplication};
 use serde_json::{Value, json};
@@ -34,6 +35,25 @@ struct ChunkStream {
 
 impl Stream for ChunkStream {
     type Item = Result<Bytes, rustnx_web::WebError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.index < self.chunks.len() {
+            let chunk = self.chunks[self.index];
+            self.index += 1;
+            Poll::Ready(Some(Ok(Bytes::from_static(chunk.as_bytes()))))
+        } else {
+            Poll::Ready(None)
+        }
+    }
+}
+
+struct InfallibleChunkStream {
+    chunks: Vec<&'static str>,
+    index: usize,
+}
+
+impl Stream for InfallibleChunkStream {
+    type Item = Result<Bytes, Infallible>;
 
     fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if self.index < self.chunks.len() {
@@ -156,6 +176,82 @@ async fn results_stream_delivers_chunked_body_and_suppresses_body_for_head() {
     assert_eq!(head.status(), StatusCode::OK);
     let head_bytes = head.into_body().into_bytes().await.unwrap();
     assert!(head_bytes.is_empty());
+}
+
+#[tokio::test]
+async fn bytes_helper_sets_status_body_and_content_type() {
+    let mut app = WebApplication::builder().build();
+
+    app.map_get("/pixel", || async {
+        Results::bytes(StatusCode::OK, Bytes::from_static(b"PNG"), "image/png")
+    })
+    .unwrap();
+
+    let response = app.handle(request("GET", "/pixel")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        response.body().as_bytes().cloned().unwrap_or_default(),
+        Bytes::from_static(b"PNG")
+    );
+}
+
+#[tokio::test]
+async fn stream_with_headers_preserves_content_type_and_adds_headers() {
+    let mut app = WebApplication::builder().build();
+
+    app.map_get("/events", || async {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+
+        Results::stream_with_headers(
+            InfallibleChunkStream {
+                chunks: vec!["data: one\n\n", "data: two\n\n"],
+                index: 0,
+            },
+            StatusCode::OK,
+            "text/event-stream; charset=utf-8",
+            headers,
+        )
+    })
+    .unwrap();
+
+    let response = app.handle(request("GET", "/events")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream; charset=utf-8"
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    let bytes = response.into_body().into_bytes().await.unwrap();
+    assert_eq!(
+        String::from_utf8(bytes.to_vec()).unwrap(),
+        "data: one\n\ndata: two\n\n"
+    );
+}
+
+#[tokio::test]
+async fn bind_error_includes_requested_address() {
+    let first = WebApplication::builder()
+        .build()
+        .bind(([127, 0, 0, 1], 0))
+        .await
+        .unwrap();
+    let addr = first.local_addr();
+
+    let error = match WebApplication::builder().build().bind(addr).await {
+        Ok(_) => panic!("second bind unexpectedly succeeded"),
+        Err(error) => error,
+    };
+
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("failed to bind {addr}")),
+        "unexpected bind error: {error}"
+    );
 }
 
 #[tokio::test]

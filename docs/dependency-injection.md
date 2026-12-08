@@ -6,7 +6,7 @@
 
 | Lifetime | Registration | Semantics |
 |---|---|---|
-| `Singleton` | `add_singleton` / `add_instance` | Instantiated once (atomically on first resolution) and shared across all scopes |
+| `Singleton` | `add_singleton` / `add_singleton_instance` / `add_instance` | Instantiated once (atomically on first resolution) and shared across all scopes |
 | `Scoped` | `add_scoped` | Instantiated once per HTTP request scope (`create_scope()`) and shared within that request |
 | `Transient` | `add_transient` | Instantiated fresh on every resolution |
 
