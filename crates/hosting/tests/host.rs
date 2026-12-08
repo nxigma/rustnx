@@ -1,11 +1,13 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior,
-    CancellationToken, DiError, DisposeFuture, HostApplicationBuilder,
+    BackgroundServiceOptions, CancellationToken, DiError, DisposeFuture, HostApplicationBuilder,
     HostApplicationBuilderSettings, HostApplicationLifetime, HostFuture, HostOptions,
-    HostServiceCollectionExt, HostedService, OptionsServiceCollectionExt,
+    HostServiceCollectionExt, HostedService, OptionsServiceCollectionExt, RestartExhaustedBehavior,
+    RestartPolicy,
 };
 use serde::Deserialize;
 
@@ -541,4 +543,339 @@ async fn host_dispose_times_out_via_shutdown_timeout() {
         .expect("dispose did not time out")
         .unwrap_err();
     assert!(matches!(err, DiError::Host(msg) if msg.contains("dispose timed out")));
+}
+
+struct FlakyWorker {
+    attempts: Arc<AtomicUsize>,
+    succeed_on: usize,
+    lifetime: HostApplicationLifetime,
+}
+
+impl BackgroundService for FlakyWorker {
+    fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture {
+        let attempts = Arc::clone(&self.attempts);
+        let succeed_on = self.succeed_on;
+        let lifetime = self.lifetime.clone();
+        Box::pin(async move {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt < succeed_on {
+                return Err(DiError::Host(format!("attempt {attempt} failed")));
+            }
+            lifetime.stop_application();
+            stopping_token.cancelled().await;
+            Ok(())
+        })
+    }
+}
+
+struct AlwaysFailingWorker {
+    attempts: Arc<AtomicUsize>,
+}
+
+impl BackgroundService for AlwaysFailingWorker {
+    fn execute(&self, _stopping_token: CancellationToken) -> BackgroundFuture {
+        let attempts = Arc::clone(&self.attempts);
+        Box::pin(async move {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            Err(DiError::Host(format!("attempt {attempt} failed")))
+        })
+    }
+}
+
+struct CompletingWorker;
+
+impl BackgroundService for CompletingWorker {
+    fn execute(&self, _stopping_token: CancellationToken) -> BackgroundFuture {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct PanicThenStopWorker {
+    attempts: Arc<AtomicUsize>,
+    lifetime: HostApplicationLifetime,
+}
+
+impl BackgroundService for PanicThenStopWorker {
+    fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture {
+        let attempts = Arc::clone(&self.attempts);
+        let lifetime = self.lifetime.clone();
+        Box::pin(async move {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt == 1 {
+                panic!("background worker panicked once");
+            }
+            lifetime.stop_application();
+            stopping_token.cancelled().await;
+            Ok(())
+        })
+    }
+}
+
+fn fast_restart_options(max_restarts: Option<usize>) -> BackgroundServiceOptions {
+    let mut options = BackgroundServiceOptions {
+        on_error: BackgroundServiceExceptionBehavior::Ignore,
+        restart: RestartPolicy::OnFailure,
+        ..Default::default()
+    };
+    options.backoff.initial = Duration::from_millis(1);
+    options.backoff.max = Duration::from_millis(2);
+    options.backoff.multiplier = 1.0;
+    options.backoff.jitter = false;
+    options.backoff.max_restarts = max_restarts;
+    options.backoff.reset_after = None;
+    options
+}
+
+#[tokio::test]
+async fn background_service_restarts_after_failure() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder.services.add_background_service_with_options(
+        fast_restart_options(Some(5)),
+        move |ctx| {
+            Ok(FlakyWorker {
+                attempts: Arc::clone(&worker_attempts),
+                succeed_on: 3,
+                lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
+            })
+        },
+    );
+
+    let mut host = builder.build().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn background_service_panic_restarts_on_failure() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder.services.add_background_service_with_options(
+        fast_restart_options(Some(5)),
+        move |ctx| {
+            Ok(PanicThenStopWorker {
+                attempts: Arc::clone(&worker_attempts),
+                lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
+            })
+        },
+    );
+
+    let mut host = builder.build().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn background_service_stop_host_on_completion_takes_priority_over_restart() {
+    let options = BackgroundServiceOptions {
+        stop_host_on_completion: true,
+        restart: RestartPolicy::Always,
+        ..Default::default()
+    };
+
+    let mut builder = HostApplicationBuilder::new();
+    builder
+        .services
+        .add_background_service_with_options(options, |_| Ok(CompletingWorker));
+
+    let mut host = builder.build().unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("completed before shutdown")));
+}
+
+#[tokio::test]
+async fn background_service_always_restarts_after_completion() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut options = fast_restart_options(Some(5));
+    options.restart = RestartPolicy::Always;
+
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder
+        .services
+        .add_background_service_with_options(options, move |ctx| {
+            Ok(FlakyWorker {
+                attempts: Arc::clone(&worker_attempts),
+                succeed_on: 3,
+                lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
+            })
+        });
+
+    let mut host = builder.build().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn background_service_exhaustion_stops_host() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut options = fast_restart_options(Some(1));
+    options.on_exhausted = RestartExhaustedBehavior::StopHost;
+
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder
+        .services
+        .add_background_service_with_options(options, move |_| {
+            Ok(AlwaysFailingWorker {
+                attempts: Arc::clone(&worker_attempts),
+            })
+        });
+
+    let mut host = builder.build().unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("restart budget")));
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn background_service_exhaustion_can_log_and_continue() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut options = fast_restart_options(Some(1));
+    options.on_exhausted = RestartExhaustedBehavior::LogOnly;
+
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder
+        .services
+        .add_background_service_with_options(options, move |_| {
+            Ok(AlwaysFailingWorker {
+                attempts: Arc::clone(&worker_attempts),
+            })
+        });
+
+    let mut host = builder.build().unwrap();
+    let lifetime = host.lifetime().clone();
+    let wait_attempts = Arc::clone(&attempts);
+    tokio::spawn(async move {
+        while wait_attempts.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        lifetime.stop_application();
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn background_service_backoff_is_cancelled_by_stop() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut options = fast_restart_options(None);
+    options.backoff.initial = Duration::from_secs(10);
+    options.backoff.max = Duration::from_secs(10);
+
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder
+        .services
+        .add_background_service_with_options(options, move |_| {
+            Ok(AlwaysFailingWorker {
+                attempts: Arc::clone(&worker_attempts),
+            })
+        });
+
+    let mut host = builder.build().unwrap();
+    host.start().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while attempts.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("worker never ran");
+    tokio::time::timeout(Duration::from_secs(1), host.stop())
+        .await
+        .expect("stop waited for restart backoff")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn builder_rejects_stop_host_with_on_failure_restart() {
+    let options = BackgroundServiceOptions {
+        restart: RestartPolicy::OnFailure,
+        ..Default::default()
+    };
+
+    let mut builder = HostApplicationBuilder::new();
+    builder
+        .services
+        .add_background_service_with_options(options, |_| Ok(FailingWorker));
+
+    let err = match builder.build() {
+        Ok(_) => panic!("contradictory background service options were accepted"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("RestartPolicy::OnFailure")));
+}
+
+struct SlowFlakyWorker {
+    attempts: Arc<AtomicUsize>,
+    fail_until: usize,
+    lifetime: HostApplicationLifetime,
+}
+
+impl BackgroundService for SlowFlakyWorker {
+    fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture {
+        let attempts = Arc::clone(&self.attempts);
+        let fail_until = self.fail_until;
+        let lifetime = self.lifetime.clone();
+        Box::pin(async move {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if attempt <= fail_until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                return Err(DiError::Host(format!("attempt {attempt} failed")));
+            }
+            lifetime.stop_application();
+            stopping_token.cancelled().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn background_service_reset_after_restores_restart_budget() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut options = fast_restart_options(Some(1));
+    options.backoff.reset_after = Some(Duration::from_millis(10));
+
+    let mut builder = HostApplicationBuilder::new();
+    let worker_attempts = Arc::clone(&attempts);
+    builder
+        .services
+        .add_background_service_with_options(options, move |ctx| {
+            Ok(SlowFlakyWorker {
+                attempts: Arc::clone(&worker_attempts),
+                fail_until: 2,
+                lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
+            })
+        });
+
+    let mut host = builder.build().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), host.run())
+        .await
+        .expect("host did not stop")
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
 }

@@ -16,9 +16,10 @@ pub use di::{
 };
 pub use error::{DiError, Result};
 pub use host::{
-    BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior, Host,
-    HostApplicationBuilder, HostApplicationBuilderSettings, HostApplicationLifetime,
-    HostEnvironment, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
+    BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior,
+    BackgroundServiceOptions, BackoffOptions, Host, HostApplicationBuilder,
+    HostApplicationBuilderSettings, HostApplicationLifetime, HostEnvironment, HostFuture,
+    HostOptions, HostServiceCollectionExt, HostedService, RestartExhaustedBehavior, RestartPolicy,
     shutdown_signal,
 };
 pub use logging::{LoggingOptions, init_logging, init_logging_from_config};

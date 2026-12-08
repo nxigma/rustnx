@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Configurable `BackgroundService` supervision (`rustnx-hosting`)**: `BackgroundServiceOptions`, `RestartPolicy` (`Never` / `OnFailure` / `Always`), `RestartExhaustedBehavior` (`StopHost` / `LogOnly`), `BackoffOptions`, and `add_background_service_with_options`. Supports early-completion handling, cancellation-aware exponential backoff with jitter, consecutive restart budgets with stable-run reset, and per-service error/exhaustion policy while preserving existing `add_background_service` defaults.
+
+### Changed
+
+- **Hosting lifecycle semantics (`rustnx-hosting`)**: `HostOptions::shutdown_timeout` now applies per hosted service instead of one global deadline, so a slow or failing service no longer prevents earlier services from being stopped. `startup_timeout` remains a single deadline for the whole startup phase, and `HostedService::start` now documents that a failed or cancelled start must clean up its own partial resources. Singleton validation and disposal order are deterministic and follow registration order.
+
+### Fixed
+
+- **Background service observability**: errors from `BackgroundService::execute()` are now logged when `BackgroundServiceExceptionBehavior::Ignore` is set, and early normal completion is logged as a warning. Non-panic task cancellation is logged, and provider disposal is covered by the same per-service shutdown timeout.
+
 ## [0.6.2] - 2026-12-08
 
 ### Added
