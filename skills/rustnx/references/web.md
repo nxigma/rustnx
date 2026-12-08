@@ -2,7 +2,7 @@
 
 Module: `rustnx::web` (enable the `web` feature, on by default).
 
-Canonical docs: `docs/routing.md`, `docs/route-groups.md`, `docs/declarative-binding.md`, `docs/http-context.md`, `docs/middleware.md`, `docs/responses.md`, `docs/exception-handling.md`, `docs/endpoint-filters.md`, `docs/cors.md`, `docs/forwarded-headers.md`, `docs/rate-limiting.md`.
+Canonical docs: `docs/routing.md`, `docs/static-files.md`, `docs/route-groups.md`, `docs/declarative-binding.md`, `docs/http-context.md`, `docs/middleware.md`, `docs/responses.md`, `docs/exception-handling.md`, `docs/endpoint-filters.md`, `docs/cors.md`, `docs/forwarded-headers.md`, `docs/rate-limiting.md`.
 
 ## Routes
 
@@ -97,6 +97,17 @@ Rules:
 | `Results::bytes(code, body, content_type)` | Buffered bytes with explicit content type |
 | `Results::stream(stream, code, content_type)` | Streamed body |
 | `Results::stream_with_headers(stream, code, content_type, headers)` | Streamed body with extra headers |
+| `Results::sse(stream)` | SSE from any `Stream<Item = T>` where `T: IntoSseEvent` |
+| `Results::sse_from_broadcast(receiver)` | SSE from a Tokio broadcast receiver |
+| `Results::sse_from_mpsc(receiver)` | SSE from a Tokio mpsc receiver |
+
+SSE helpers set `text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, and
+`X-Accel-Buffering: no`. Chain `.with_event_name("log")`,
+`.with_keep_alive(Duration::from_secs(15))`, and
+`.with_cancellation(context.cancellation_token().clone())`; keep-alive uses SSE comments.
+`SseEvent` supports text, JSON, comments, event names, IDs, and retry delays. Tokio channel sources
+use the dedicated `Results::sse_from_*` constructors; `Results::sse` accepts generic `Stream`
+sources. Without `.with_cancellation(...)`, end the source on request cancellation.
 
 `ProblemDetails::new(status, title)` supports `.with_type`, `.with_detail`, `.with_instance`, and `.with_extension(key, value)`.
 
@@ -110,6 +121,50 @@ app.map_get("/conflict", || async {
         .with_extension("code", "WAREHOUSE_EXISTS")
 })?;
 ```
+
+## Static Files and Assets
+
+Filesystem roots:
+
+```rust
+app.map_static("/assets", "./public")?;
+// GET /assets/app.js, GET /assets/ -> public/index.html
+```
+
+In-memory or embedded assets:
+
+```rust
+use rustnx::web::{Asset, AssetProvider};
+
+struct Assets;
+
+impl AssetProvider for Assets {
+    fn get(&self, path: &str) -> Option<Asset> {
+        match path {
+            "index.html" => Some(Asset::from_static(include_bytes!("../public/index.html"))),
+            _ => None,
+        }
+    }
+}
+
+app.map_assets("/assets", Assets)?;
+app.map_fallback_to_file("index.html", Assets)?;
+```
+
+- Both APIs are on `WebApplication` and `RouteGroup`; group prefixes apply.
+- Asset keys are relative (no leading `/`); directories resolve to `index.html`.
+- Responses include inferred `Content-Type` and `Content-Length`; use
+  `Asset::with_content_type(...)` to override and `Asset::with_cache_control(...)`
+  for a per-asset policy. `HEAD` returns headers without a body.
+- `map_static` canonicalizes the root at registration and rejects traversal or
+  symlink escapes. `map_fallback_to_file` resolves the fallback asset at
+  registration.
+- Register SPA fallback after API/asset routes. It preserves an existing `GET`
+  route at the group root; do not combine it with `map_assets("/", ...)`.
+- Optional adapters: enable facade features `rust-embed` / `include-dir` and use
+  `Assets` directly or `rustnx::web::assets::IncludeDirAssets::new(&ASSETS)`.
+- No range requests, conditional requests, precompressed variants, fingerprints,
+  ETags, or automatic cache policy yet.
 
 ## Endpoint Metadata
 

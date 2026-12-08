@@ -12,7 +12,7 @@ This skill is the entry point. Read the linked reference or example for the task
 ## Core Rules
 
 - Read the relevant reference before writing code. The repository `docs/` pages are the source of truth.
-- Enable only the facade features you need: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, or `full`.
+- Enable only the facade features you need: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, or `full`.
 - `map_*`, `api_*`, `map_endpoint(s)`, `map_openapi`, and health-check mappings return `Result`; propagate with `?`. `group` returns a `RouteGroup` directly.
 - Handlers take up to 8 typed extractors in any order. At most one `FromBody<T>` per handler.
 - `FromServices<T>` resolves `Arc<T>`; register the service first.
@@ -97,7 +97,7 @@ For a focused change, run `cargo test -p <crate>` and `cargo clippy -p <crate> -
 
 - `docs/quick-start.md`
 - `docs/dependency-injection.md`, `docs/configuration.md`, `docs/options.md`, `docs/hosted-services.md`, `docs/logging.md`
-- `docs/routing.md`, `docs/route-groups.md`, `docs/declarative-binding.md`, `docs/http-context.md`, `docs/middleware.md`
+- `docs/routing.md`, `docs/static-files.md`, `docs/route-groups.md`, `docs/declarative-binding.md`, `docs/http-context.md`, `docs/middleware.md`
 - `docs/responses.md`, `docs/exception-handling.md`, `docs/endpoint-filters.md`
 - `docs/cors.md`, `docs/forwarded-headers.md`, `docs/rate-limiting.md`
 - `docs/auth.md`, `docs/data.md`, `docs/openapi.md`, `docs/health-checks.md`, `docs/cli.md`

@@ -2,6 +2,7 @@ use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -42,6 +43,7 @@ use crate::problem::{
 use crate::rate_limit::{RateLimiterOptions, rate_limiter_middleware};
 use crate::response::{Results, WebBody, WebResponse};
 use crate::router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
+use crate::{assets, static_files};
 
 pub const DEFAULT_MAX_BODY_SIZE_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -447,6 +449,94 @@ impl WebApplication {
 
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {
         RouteGroup::new(self, prefix)
+    }
+
+    /// Serves files from `root` under `request_path`.
+    ///
+    /// Directory requests resolve to `index.html`. The root is canonicalized at
+    /// registration time and requests that escape it are rejected.
+    pub fn map_static(
+        &mut self,
+        request_path: &str,
+        root: impl AsRef<Path>,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let root = static_files::canonical_root(root)?;
+        let (exact, wildcard) = static_files::route_patterns(request_path);
+
+        let mut extra_ids = Vec::with_capacity(exact.len());
+        for path in &exact {
+            let id = self
+                .map_get(path, static_files::handler(Arc::clone(&root), false))?
+                .id()
+                .clone();
+            extra_ids.push(id);
+        }
+
+        let wildcard_id = self
+            .map_get(&wildcard, static_files::handler(root, true))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(self, wildcard_id).with_extra_ids(extra_ids))
+    }
+
+    /// Serves in-memory or embedded assets from `provider` under `request_path`.
+    ///
+    /// Directory-like requests resolve to `index.html`. Providers use relative
+    /// `/`-separated keys with no leading slash.
+    pub fn map_assets(
+        &mut self,
+        request_path: &str,
+        provider: impl assets::AssetProvider,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let provider: Arc<dyn assets::AssetProvider> = Arc::new(provider);
+        let (exact, wildcard) = static_files::route_patterns(request_path);
+
+        let mut extra_ids = Vec::with_capacity(exact.len());
+        for path in &exact {
+            let id = self
+                .map_get(path, assets::handler(Arc::clone(&provider), false))?
+                .id()
+                .clone();
+            extra_ids.push(id);
+        }
+
+        let wildcard_id = self
+            .map_get(&wildcard, assets::handler(provider, true))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(self, wildcard_id).with_extra_ids(extra_ids))
+    }
+
+    /// Serves `file` from `provider` for requests that do not match another route.
+    ///
+    /// Register this after explicit routes. The root path is registered only
+    /// when no `GET` route already exists there.
+    pub fn map_fallback_to_file(
+        &mut self,
+        file: &str,
+        provider: impl assets::AssetProvider,
+    ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let provider: Arc<dyn assets::AssetProvider> = Arc::new(provider);
+        let (path, asset) = assets::resolve_fallback(provider.as_ref(), file)?;
+        let root = assets::root_route("");
+
+        let mut extra_ids = Vec::new();
+        if self.metadata(&Method::GET, &root).is_none() {
+            let root_id = self
+                .map_get("/", assets::fallback_handler(asset.clone(), path.clone()))?
+                .id()
+                .clone();
+            extra_ids.push(root_id);
+        }
+
+        let wildcard_id = self
+            .map_get("/{*path}", assets::fallback_handler(asset, path))?
+            .id()
+            .clone();
+
+        Ok(RouteHandlerBuilder::new(self, wildcard_id).with_extra_ids(extra_ids))
     }
 
     pub fn map_endpoint(&mut self, endpoint: impl Endpoint) -> WebResult<()> {

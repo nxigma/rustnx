@@ -89,6 +89,12 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
+- **Static asset pipeline (`rustnx-web`)**: the dependency-free `AssetProvider` core, `map_assets`, SPA `map_fallback_to_file`, and optional `rust-embed` / `include-dir` adapters are implemented. Remaining work:
+  - Build-time asset manifest and direct route registration instead of per-request filesystem probes.
+  - Build-time Brotli/Gzip precompression with `Accept-Encoding` negotiation.
+  - SHA-256 content fingerprints and aggressive immutable cache headers.
+  - Build-time ETag/Last-Modified metadata with `304 Not Modified` handling.
+  - Zero-copy serving for small assets and an optional built-in embedding macro.
 - Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
 ## Documentation
@@ -96,6 +102,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [Quick Start](./docs/quick-start.md)
 - [CLI Reference](./docs/cli.md)
 - [Routing & Endpoints](./docs/routing.md)
+- [Static Files & Assets](./docs/static-files.md)
 - [Route Groups](./docs/route-groups.md)
 - [Declarative Binding (`From*`)](./docs/declarative-binding.md)
 - [HTTP Context & Lifecycle](./docs/http-context.md)

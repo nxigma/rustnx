@@ -68,6 +68,22 @@ impl Workspace {
             .find(|package| package.name.as_ref() == name)
     }
 
+    pub fn package_kind(&self, name: &str) -> Option<&'static str> {
+        let package = self.package(name)?;
+        let has_bin = package.targets.iter().any(|target| target.is_bin());
+
+        if !has_bin {
+            return Some("library");
+        }
+
+        let uses_web = package
+            .dependencies
+            .iter()
+            .any(|dependency| matches!(dependency.name.as_str(), "rustnx" | "rustnx-web"));
+
+        Some(if uses_web { "webapi" } else { "console" })
+    }
+
     pub fn package_for_dir(&self, dir: impl AsRef<Path>) -> Option<&Package> {
         let dir = dir.as_ref();
         let mut best: Option<&Package> = None;

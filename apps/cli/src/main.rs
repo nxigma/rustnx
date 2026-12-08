@@ -584,32 +584,38 @@ fn run_graph(args: GraphArgs) -> Result<i32> {
         return Ok(0);
     }
 
-    println!(
-        "Workspace: {} ({})",
-        workspace.name(),
-        workspace.root().display()
-    );
-
-    println!("\nBuild order:");
+    println!("Workspace Project Graph: \"{}\"", workspace.name());
+    println!();
+    println!("Topological Build Order (DAG):");
     for (index, name) in build_order.iter().enumerate() {
-        let path = graph
-            .path(name)
-            .map(|path| format!(" ({})", path.display()))
-            .unwrap_or_default();
-        println!("  {}. {name}{path}", index + 1);
+        let kind = workspace.package_kind(name).unwrap_or("package");
+        println!("  {}. {name} ({kind})", index + 1);
     }
 
-    println!("\nDependencies:");
-    let edges = graph.edges();
-    if edges.is_empty() {
-        println!("  (none)");
-    } else {
-        for (from, to) in edges {
-            println!("  {from} -> {to}");
-        }
+    println!();
+    println!("Dependency Details:");
+    println!("{}", "-".repeat(80));
+    for name in build_order.iter().rev() {
+        println!("Project: {name}");
+        println!(
+            "  Dependencies: {}",
+            format_relation(&graph.dependencies(name))
+        );
+        println!(
+            "  Dependents:   {}",
+            format_relation(&graph.dependents(name))
+        );
     }
 
     Ok(0)
+}
+
+fn format_relation(items: &[String]) -> String {
+    if items.is_empty() {
+        "(none)".to_string()
+    } else {
+        items.join(", ")
+    }
 }
 
 fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
@@ -620,8 +626,21 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
             Some(path) => resolve_path(&cwd, path),
             None => cwd,
         };
+        let members = if members.is_empty() {
+            vec!["apps/*".to_string(), "crates/*".to_string()]
+        } else {
+            members
+        };
         let manifest = rustnx_core::manifest::init_workspace(&root, &members)?;
-        println!("Initialized Cargo workspace at {}", manifest.display());
+        init_workspace_layout(&root)?;
+
+        println!("Initialized RustNX workspace:");
+        println!("  ✓ Cargo.toml (workspace & shared dependencies)");
+        println!("  ✓ rustnx.toml (workspace layout & boundary rules)");
+        println!("  ✓ AGENTS.md & .agents/skills/rustnx/SKILL.md (AI agent context)");
+        println!("  ✓ rust-toolchain.toml & .gitignore");
+        println!("  ✓ apps/ & crates/ directories");
+        println!("\nManifest: {}", manifest.display());
         return Ok(0);
     }
 
@@ -705,6 +724,112 @@ fn run_workspace(args: WorkspaceArgs) -> Result<i32> {
     }
 }
 
+fn init_workspace_layout(root: &Path) -> Result<()> {
+    let workspace_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("workspace");
+
+    let rustnx_toml = format!(
+        r#"# RustNX workspace layout and boundary rules.
+# Boundary enforcement is planned; this file records the intended layout.
+
+[workspace]
+name = "{workspace_name}"
+apps = "apps"
+crates = "crates"
+
+[boundaries]
+# Add allowed crate-to-crate dependencies here, for example:
+# "crates/domain" = ["crates/shared"]
+"#
+    );
+
+    let agents_md = r#"# RustNX Workspace
+
+This workspace is managed by the RustNX CLI.
+
+## Layout
+
+- `apps/` - executable applications and API hosts.
+- `crates/` - reusable libraries.
+- `rustnx.toml` - workspace layout and dependency boundary rules.
+
+## Agent Context
+
+Read `.agents/skills/rustnx/SKILL.md` before changing the workspace.
+
+## Common Commands
+
+```bash
+rustnx new webapi server --path apps/server
+rustnx new library domain --path crates/domain
+rustnx ref add domain --project server
+rustnx graph
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+"#;
+
+    let skill_md = format!(
+        r#"---
+name: rustnx
+description: Work in the {workspace_name} RustNX workspace. Use for Rust, RustNX, workspace layout, Cargo, and agent guidance.
+---
+
+# RustNX Workspace
+
+This project uses the RustNX framework.
+
+## Layout
+
+- `apps/` contains executable applications and API hosts.
+- `crates/` contains reusable libraries.
+- `rustnx.toml` records workspace layout and boundary rules.
+
+## Rules
+
+- Use the `rustnx` facade crate for framework APIs.
+- Add inter-crate dependencies with `rustnx ref add <target> --project <source>`.
+- Inspect the workspace with `rustnx workspace list` and `rustnx graph`.
+- Verify changes with `cargo fmt --all`, workspace clippy, and workspace tests.
+"#
+    );
+
+    write_if_missing(&root.join("rustnx.toml"), &rustnx_toml)?;
+    write_if_missing(&root.join("AGENTS.md"), agents_md)?;
+    write_if_missing(&root.join(".agents/skills/rustnx/SKILL.md"), &skill_md)?;
+    write_if_missing(
+        &root.join("rust-toolchain.toml"),
+        r#"[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+"#,
+    )?;
+    write_if_missing(&root.join(".gitignore"), "/target\n")?;
+
+    fs::create_dir_all(root.join("apps"))
+        .with_context(|| format!("failed to create {}", root.join("apps").display()))?;
+    fs::create_dir_all(root.join("crates"))
+        .with_context(|| format!("failed to create {}", root.join("crates").display()))?;
+
+    Ok(())
+}
+
+fn write_if_missing(path: &Path, contents: &str) -> Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+
+    fs::write(path, contents).with_context(|| format!("failed to write {}", path.display()))
+}
+
 fn run_ref(args: RefArgs) -> Result<i32> {
     let cwd = current_dir()?;
     let workspace = Workspace::discover(&cwd)
@@ -723,20 +848,51 @@ fn run_ref(args: RefArgs) -> Result<i32> {
     match args.command {
         RefCommand::Add { target, project } => {
             let from = resolve_project(project.as_deref())?;
+            let from_package = workspace
+                .package(&from)
+                .with_context(|| format!("package {from:?} not found in workspace"))?;
+            let target_package = workspace
+                .package(&target)
+                .with_context(|| format!("package {target:?} not found in workspace"))?;
+            let target_name = target_package.name.as_ref();
+            let manifest = from_package.manifest_path.as_std_path();
+
             if workspace.add_reference(&from, &target)? {
                 println!("Added reference {from} -> {target}");
             } else {
                 println!("{from} already references {target}");
             }
+
+            println!("  Source:     {from}");
+            println!("  Target:     {target}");
+            println!(
+                "  Manifest:   {}",
+                workspace_relative_path(&workspace, manifest)
+            );
+            if let Some(path) = dependency_path(&workspace, &from, target_name)? {
+                println!("  Dependency: {target_name} = {{ path = {path:?} }}");
+            }
             Ok(0)
         }
         RefCommand::Remove { target, project } => {
             let from = resolve_project(project.as_deref())?;
+            let from_package = workspace
+                .package(&from)
+                .with_context(|| format!("package {from:?} not found in workspace"))?;
+            let manifest = from_package.manifest_path.as_std_path();
+
             if workspace.remove_reference(&from, &target)? {
                 println!("Removed reference {from} -> {target}");
             } else {
                 println!("{from} does not reference {target}");
             }
+
+            println!("  Source:     {from}");
+            println!("  Target:     {target}");
+            println!(
+                "  Manifest:   {}",
+                workspace_relative_path(&workspace, manifest)
+            );
             Ok(0)
         }
         RefCommand::List { project } => {
@@ -761,6 +917,26 @@ fn run_ref(args: RefArgs) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+fn workspace_relative_path(workspace: &Workspace, path: &Path) -> String {
+    path.strip_prefix(workspace.root())
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn dependency_path(workspace: &Workspace, project: &str, target: &str) -> Result<Option<String>> {
+    let package = workspace
+        .package(project)
+        .with_context(|| format!("package {project:?} not found in workspace"))?;
+    let dependencies =
+        rustnx_core::manifest::list_dependencies(package.manifest_path.as_std_path())?;
+
+    Ok(dependencies
+        .into_iter()
+        .find(|(name, _)| name == target)
+        .and_then(|(_, path)| path))
 }
 
 fn find_enclosing_workspace_root(start: &Path) -> Option<PathBuf> {

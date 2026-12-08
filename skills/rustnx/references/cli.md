@@ -58,7 +58,10 @@ rustnx workspace add crates/domain
 rustnx workspace remove crates/domain
 ```
 
-Edits `Cargo.toml` with `toml_edit` and respects existing member globs such as `crates/*`.
+`workspace init` defaults to `apps/*` and `crates/*`, creates both directories, and writes
+`Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`,
+`rust-toolchain.toml`, and `.gitignore` without overwriting existing files. Other workspace
+commands edit `Cargo.toml` with `toml_edit` and respect existing member globs such as `crates/*`.
 
 ## Inter-Crate References
 
@@ -68,7 +71,7 @@ rustnx ref list orders-api
 rustnx ref remove domain --project orders-api
 ```
 
-Adds, lists, and removes path dependencies in `Cargo.toml`. Rejects changes that would create a dependency cycle.
+Adds, lists, and removes path dependencies in `Cargo.toml`. Rejects changes that would create a dependency cycle. `ref add` / `ref remove` print the source, target, and manifest path; `ref add` also prints the dependency spec.
 
 ## Dependency Graph
 
@@ -77,7 +80,7 @@ rustnx graph
 rustnx graph --json
 ```
 
-Reads the resolved Cargo graph and prints the topological build order.
+Reads the resolved Cargo graph and prints `Workspace Project Graph: "<name>"`, the topological build order with package kinds, and per-project dependency details.
 
 ## Database Migrations
 

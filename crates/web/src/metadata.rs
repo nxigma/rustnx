@@ -148,11 +148,19 @@ impl RouteMetadata {
         self.produces.push(produces);
     }
 
+    pub(crate) fn insert_metadata_value(&mut self, key: String, value: MetadataValue) {
+        self.custom.insert(key, value);
+    }
+
+    pub(crate) fn insert_typed_metadata_value(&mut self, type_id: TypeId, value: MetadataValue) {
+        self.typed.insert(type_id, value);
+    }
+
     pub(crate) fn insert_metadata<T>(&mut self, key: impl Into<String>, value: T)
     where
         T: Any + Send + Sync + 'static,
     {
-        self.custom.insert(key.into(), MetadataValue::new(value));
+        self.insert_metadata_value(key.into(), MetadataValue::new(value));
     }
 
     pub(crate) fn insert_metadata_map<I, K, T>(&mut self, entries: I)
@@ -170,8 +178,7 @@ impl RouteMetadata {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.typed
-            .insert(TypeId::of::<T>(), MetadataValue::new(value));
+        self.insert_typed_metadata_value(TypeId::of::<T>(), MetadataValue::new(value));
     }
 
     pub(crate) fn set_body_binding(&mut self, accepts: AcceptsMetadata) -> WebResult<()> {
@@ -312,11 +319,32 @@ fn subsumes(specific: &ProducesMetadata, general: &ProducesMetadata) -> bool {
 pub struct RouteHandlerBuilder<'a> {
     app: &'a mut WebApplication,
     id: RouteId,
+    extra_ids: Vec<RouteId>,
 }
 
 impl<'a> RouteHandlerBuilder<'a> {
     pub(crate) fn new(app: &'a mut WebApplication, id: RouteId) -> Self {
-        Self { app, id }
+        Self {
+            app,
+            id,
+            extra_ids: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_extra_ids(mut self, extra_ids: Vec<RouteId>) -> Self {
+        self.extra_ids = extra_ids;
+        self
+    }
+
+    pub(crate) fn id(&self) -> &RouteId {
+        &self.id
+    }
+
+    fn for_each_route_id(&mut self, mut apply: impl FnMut(&mut WebApplication, &RouteId)) {
+        apply(self.app, &self.id);
+        for extra_id in &self.extra_ids {
+            apply(self.app, extra_id);
+        }
     }
 
     pub fn metadata(&self) -> &RouteMetadata {
@@ -337,17 +365,26 @@ impl<'a> RouteHandlerBuilder<'a> {
     }
 
     pub fn with_summary(&mut self, summary: impl Into<String>) -> &mut Self {
-        self.app.metadata_mut(&self.id).summary = Some(summary.into());
+        let summary = summary.into();
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).summary = Some(summary.clone());
+        });
         self
     }
 
     pub fn with_description(&mut self, description: impl Into<String>) -> &mut Self {
-        self.app.metadata_mut(&self.id).description = Some(description.into());
+        let description = description.into();
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).description = Some(description.clone());
+        });
         self
     }
 
     pub fn with_tag(&mut self, tag: impl Into<String>) -> &mut Self {
-        self.app.metadata_mut(&self.id).add_tag(tag);
+        let tag = tag.into();
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).add_tag(tag.clone());
+        });
         self
     }
 
@@ -356,10 +393,13 @@ impl<'a> RouteHandlerBuilder<'a> {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        for tag in tags {
-            self.app.metadata_mut(&self.id).add_tag(tag);
-        }
-
+        let tags: Vec<String> = tags.into_iter().map(Into::into).collect();
+        self.for_each_route_id(|app, id| {
+            let metadata = app.metadata_mut(id);
+            for tag in &tags {
+                metadata.add_tag(tag.clone());
+            }
+        });
         self
     }
 
@@ -367,7 +407,12 @@ impl<'a> RouteHandlerBuilder<'a> {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.app.metadata_mut(&self.id).insert_metadata(key, value);
+        let key = key.into();
+        let value = MetadataValue::new(value);
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id)
+                .insert_metadata_value(key.clone(), value.clone());
+        });
         self
     }
 
@@ -377,7 +422,16 @@ impl<'a> RouteHandlerBuilder<'a> {
         K: Into<String>,
         T: Any + Send + Sync + 'static,
     {
-        self.app.metadata_mut(&self.id).insert_metadata_map(entries);
+        let entries: Vec<(String, MetadataValue)> = entries
+            .into_iter()
+            .map(|(key, value)| (key.into(), MetadataValue::new(value)))
+            .collect();
+        self.for_each_route_id(|app, id| {
+            let metadata = app.metadata_mut(id);
+            for (key, value) in &entries {
+                metadata.insert_metadata_value(key.clone(), value.clone());
+            }
+        });
         self
     }
 
@@ -385,18 +439,24 @@ impl<'a> RouteHandlerBuilder<'a> {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.app.metadata_mut(&self.id).insert_typed_metadata(value);
+        let type_id = TypeId::of::<T>();
+        let value = MetadataValue::new(value);
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id)
+                .insert_typed_metadata_value(type_id, value.clone());
+        });
         self
     }
 
     pub fn produces(&mut self, status: StatusCode) -> &mut Self {
-        self.app
-            .metadata_mut(&self.id)
-            .add_produces(ProducesMetadata {
-                status,
-                content_type: None,
-                schema: None,
-            });
+        let produces = ProducesMetadata {
+            status,
+            content_type: None,
+            schema: None,
+        };
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).add_produces(produces.clone());
+        });
         self
     }
 
@@ -405,24 +465,26 @@ impl<'a> RouteHandlerBuilder<'a> {
         status: StatusCode,
         content_type: impl Into<String>,
     ) -> &mut Self {
-        self.app
-            .metadata_mut(&self.id)
-            .add_produces(ProducesMetadata {
-                status,
-                content_type: Some(content_type.into()),
-                schema: None,
-            });
+        let produces = ProducesMetadata {
+            status,
+            content_type: Some(content_type.into()),
+            schema: None,
+        };
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).add_produces(produces.clone());
+        });
         self
     }
 
     pub fn produces_schema<T: 'static>(&mut self, status: StatusCode) -> &mut Self {
-        self.app
-            .metadata_mut(&self.id)
-            .add_produces(ProducesMetadata {
-                status,
-                content_type: None,
-                schema: Some(SchemaMetadata::of::<T>()),
-            });
+        let produces = ProducesMetadata {
+            status,
+            content_type: None,
+            schema: Some(SchemaMetadata::of::<T>()),
+        };
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).add_produces(produces.clone());
+        });
         self
     }
 
@@ -431,13 +493,14 @@ impl<'a> RouteHandlerBuilder<'a> {
         status: StatusCode,
         content_type: impl Into<String>,
     ) -> &mut Self {
-        self.app
-            .metadata_mut(&self.id)
-            .add_produces(ProducesMetadata {
-                status,
-                content_type: Some(content_type.into()),
-                schema: Some(SchemaMetadata::of::<T>()),
-            });
+        let produces = ProducesMetadata {
+            status,
+            content_type: Some(content_type.into()),
+            schema: Some(SchemaMetadata::of::<T>()),
+        };
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).add_produces(produces.clone());
+        });
         self
     }
 
@@ -446,9 +509,12 @@ impl<'a> RouteHandlerBuilder<'a> {
     }
 
     pub fn accepts<T: 'static>(&mut self, content_type: impl Into<String>) -> &mut Self {
-        self.app.metadata_mut(&self.id).accepts = Some(AcceptsMetadata {
+        let accepts = AcceptsMetadata {
             content_type: content_type.into(),
             schema: SchemaMetadata::of::<T>(),
+        };
+        self.for_each_route_id(|app, id| {
+            app.metadata_mut(id).accepts = Some(accepts.clone());
         });
         self
     }
@@ -458,8 +524,10 @@ impl<'a> RouteHandlerBuilder<'a> {
         F: Fn(EndpointFilterContext, FilterNext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
-        self.app
-            .add_route_filter(&self.id, EndpointFilterRegistration::from_fn(filter));
+        let registration = EndpointFilterRegistration::from_fn(filter);
+        self.for_each_route_id(|app, id| {
+            app.add_route_filter(id, registration.clone());
+        });
         self
     }
 
@@ -467,8 +535,10 @@ impl<'a> RouteHandlerBuilder<'a> {
     where
         F: EndpointFilter,
     {
-        self.app
-            .add_route_filter(&self.id, EndpointFilterRegistration::from_instance(filter));
+        let registration = EndpointFilterRegistration::from_instance(filter);
+        self.for_each_route_id(|app, id| {
+            app.add_route_filter(id, registration.clone());
+        });
         self
     }
 
@@ -476,8 +546,10 @@ impl<'a> RouteHandlerBuilder<'a> {
     where
         F: EndpointFilter,
     {
-        self.app
-            .add_route_filter(&self.id, EndpointFilterRegistration::from_service::<F>());
+        let registration = EndpointFilterRegistration::from_service::<F>();
+        self.for_each_route_id(|app, id| {
+            app.add_route_filter(id, registration.clone());
+        });
         self
     }
 

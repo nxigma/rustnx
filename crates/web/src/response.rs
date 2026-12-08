@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::error::{BindingIssue, VALIDATION_PROBLEM_TYPE, WebError, WebResult};
 use crate::problem::ProblemDetails;
+use crate::sse::{IntoSseEvent, IntoSseStream, SseResponse};
 
 pub type BoxBodyStream = Pin<Box<dyn Stream<Item = WebResult<Bytes>> + Send>>;
 
@@ -202,6 +203,27 @@ impl Results {
             WebBody::from_bytes(body),
             Some(HeaderValue::from_static("text/html; charset=utf-8")),
         )
+    }
+
+    pub fn sse<S>(source: S) -> SseResponse
+    where
+        S: IntoSseStream,
+    {
+        SseResponse::new(source.into_sse_stream())
+    }
+
+    pub fn sse_from_broadcast<T>(receiver: tokio::sync::broadcast::Receiver<T>) -> SseResponse
+    where
+        T: IntoSseEvent + Clone + Send + 'static,
+    {
+        SseResponse::from_broadcast(receiver)
+    }
+
+    pub fn sse_from_mpsc<T>(receiver: tokio::sync::mpsc::Receiver<T>) -> SseResponse
+    where
+        T: IntoSseEvent + Send + 'static,
+    {
+        SseResponse::from_mpsc(receiver)
     }
 
     pub fn bytes(
