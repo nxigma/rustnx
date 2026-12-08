@@ -26,23 +26,25 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.6.1)
+### What's Implemented (v0.6.2)
 
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton`, `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with startup/shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and reverse-order `AsyncDispose`.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), and RFC 9457 Problem Details.
 - **Authentication & Authorization (`rustnx::auth`)**: `ClaimsPrincipal`, `FromUser`, JWT Bearer (`validate_exp`, `validate_nbf`, >= 32-byte HS256 secret enforcement), API Key (`constant_time_eq`), policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
 - **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
 - **Observability & Health Checks (`rustnx::health_checks`)**: `tracing` integration, HTTP request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
+- **OpenAPI 3.1 (`rustnx::openapi`)**: Typed `api_*` handler introspection, single-generator Draft 2020-12 `$ref` schema components, strict undocumented-schema checks, copy-on-write endpoint overrides, `/openapi/v1.json` serving, optional Scalar UI (`openapi-scalar`), and spec export.
 - **Workspace & Project CLI (`rustnx-cli`, `rustnx-core`)**: Cargo-backed CLI for project scaffolding (`console`, `library`, `webapi`), `Cargo.toml` workspace member management, inter-crate path dependency wiring with cycle detection, dependency graph inspection (`rustnx graph`), SQL migration commands (`rustnx db`), and watch mode.
 
 ## Workspace Crates
 
 | Crate | Path | Purpose |
 | --- | --- | --- |
-| `rustnx` | [`crates/rustnx`](./crates/rustnx) | Main crate (`rustnx::{hosting, web, auth, data, health_checks, prelude}`) |
+| `rustnx` | [`crates/rustnx`](./crates/rustnx) | Main crate (`rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`) |
 | `rustnx-hosting` | [`crates/hosting`](./crates/hosting) | DI container, configuration, options, and host lifecycle |
 | `rustnx-web` | [`crates/web`](./crates/web) | HTTP server, routing, extractors, middleware, and Problem Details |
 | `rustnx-auth` | [`crates/auth`](./crates/auth) | JWT Bearer, API Key, and policy/role authorization |
+| `rustnx-openapi` | [`crates/openapi`](./crates/openapi) | OpenAPI 3.1 document generation, `$ref` components, and export |
 | `rustnx-data` | [`crates/data`](./crates/data) | `DbContext`, `DbSet`, change tracking, and migrations |
 | `rustnx-data-build` | [`crates/data-build`](./crates/data-build) | Compile-time migration discovery and codegen (`build.rs`) |
 | `rustnx-health-checks` | [`crates/health-checks`](./crates/health-checks) | Health check aggregation, timeouts, and `/health` endpoints |
@@ -67,7 +69,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.6.1", features = ["web"] }
+rustnx = { version = "0.6.2", features = ["web"] }
 ```
 
 ```rust
@@ -87,7 +89,6 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-- OpenAPI 3.1 document generation and interactive UI crates (building on existing `RouteMetadata`)
 - Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
 ## Documentation
@@ -111,8 +112,10 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [Hosted Services & Lifecycle](./docs/hosted-services.md)
 - [Logging](./docs/logging.md)
 - [Health Checks](./docs/health-checks.md)
+- [OpenAPI 3.1](./docs/openapi.md)
 - [Data Access](./docs/data.md)
 - [Authentication & Authorization](./docs/auth.md)
+- [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
 
 ## Trademark Notice
 

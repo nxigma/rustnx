@@ -17,6 +17,9 @@ pub use rustnx_data as data;
 #[cfg(feature = "health-checks")]
 pub use rustnx_health_checks as health_checks;
 
+#[cfg(feature = "openapi")]
+pub use rustnx_openapi as openapi;
+
 /// Commonly used types and extension traits across enabled RustNX modules.
 pub mod prelude {
     pub use crate::hosting::{
@@ -43,6 +46,16 @@ pub mod prelude {
         HealthCheck, HealthCheckContext, HealthCheckResult, HealthChecksServiceCollectionExt,
         HealthChecksWebApplicationExt, HealthStatus,
     };
+
+    #[cfg(feature = "openapi")]
+    pub use crate::openapi::{
+        JsonSchema, OpenApiDocument, OpenApiEndpointDocs, OpenApiOptions, OpenApiRouteExt,
+        OpenApiRouteGroupExt, OpenApiWebApplicationBuilderExt, OpenApiWebApplicationExt,
+        PropertyDocs, RequestBodyDocs,
+    };
+
+    #[cfg(feature = "openapi-scalar")]
+    pub use crate::openapi::{ScalarOptions, ScalarWebApplicationExt};
 
     #[cfg(feature = "data")]
     pub use crate::data::{

@@ -1,0 +1,87 @@
+# RustNX
+
+> RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, JWT/API-key authentication, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
+
+RustNX v0.6.2 targets Rust 1.85+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`.
+
+```toml
+[dependencies]
+rustnx = { version = "0.6.2", features = ["web"] }
+```
+
+Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `full`.
+
+## Start Here
+
+- [Quick Start](docs/quick-start.md): Minimal Web API with DI, `From*` binding, and Problem Details.
+- [CLI Reference](docs/cli.md): Project scaffolding, workspace/ref management, build/test/watch, and database migrations.
+- [Agent skill](skills/rustnx/SKILL.md): Task-oriented entry point with `references/` and runnable `examples/` for coding agents working with RustNX.
+- [README](README.md): Overview, implemented features, and workspace crate map.
+
+## Hosting, Dependency Injection & Configuration
+
+- [Dependency Injection](docs/dependency-injection.md): `Singleton`/`Scoped`/`Transient`, trait objects, tokens, installers, eager validation, `AsyncDispose`.
+- [Configuration](docs/configuration.md): Layered `Memory`/`Json`/environment/CLI providers, case-insensitive keys, typed `bind`.
+- [Options Pattern](docs/options.md): `Options<T>`, `configure`, `bind_configuration`, validation, startup validation.
+- [Hosted Services & Lifecycle](docs/hosted-services.md): `HostedService`, `BackgroundService`, timeouts, `SIGINT`/`SIGTERM`, ordered shutdown.
+- [Logging](docs/logging.md): `tracing` setup from `Logging:LogLevel` and HTTP request logging middleware.
+
+## Web API
+
+- [Routing & Endpoints](docs/routing.md): `map_*`, path parameters, wildcard routes, `Endpoint` trait, metadata.
+- [Route Groups](docs/route-groups.md): Prefixes, nested groups, inherited middleware/filters/metadata.
+- [Declarative Binding (`From*`)](docs/declarative-binding.md): `FromRoute`, `FromQuery`, `FromBody`, `FromHeader`, `FromServices`, `CancellationToken`.
+- [HTTP Context & Lifecycle](docs/http-context.md): `RequestContext`, request items, cancellation, request-scoped state.
+- [Middleware](docs/middleware.md): Closure middleware, DI-resolved `MiddlewareService`, group-scoped pipelines.
+- [Responses](docs/responses.md): `Results` helpers, JSON/text/stream responses, `ProblemDetails`.
+- [Exception Handling & Problem Details](docs/exception-handling.md): RFC 9457 errors, validation problems, fallible handlers.
+- [Endpoint Filters](docs/endpoint-filters.md): Per-route filters with typed metadata.
+- [CORS](docs/cors.md): Origin/policy validation and preflight handling.
+- [Forwarded Headers](docs/forwarded-headers.md): Trusted proxy handling for scheme/host/client IP.
+- [Rate Limiting](docs/rate-limiting.md): Bounded rate limiting with IPv6 `/64` partitioning.
+
+## Auth, Data & Operations
+
+- [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, JWT Bearer, API keys, policies, roles, fallback policies.
+- [Data Access](docs/data.md): `DbContext`, `DbSet`, change tracking, transactions/savepoints, unit of work, migrations, health checks.
+- [OpenAPI 3.1](docs/openapi.md): `api_*` introspection, `$ref` components, strict mode, Scalar UI, spec export.
+- [Health Checks](docs/health-checks.md): Tagged liveness/readiness probes, timeouts, `/health` endpoints.
+- [ADR 0001: OpenAPI 3.1 & Schema Binding](docs/decisions/0001-openapi-3-1-and-schema-binding.md): Architecture and trade-offs for OpenAPI generation.
+
+## CLI
+
+Install with `cargo install --path apps/cli`; the binary is `rustnx`.
+
+- `rustnx new console|library|webapi <Name> [--path <dir>]`: Scaffold a project and register it in the workspace.
+- `rustnx build|run|test|check|restore|clean [cargo args]`: Forward to Cargo.
+- `rustnx watch <build|run|test|check>`: Restart on `.rs`, `Cargo.toml`, `Cargo.lock`, and `appsettings*.json` changes.
+- `rustnx graph [--json]`: Print the topological build order of the workspace DAG.
+- `rustnx workspace init|list|add|remove`: Manage workspace members.
+- `rustnx ref add|list|remove`: Manage inter-crate path dependencies with cycle detection.
+- `rustnx db add|status|migrate|rollback`: Scaffold and apply `.up.sql`/`.down.sql` migrations.
+
+## Workspace Crates
+
+- [`rustnx`](crates/rustnx): Facade crate with feature-gated re-exports and `prelude`.
+- [`rustnx-hosting`](crates/hosting): DI container, configuration, options, host lifecycle.
+- [`rustnx-web`](crates/web): HTTP server, routing, extractors, middleware, Problem Details.
+- [`rustnx-auth`](crates/auth): JWT Bearer, API keys, policy/role authorization.
+- [`rustnx-data`](crates/data): `DbContext`, `DbSet`, change tracking, transactions, migrations.
+- [`rustnx-data-build`](crates/data-build): Compile-time migration discovery and codegen for `build.rs`.
+- [`rustnx-openapi`](crates/openapi): OpenAPI 3.1 document generation, components, export, Scalar UI.
+- [`rustnx-health-checks`](crates/health-checks): Health check aggregation, tags, timeouts, endpoint mapping.
+- [`rustnx-core`](crates/core): Cargo workspace discovery, `petgraph` DAG, `Cargo.toml` helpers.
+- [`rustnx-cli`](apps/cli): `rustnx` CLI binary.
+
+## For Coding Agents
+
+- Read [SKILL.md](SKILL.md) before changing application code; consult the specific doc in `docs/` before using an API.
+- Build with `cargo build --workspace`; test with `cargo test --workspace`; lint with `cargo clippy --workspace --all-targets -- -D warnings`; format with `cargo fmt --all`.
+- Rust edition is 2024 and the MSRV is 1.85. Prefer existing patterns and public APIs; do not invent methods or types.
+- When changing behavior, update the matching `docs/*.md` page and `CHANGELOG.md`.
+
+## Optional
+
+- [Changelog](CHANGELOG.md): Release history and changes.
+- [Security Policy](SECURITY.md): Vulnerability reporting and supported versions.
+- [License (MIT)](LICENSE): Terms of use.

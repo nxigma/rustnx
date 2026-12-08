@@ -126,3 +126,81 @@ async fn facade_data_sqlite_opens_db_context() {
     let db = DbContext::new(pool);
     assert_eq!(db.execute_raw("SELECT 1").await.unwrap(), 0);
 }
+
+#[cfg(feature = "openapi")]
+#[tokio::test]
+async fn facade_openapi_serves_generated_spec() {
+    use http::{Method, Request, StatusCode};
+    use http_body_util::{BodyExt, Empty};
+    use rustnx::openapi::{JsonSchema, OpenApiWebApplicationBuilderExt, OpenApiWebApplicationExt};
+    use rustnx::web::{FromRoute, Results, WebApplication};
+
+    #[derive(serde::Deserialize, serde::Serialize, JsonSchema)]
+    #[schemars(crate = "rustnx::openapi::schemars")]
+    struct ItemDto {
+        id: String,
+    }
+
+    let mut builder = WebApplication::builder();
+    builder.add_openapi(|opts| {
+        opts.with_title("Facade API").with_version("1.0.0");
+    });
+
+    let mut app = builder.build();
+    app.api_get(
+        "/items/:id",
+        |FromRoute(id): FromRoute<String>| async move { Results::json(StatusCode::OK, &ItemDto { id }) },
+    )
+    .unwrap();
+    app.map_openapi("/openapi/v1.json").unwrap();
+    app.validate().unwrap();
+
+    let response = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/openapi/v1.json")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let spec: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert_eq!(spec["info"]["title"], "Facade API");
+    assert!(spec["paths"]["/items/{id}"]["get"].is_object());
+}
+
+#[cfg(feature = "openapi-scalar")]
+#[tokio::test]
+async fn facade_openapi_scalar_serves_docs_ui() {
+    use http::{Method, Request, StatusCode, header};
+    use http_body_util::{BodyExt, Empty};
+    use rustnx::openapi::ScalarWebApplicationExt;
+    use rustnx::web::WebApplication;
+
+    let mut app = WebApplication::builder().build();
+    app.map_scalar("/docs").unwrap();
+
+    let response = app
+        .handle(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/docs")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(content_type.contains("text/html"));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = std::str::from_utf8(&body).unwrap();
+    assert!(html.contains("/openapi/v1.json"));
+    assert!(html.contains("@scalar/api-reference"));
+}

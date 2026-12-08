@@ -1,0 +1,185 @@
+# Hosting, DI, Configuration, and Options
+
+Module: `rustnx::hosting` (always available; no facade feature required).
+
+Canonical docs: `docs/dependency-injection.md`, `docs/configuration.md`, `docs/options.md`, `docs/hosted-services.md`, `docs/logging.md`.
+
+## Builders
+
+- `WebApplication::builder()` wraps `HostApplicationBuilder`; `builder.services()` returns `&mut ServiceCollection`.
+- `HostApplicationBuilder::new()` exposes `builder.services` and `builder.configuration` as public fields, loads `appsettings.json`, `appsettings.<Environment>.json`, environment variables, and optional CLI args, and enables `validate_on_build`.
+- `HostApplicationBuilder::with_args(args)` / `WebApplication::builder_with_args(args)` add CLI configuration.
+- `WebApplication::builder().build()` returns `WebApplication`; `HostApplicationBuilder::build()` returns `Result<Host>`.
+
+## Service Lifetimes
+
+| Lifetime | Register | Semantics |
+| --- | --- | --- |
+| Singleton | `add_singleton`, `add_instance` | One instance shared by the provider |
+| Scoped | `add_scoped` | One instance per HTTP request scope |
+| Transient | `add_transient` | New instance on every resolution |
+
+```rust
+use rustnx::web::{FromServices, Results, WebApplication};
+
+struct CatalogService;
+struct CatalogRepository;
+
+let mut builder = WebApplication::builder();
+builder.services().add_singleton(|_| Ok(CatalogService));
+builder.services().add_scoped(|ctx| {
+    let catalog = ctx.get::<CatalogService>()?;
+    Ok(CatalogRepository)
+});
+
+let mut app = builder.build();
+
+app.map_get("/catalog", |FromServices(repo): FromServices<CatalogRepository>| async move {
+    Results::ok()
+})?;
+```
+
+- Trait objects: `add_singleton_arc::<dyn Trait, _>(|_| Ok(Arc::new(Impl)))`, resolve with `get_arc::<dyn Trait>()` or `FromServicesArc<dyn Trait>`.
+- Disposal: `add_*_disposable` for `AsyncDispose`; disposed in reverse creation order by `scope.dispose().await` / `provider.dispose().await`.
+- Validation: `services.build_with_options(ServiceProviderOptions { validate_on_build: true })` eagerly constructs singletons and catches captive dependencies.
+- Multi-registration: last registration wins for `get`; `get_all` returns every registration in order.
+- Independent bindings of the same type: `create_token::<T>("label")` with `add_token_singleton` / `add_token_scoped` / `add_token_transient`, resolve with `get_token`.
+- Group registrations: implement `ServiceInstaller::install(self, services: &mut ServiceCollection)` and call `services.install(MyInstaller)`.
+
+## Configuration
+
+Later providers override earlier ones.
+
+| Provider | Source |
+| --- | --- |
+| `MemoryConfigurationProvider` | In-memory `serde_json::Value` |
+| `JsonConfigurationProvider` | JSON file, `optional: bool` |
+| `EnvironmentVariablesConfigurationProvider` | Process env; `__` maps to `:`, optional prefix |
+| `CommandLineConfigurationProvider` | `--key=value`, `--key value`, `--flag`, `key=value` |
+
+```rust
+use serde::Deserialize;
+use rustnx::hosting::{
+    Configuration, EnvironmentVariablesConfigurationProvider, JsonConfigurationProvider,
+    MemoryConfigurationProvider,
+};
+use serde_json::json;
+
+let config = Configuration::new();
+config.add_provider(MemoryConfigurationProvider::new(json!({
+    "Server": { "Host": "127.0.0.1", "Port": 8080 }
+})))?;
+config.add_provider(JsonConfigurationProvider::new("appsettings.json", true))?;
+config.add_provider(EnvironmentVariablesConfigurationProvider::with_prefix("APP_"))?;
+
+#[derive(Deserialize)]
+struct ServerConfig {
+    host: String,
+    port: u16,
+}
+
+let server: ServerConfig = config.bind("Server")?;
+let port = config.get_string("Server:Port");
+```
+
+Keys are ASCII case-insensitive and use `:` as the hierarchy delimiter. Struct binding matches `snake_case`, `PascalCase`, and `SCREAMING_SNAKE_CASE`; array indices sort numerically.
+
+## Options Pattern
+
+```rust
+use serde::Deserialize;
+use rustnx::hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ServerOptions {
+    host: String,
+    port: u16,
+}
+
+let mut services = ServiceCollection::new();
+services
+    .add_options::<ServerOptions>()
+    .bind_configuration("Server")
+    .configure(|opts| {
+        if opts.host.is_empty() {
+            opts.host = "127.0.0.1".to_string();
+        }
+    })
+    .validate(|opts| {
+        if opts.port == 0 {
+            Err("port must be greater than zero".to_string())
+        } else {
+            Ok(())
+        }
+    })
+    .validate_on_start();
+
+let provider = services.build();
+let options = provider.get::<Options<ServerOptions>>()?;
+```
+
+`Options<T>` dereferences to `T`. `configure` and `bind_configuration` run in registration order; validation runs after all configuration. `validate_on_start()` registers a `StartupValidator`.
+
+## Hosted and Background Services
+
+```rust
+use rustnx::hosting::{
+    BackgroundFuture, BackgroundService, CancellationToken, HostApplicationBuilder,
+    HostServiceCollectionExt, Result,
+};
+
+struct Worker;
+
+impl BackgroundService for Worker {
+    fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture {
+        Box::pin(async move {
+            stopping_token.cancelled().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.add_background_service(|_| Ok(Worker));
+
+    let mut host = builder.build()?;
+    host.run().await
+}
+```
+
+- `HostedService` has `start(&self, CancellationToken) -> HostFuture<'_>` and `stop(...)`; register with `add_hosted_service`.
+- Startup order is registration order, bounded by `HostOptions::startup_timeout` (default 30s). Failure stops already-started services in reverse order.
+- `Host::run()` waits for `SIGINT`/`SIGTERM` or `HostApplicationLifetime::stop_application()`.
+- Shutdown is reverse order, bounded by `HostOptions::shutdown_timeout` (default 30s), then `AsyncDispose`.
+- Background service errors stop the host by default; set `HostOptions::background_service_exception_behavior` to `Ignore` to keep running.
+
+## Logging
+
+`HostApplicationBuilder::build()` and `WebApplicationBuilder::build()` read `Logging:LogLevel`, register `LoggingOptions`, and initialize `tracing` with `RUST_LOG` override support.
+
+```json
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "rustnx_web": "Debug",
+      "hyper": "Warning"
+    }
+  }
+}
+```
+
+```rust
+use rustnx::web::{HttpLoggingOptions, WebApplication};
+
+let mut app = WebApplication::builder().build();
+app.use_http_logging_with(HttpLoggingOptions {
+    include_query: true,
+    skip_paths: vec!["/health".to_string()],
+});
+```
+
+Requests log method, path, status, and latency; `info` below 400, `warn` for 4xx, `error` for 5xx.

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-08
+
+### Added
+
+- **OpenAPI 3.1 generation (`rustnx-openapi`, `rustnx::openapi`)**: Typed `api_*` routes that capture request/response schemas automatically, a document-scoped `schemars` registry with `#/components/schemas/...` `$ref` components, reusable/recursive/generic schema support, fail-closed name-collision handling, strict undocumented-schema checks, per-endpoint docs overrides, and JSON export through `export_openapi` / `export_openapi_strict`.
+- **Scalar API Reference UI**: Optional `openapi-scalar` facade feature (or `scalar` on `rustnx-openapi`) with `map_scalar_api_reference`, configurable OpenAPI/CDN URLs, and automatic exclusion of the UI route from the generated document.
+- **AI-discoverability documentation**: Added root `llms.txt` and a task-oriented `skills/rustnx/` package with references and runnable examples for coding agents.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.6.2`.
+
 ## [0.6.1] - 2026-12-07
 
 ### Added

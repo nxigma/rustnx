@@ -13,6 +13,11 @@ pub(crate) const AUTH_RULE_METADATA_KEY: &str = "rustnx.auth.rule";
 #[derive(Clone, Copy)]
 pub(crate) struct AuthorizationMiddlewareMarker;
 
+/// Reads the [`AuthorizeRule`] stored on an endpoint's [`rustnx_web::RouteMetadata`], if any.
+pub fn endpoint_authorize_rule(metadata: &rustnx_web::RouteMetadata) -> Option<&AuthorizeRule> {
+    metadata.get_metadata::<AuthorizeRule>(AUTH_RULE_METADATA_KEY)
+}
+
 /// Endpoint authorization rule stored in [`rustnx_web::RouteMetadata`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthorizeRule {
