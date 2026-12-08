@@ -1,0 +1,18 @@
+[package]
+name = "rustnx-resilience"
+description = "Polly-modeled resilience pipelines with retry, jitter, circuit breaker, timeout, fallback, and chaos controls for RustNX"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+tokio = { version = "1.54.1", features = ["sync", "time"] }
+rustnx-hosting = { version = "0.8.0", path = "../hosting" }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }

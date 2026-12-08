@@ -26,13 +26,14 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.7.0)
+### What's Implemented (v0.8.0)
 
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton` (`add_singleton_instance` alias), `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with configurable restart supervision (`BackgroundServiceOptions`, `RestartPolicy`, exponential backoff), startup/per-service shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and deterministic reverse-order `AsyncDispose`.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, bind address diagnostics, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), RFC 9457 Problem Details, `Results::bytes` / `stream_with_headers`, Server-Sent Events (`Results::sse*`, keep-alive, cancellation), static file serving (`map_static`), and embedded assets (`map_assets`, `map_fallback_to_file`, optional `rust-embed` / `include-dir`).
 - **Authentication & Authorization (`rustnx::auth`)**: `ClaimsPrincipal`, `FromUser`, JWT Bearer (`validate_exp`, `validate_nbf`, >= 32-byte HS256 secret enforcement), API Key (`constant_time_eq`), policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
 - **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
-- **Observability & Health Checks (`rustnx::health_checks`)**: `tracing` integration, HTTP request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
+- **Observability, Telemetry & Health Checks (`rustnx::telemetry`, `rustnx::health_checks`)**: W3C `traceparent` correlation on `RequestContext`, `use_telemetry` propagation + `X-Trace-Id`, `TelemetryLayer` (`tracing_subscriber::Layer` with bounded ring buffer + live SSE waterfall via `map_telemetry`), Prometheus `/metrics` (`map_metrics`), `tracing` request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
+- **Resilience & Fault Tolerance (`rustnx::resilience`)**: Composable `ResiliencePipeline` (`Fallback -> Retry -> CircuitBreaker -> Timeout`) with constant/linear/exponential backoff + jitter, sliding-window `CircuitBreakerHandle` with `manual_trip` / `manual_reset` chaos controls, `CancellationToken` integration, and `add_resilience` DI registration.
 - **OpenAPI 3.1 (`rustnx::openapi`)**: Typed `api_*` handler introspection, single-generator Draft 2020-12 `$ref` schema components, strict undocumented-schema checks, copy-on-write endpoint overrides, `/openapi/v1.json` serving, optional Scalar UI (`openapi-scalar`), and spec export.
 - **Workspace & Project CLI (`rustnx-cli`, `rustnx-core`)**: Cargo-backed CLI for project scaffolding (`console`, `library`, `webapi`), `workspace init` (`Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`), `Cargo.toml` workspace member management, inter-crate path dependency wiring with cycle detection, dependency graph inspection (`rustnx graph`), SQL migration commands (`rustnx db`), and watch mode.
 
@@ -48,6 +49,8 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 | `rustnx-data` | [`crates/data`](./crates/data) | `DbContext`, `DbSet`, change tracking, and migrations |
 | `rustnx-data-build` | [`crates/data-build`](./crates/data-build) | Compile-time migration discovery and codegen (`build.rs`) |
 | `rustnx-health-checks` | [`crates/health-checks`](./crates/health-checks) | Health check aggregation, timeouts, and `/health` endpoints |
+| `rustnx-resilience` | [`crates/resilience`](./crates/resilience) | Polly-modeled retry, circuit breaker, timeout, and fallback pipelines |
+| `rustnx-telemetry` | [`crates/telemetry`](./crates/telemetry) | W3C `traceparent`, Prometheus `/metrics`, and live SSE span streaming |
 | `rustnx-core` | [`crates/core`](./crates/core) | Cargo workspace discovery, `petgraph` DAG, and `Cargo.toml` helpers |
 | `rustnx-cli` | [`apps/cli`](./apps/cli) | `rustnx` CLI binary wrapping Cargo, scaffolding, and migrations |
 
@@ -69,7 +72,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.7.0", features = ["web"] }
+rustnx = { version = "0.8.0", features = ["web"] }
 ```
 
 ```rust

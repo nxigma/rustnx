@@ -135,6 +135,51 @@ async fn exception_handler_chain_panic_guard_and_problem_details_customization()
     assert!(missing_problem["traceId"].is_string());
 }
 
+#[tokio::test]
+async fn trace_identifier_uses_valid_traceparent_and_rejects_invalid_headers() {
+    let mut app = WebApplication::builder().build();
+    app.map_get("/trace", |ctx: RequestContext| async move {
+        rustnx_web::Results::text(StatusCode::OK, ctx.trace_identifier().to_string())
+    })
+    .unwrap();
+
+    let valid = Request::builder()
+        .method("GET")
+        .uri("/trace")
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let valid_res = app.handle(valid).await;
+    assert_eq!(
+        valid_res.into_body().into_bytes().await.unwrap(),
+        Bytes::from_static(b"4bf92f3577b34da6a3ce929d0e0e4736")
+    );
+
+    for bad_header in [
+        "invalid",
+        "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+        "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+    ] {
+        let invalid = Request::builder()
+            .method("GET")
+            .uri("/trace")
+            .header("traceparent", bad_header)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let res = app.handle(invalid).await;
+        let body = String::from_utf8(res.into_body().into_bytes().await.unwrap().to_vec()).unwrap();
+        assert!(
+            body.starts_with("rustnx-"),
+            "expected fallback trace id for {bad_header:?}, got {body:?}"
+        );
+    }
+}
+
 struct RequestSequence(usize);
 
 struct ScopedCorrelationMiddleware {

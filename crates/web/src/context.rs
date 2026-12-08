@@ -84,8 +84,10 @@ impl RequestContext {
         cancellation_token: CancellationToken,
         timed_out: Arc<AtomicBool>,
     ) -> Self {
-        let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
-        let trace_id = format!("rustnx-{seq:016x}");
+        let trace_id = parse_traceparent_trace_id(&headers).unwrap_or_else(|| {
+            let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
+            format!("rustnx-{seq:016x}")
+        });
         let host = headers
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok())
@@ -454,4 +456,36 @@ pub(crate) fn panic_payload_message(payload: Box<dyn Any + Send>) -> String {
     } else {
         "unexpected panic".to_string()
     }
+}
+
+fn parse_traceparent_trace_id(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("traceparent")?.to_str().ok()?.trim();
+    let mut parts = raw.split('-');
+    let version = parts.next()?;
+    let trace_id = parts.next()?;
+    let parent_id = parts.next()?;
+    let trace_flags = parts.next()?;
+
+    if version.len() != 2 || !version.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let version = version.to_ascii_lowercase();
+    if version == "ff" || (version == "00" && parts.next().is_some()) {
+        return None;
+    }
+
+    if !is_nonzero_hex(trace_id, 32) || !is_nonzero_hex(parent_id, 16) {
+        return None;
+    }
+    if trace_flags.len() != 2 || !trace_flags.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    Some(trace_id.to_ascii_lowercase())
+}
+
+fn is_nonzero_hex(value: &str, expected_len: usize) -> bool {
+    value.len() == expected_len
+        && value.bytes().all(|b| b.is_ascii_hexdigit())
+        && value.bytes().any(|b| b != b'0')
 }

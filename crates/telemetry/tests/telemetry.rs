@@ -1,0 +1,169 @@
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{Request, StatusCode, header};
+use http_body_util::Full;
+use rustnx_telemetry::{
+    MetricsRegistry, TelemetryOptions, TelemetryServiceCollectionExt, TelemetryStore,
+    TelemetryWebApplicationExt, TraceContext, parse_traceparent,
+};
+use rustnx_web::{Results, WebApplication};
+use tracing::Instrument;
+use tracing_subscriber::layer::SubscriberExt;
+
+fn request(method: &str, uri: &str) -> Request<Full<Bytes>> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Full::new(Bytes::new()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn use_telemetry_propagates_w3c_traceparent_and_records_metrics() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_telemetry(|opts| {
+        opts.service_name = "catalog-api".to_string();
+        opts.service_version = "0.8.0".to_string();
+    });
+    let mut app = builder.build();
+    app.use_telemetry();
+    app.map_metrics("/metrics").unwrap();
+
+    app.map_get("/products", |ctx: rustnx_web::RequestContext| async move {
+        let trace_ctx = ctx.get_typed_item::<TraceContext>().expect("trace context");
+        assert_eq!(trace_ctx.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+        assert_eq!(
+            trace_ctx.parent_span_id.as_deref(),
+            Some("00f067aa0ba902b7")
+        );
+        Results::text(StatusCode::OK, "ok")
+    })
+    .unwrap();
+
+    let incoming_traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let req = Request::builder()
+        .method("GET")
+        .uri("/products")
+        .header("traceparent", incoming_traceparent)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+
+    let res = app.handle(req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()["x-trace-id"],
+        "4bf92f3577b34da6a3ce929d0e0e4736"
+    );
+    let out_tp = parse_traceparent(res.headers()["traceparent"].to_str().unwrap()).unwrap();
+    assert_eq!(out_tp.trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_ne!(out_tp.parent_span_id, "00f067aa0ba902b7");
+
+    let metrics_res = app.handle(request("GET", "/metrics")).await;
+    assert_eq!(metrics_res.status(), StatusCode::OK);
+    let body =
+        String::from_utf8(metrics_res.into_body().into_bytes().await.unwrap().to_vec()).unwrap();
+    assert!(
+        body.contains("service_info{service_name=\"catalog-api\",service_version=\"0.8.0\"} 1")
+    );
+    assert!(body.contains("http_requests_total{method=\"GET\",status=\"200\"} 1"));
+    assert!(body.contains("http_request_duration_seconds_count 1"));
+}
+
+#[test]
+fn telemetry_layer_captures_parent_child_spans_and_streams_sse() {
+    let store = TelemetryStore::new(TelemetryOptions {
+        service_name: "orders-api".to_string(),
+        service_version: "0.8.0".to_string(),
+        ring_buffer_capacity: 2,
+        stream_capacity: 16,
+    });
+
+    let subscriber = tracing_subscriber::registry().with(store.layer());
+    let mut rx = store.subscribe();
+
+    tracing::subscriber::with_default(subscriber, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let root = tracing::info_span!(
+                "http.request",
+                trace_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                span_id = "1111111111111111"
+            );
+            async {
+                let child = tracing::info_span!("db.query", table = "orders");
+                async {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                .instrument(child)
+                .await;
+            }
+            .instrument(root)
+            .await;
+        });
+    });
+
+    let snapshot = store.snapshot();
+    assert_eq!(snapshot.len(), 2);
+    assert_eq!(snapshot[0].name, "db.query");
+    assert_eq!(snapshot[0].trace_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert_eq!(
+        snapshot[0].parent_span_id.as_deref(),
+        Some("1111111111111111")
+    );
+    assert_eq!(snapshot[1].name, "http.request");
+
+    let first_live = rx.try_recv().unwrap();
+    assert_eq!(first_live.name, "db.query");
+}
+
+#[tokio::test]
+async fn map_telemetry_serves_json_snapshot_and_sse_headers() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_telemetry(|opts| {
+        opts.service_name = "studio-test".to_string();
+    });
+    let mut app = builder.build();
+    app.map_telemetry("/_rustnx/telemetry").unwrap();
+
+    let snapshot_res = app
+        .handle(request("GET", "/_rustnx/telemetry?mode=snapshot"))
+        .await;
+    assert_eq!(snapshot_res.status(), StatusCode::OK);
+    assert_eq!(
+        snapshot_res.headers()[header::CONTENT_TYPE],
+        "application/json; charset=utf-8"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&snapshot_res.into_body().into_bytes().await.unwrap()).unwrap();
+    assert_eq!(json["service_name"], "studio-test");
+    assert!(json["spans"].is_array());
+
+    let sse_res = app.handle(request("GET", "/_rustnx/telemetry")).await;
+    assert_eq!(sse_res.status(), StatusCode::OK);
+    assert_eq!(
+        sse_res.headers()[header::CONTENT_TYPE],
+        "text/event-stream; charset=utf-8"
+    );
+}
+
+#[test]
+fn custom_metrics_render_in_prometheus_format() {
+    let registry = MetricsRegistry::new();
+    registry.increment_counter(
+        "orders_created_total",
+        "Orders created",
+        &[("region", "id")],
+        3,
+    );
+    registry.set_gauge("queue_depth", "Pending jobs", &[], 7.0);
+    registry.observe_histogram("db_query_seconds", "Query latency", 0.02);
+
+    let out = registry.render_prometheus(&TelemetryOptions::default());
+    assert!(out.contains("orders_created_total{region=\"id\"} 3"));
+    assert!(out.contains("queue_depth 7"));
+    assert!(out.contains("db_query_seconds_count 1"));
+}

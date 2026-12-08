@@ -20,6 +20,12 @@ pub use rustnx_health_checks as health_checks;
 #[cfg(feature = "openapi")]
 pub use rustnx_openapi as openapi;
 
+#[cfg(feature = "resilience")]
+pub use rustnx_resilience as resilience;
+
+#[cfg(feature = "telemetry")]
+pub use rustnx_telemetry as telemetry;
+
 /// Commonly used types and extension traits across enabled RustNX modules.
 pub mod prelude {
     pub use crate::hosting::{
@@ -62,5 +68,18 @@ pub mod prelude {
     pub use crate::data::{
         DataServiceCollectionExt, DatabaseHealthCheck, DbContext, DbContextOptions, DbPool, DbSet,
         DbTransaction, Entity, QueryTrackingBehavior,
+    };
+
+    #[cfg(feature = "resilience")]
+    pub use crate::resilience::{
+        BackoffKind, CircuitBreakerHandle, CircuitBreakerMetrics, CircuitBreakerOptions,
+        CircuitState, ResilienceContext, ResilienceError, ResiliencePipeline, ResilienceRegistry,
+        ResilienceServiceCollectionExt, RetryOptions,
+    };
+
+    #[cfg(feature = "telemetry")]
+    pub use crate::telemetry::{
+        MetricsRegistry, TelemetryLayer, TelemetryOptions, TelemetryServiceCollectionExt,
+        TelemetrySpan, TelemetryStore, TelemetryWebApplicationExt, TraceContext, TraceParent,
     };
 }

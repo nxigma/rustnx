@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-08
+
+### Added
+
+- **W3C `traceparent` correlation (`rustnx-web`)**: `RequestContext::trace_identifier()` now extracts and validates incoming W3C `traceparent` headers (`00-<32-hex-trace-id>-<16-hex-span-id>-<2-hex-flags>`), correlating logs and `ProblemDetails.traceId` across services before falling back to `rustnx-{seq:016x}`.
+- **Resilience & fault tolerance (`rustnx-resilience`, `rustnx::resilience`)**: Polly-modeled composable `ResiliencePipeline` (`Fallback -> Retry -> CircuitBreaker -> Timeout`) with `CancellationToken` integration, constant/linear/exponential backoff with jitter, sliding-window `CircuitBreakerHandle` with `manual_trip()` / `manual_reset()` chaos controls, and `ServiceCollection::add_resilience` DI registration (`ResilienceRegistry`).
+- **Telemetry & Studio waterfall (`rustnx-telemetry`, `rustnx::telemetry`)**: `ServiceCollection::add_telemetry`, `WebApplication::use_telemetry` (W3C `traceparent` propagation, `X-Trace-Id` response headers, HTTP spans, and request metrics), `TelemetryLayer` (`tracing_subscriber::Layer` with bounded ring buffer + broadcast stream), `map_metrics` Prometheus text exposition, and `map_telemetry` live SSE waterfall streaming / JSON snapshot.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.8.0`, and added `resilience` and `telemetry` features to the `rustnx` facade (included in `full`).
+
 ## [0.7.0] - 2026-12-08
 
 ### Added

@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "http",
@@ -1806,6 +1806,8 @@ dependencies = [
  "rustnx-health-checks",
  "rustnx-hosting",
  "rustnx-openapi",
+ "rustnx-resilience",
+ "rustnx-telemetry",
  "rustnx-web",
  "serde",
  "serde_json",
@@ -1814,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-auth"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "http",
@@ -1830,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1844,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cargo_metadata",
  "glob",
@@ -1858,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "http",
@@ -1878,11 +1880,11 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data-build"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "rustnx-health-checks"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "http",
@@ -1896,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-hosting"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "fastrand",
  "indexmap",
@@ -1912,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-openapi"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "http",
  "http-body-util",
@@ -1930,8 +1932,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustnx-resilience"
+version = "0.8.0"
+dependencies = [
+ "rustnx-hosting",
+ "tokio",
+]
+
+[[package]]
+name = "rustnx-telemetry"
+version = "0.8.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "rustnx-hosting",
+ "rustnx-web",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rustnx-web"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "bytes",
  "futures-core",
