@@ -40,4 +40,5 @@ fn host_builder_registers_logging_options_in_di() {
     let host = builder.build().unwrap();
     let logging = host.services().get::<LoggingOptions>().unwrap();
     assert_eq!(logging.default_level, "info");
+    assert!(tracing::enabled!(tracing::Level::INFO));
 }

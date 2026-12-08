@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-08
+
+### Fixed
+
+- **Empty `tracing` layer list no longer silences logs (`rustnx-hosting`)**: Updated `init_logging_with_layers` to skip attaching an empty `Vec<BoxedTracingLayer>` (`(!layers.is_empty()).then_some(layers)`), preventing `tracing_subscriber`'s `Vec<L>::register_callsite` from returning `Interest::never()` and suppressing all `tracing` events (`info!`, `warn!`, `error!`) when no extra layers (such as `TelemetryLayer`) are registered.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.8.2`.
+
 ## [0.8.1] - 2026-12-08
 
 ### Fixed

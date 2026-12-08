@@ -102,7 +102,7 @@ pub fn init_logging(options: &LoggingOptions) -> bool {
 pub fn init_logging_with_layers(options: &LoggingOptions, layers: Vec<BoxedTracingLayer>) -> bool {
     let filter = options.build_env_filter();
     tracing_subscriber::registry()
-        .with(layers)
+        .with((!layers.is_empty()).then_some(layers))
         .with(filter)
         .with(tracing_subscriber::fmt::layer())
         .try_init()
