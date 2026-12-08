@@ -151,7 +151,7 @@ async fn main() -> Result<()> {
 ```
 
 - `HostedService` has `start(&self, CancellationToken) -> HostFuture<'_>` and `stop(...)`; register with `add_hosted_service`.
-- Startup order is registration order, bounded by `HostOptions::startup_timeout` (default 30s). Failure stops already-started services in reverse order.
+- Startup order is registration order. `HostOptions::startup_timeout` (default 30s) is one deadline for the whole startup phase. Failure stops already-started services in reverse order; a service whose `start()` fails must clean up its own partial state.
 - `Host::run()` waits for `SIGINT`/`SIGTERM` or `HostApplicationLifetime::stop_application()`.
 - Shutdown is reverse order, bounded by `HostOptions::shutdown_timeout` (default 30s), then `AsyncDispose`.
 - Background service errors stop the host by default; set `HostOptions::background_service_exception_behavior` to `Ignore` to keep running.

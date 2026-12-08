@@ -6,6 +6,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use indexmap::IndexMap;
+
 use crate::error::{DiError, Result};
 
 pub type SharedService = Arc<dyn Any + Send + Sync>;
@@ -119,7 +121,7 @@ struct ServiceDescriptor {
 
 #[derive(Default)]
 pub struct ServiceCollection {
-    descriptors: HashMap<ServiceKey, Vec<ServiceDescriptor>>,
+    descriptors: IndexMap<ServiceKey, Vec<ServiceDescriptor>>,
 }
 
 impl ServiceCollection {
@@ -386,7 +388,7 @@ struct RegisteredEntry {
 }
 
 struct ProviderInner {
-    entries: HashMap<ServiceKey, Vec<RegisteredEntry>>,
+    entries: IndexMap<ServiceKey, Vec<RegisteredEntry>>,
     root_disposables: Mutex<Vec<Arc<dyn AsyncDispose>>>,
 }
 

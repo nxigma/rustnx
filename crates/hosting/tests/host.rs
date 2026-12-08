@@ -432,6 +432,85 @@ async fn host_stop_times_out_when_service_ignores_cancellation() {
     assert!(matches!(err, DiError::Host(msg) if msg.contains("stop timed out")));
 }
 
+struct RecordingHangingStopService {
+    name: &'static str,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl HostedService for RecordingHangingStopService {
+    fn start(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("start:{}", self.name));
+            Ok(())
+        })
+    }
+
+    fn stop(&self, _cancellation_token: CancellationToken) -> HostFuture<'_> {
+        Box::pin(async move {
+            self.log.lock().unwrap().push(format!("stop:{}", self.name));
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn host_stop_attempts_remaining_services_after_one_times_out() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+
+    let mut builder = HostApplicationBuilder::new();
+    builder.services.configure_options::<HostOptions, _>(|o| {
+        o.shutdown_timeout = Duration::from_millis(50);
+    });
+
+    let first_log = Arc::clone(&log);
+    builder
+        .services
+        .add_hosted_service_instance(RecordingHostedService {
+            name: "first",
+            log: first_log,
+            fail_on_start: false,
+        });
+    let second_log = Arc::clone(&log);
+    builder
+        .services
+        .add_hosted_service_instance(RecordingHangingStopService {
+            name: "second",
+            log: second_log,
+        });
+    let third_log = Arc::clone(&log);
+    builder
+        .services
+        .add_hosted_service_instance(RecordingHostedService {
+            name: "third",
+            log: third_log,
+            fail_on_start: false,
+        });
+
+    let mut host = builder.build().unwrap();
+    host.start().await.unwrap();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), host.stop())
+        .await
+        .expect("stop did not return")
+        .unwrap_err();
+    assert!(matches!(err, DiError::Host(msg) if msg.contains("stop timed out")));
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            "start:first",
+            "start:second",
+            "start:third",
+            "stop:third",
+            "stop:second",
+            "stop:first",
+        ]
+    );
+}
+
 struct HangingDisposable;
 
 impl AsyncDispose for HangingDisposable {

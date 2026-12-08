@@ -36,10 +36,11 @@ async fn main() -> Result<()> {
 ## Lifecycle Order
 
 1. `Host::start()` runs all `StartupValidator` implementations before starting any service.
-2. Each `HostedService` starts in registration order (bounded by `HostOptions::startup_timeout`, default 30s). If a later service fails or times out on start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
-3. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
-4. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
-5. `Host::stop()` cancels `application_stopping()`, stops all started `HostedService` instances in reverse order and runs `ServiceProvider::dispose().await` (each bounded by `HostOptions::shutdown_timeout`, default 30s), and cancels `application_stopped()`.
+2. Each `HostedService` starts in registration order. `HostOptions::startup_timeout` (default 30s) is a single deadline for the whole startup phase, not a per-service timeout. If a later service fails or times out on start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
+3. A service whose `start()` fails or is cancelled must clean up its own partial resources. The host only calls `stop()` for services whose `start()` completed successfully.
+4. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
+5. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
+6. `Host::stop()` cancels `application_stopping()`, stops every started `HostedService` in reverse registration order, and then runs `ServiceProvider::dispose().await`. Each service gets its own `HostOptions::shutdown_timeout` (default 30s), and a slow or failing service does not prevent earlier services from being stopped. Provider disposal is a separate phase with the same timeout. Finally `application_stopped()` is cancelled.
 
 ## `BackgroundService` Error Behavior
 

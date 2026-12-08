@@ -5,7 +5,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -27,15 +26,29 @@ pub type BackgroundFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'st
 /// A long-running or lifecycle-managed service controlled by [`Host`].
 pub trait HostedService: Send + Sync {
     /// Starts the service.
+    ///
+    /// Once this method has been started it must be cancellation-safe: if the future is
+    /// cancelled, returns an error, or `startup_timeout` elapses, the service must release any
+    /// resources it acquired before returning. The host only calls [`HostedService::stop`] for
+    /// services whose `start` completed successfully, so partial state must be cleaned up by the
+    /// service itself (for example with an RAII guard or [`AsyncDispose`](crate::AsyncDispose)).
     fn start(&self, cancellation_token: CancellationToken) -> HostFuture<'_>;
 
     /// Gracefully stops the service.
+    ///
+    /// Implementations should make this method idempotent and safe to call after a successful
+    /// `start`. The host stops services in reverse registration order.
     fn stop(&self, cancellation_token: CancellationToken) -> HostFuture<'_>;
 }
 
 /// A background worker that runs continuously until `stopping_token` is cancelled.
 pub trait BackgroundService: Send + Sync + 'static {
     /// Runs the background task until `stopping_token` is cancelled or work completes.
+    ///
+    /// Only this future is supervised by the host. Child tasks created with [`tokio::spawn`] are
+    /// detached; implementations that spawn children should track them with
+    /// [`tokio::task::JoinSet`] or [`tokio_util::task::TaskTracker`] and stop them when
+    /// `stopping_token` is cancelled.
     fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture;
 }
 
@@ -45,7 +58,7 @@ pub enum BackgroundServiceExceptionBehavior {
     /// Record the fatal error, request host shutdown, and return the error from [`Host::run`].
     #[default]
     StopHost,
-    /// Ignore the error and keep the host running.
+    /// Log the error or panic and keep the host running.
     Ignore,
 }
 
@@ -53,8 +66,14 @@ pub enum BackgroundServiceExceptionBehavior {
 #[derive(Debug, Clone)]
 pub struct HostOptions {
     /// Maximum duration to wait for all hosted services to start (`None` disables the limit).
+    ///
+    /// This is a single deadline shared by the whole startup phase, not a per-service timeout.
     pub startup_timeout: Option<Duration>,
-    /// Maximum duration to wait for hosted services to stop and the provider to dispose during shutdown.
+    /// Maximum duration to wait for each hosted service to stop, and for provider disposal.
+    ///
+    /// Each service receives its own timeout, and every started service is attempted in reverse
+    /// registration order even if an earlier stop hangs or fails. Provider disposal is a separate
+    /// phase with the same timeout.
     pub shutdown_timeout: Duration,
     /// How unhandled errors or panics from [`BackgroundService`] tasks are handled.
     pub background_service_exception_behavior: BackgroundServiceExceptionBehavior,
@@ -104,7 +123,6 @@ struct LifetimeState {
     stopping: CancellationToken,
     stopped: CancellationToken,
     fatal_error: Mutex<Option<String>>,
-    fatal_notify: Notify,
 }
 
 /// Allows services to observe and trigger application lifecycle events.
@@ -150,7 +168,6 @@ impl HostApplicationLifetime {
         }
         drop(guard);
         self.inner.stopping.cancel();
-        self.inner.fatal_notify.notify_waiters();
     }
 
     /// Takes and clears the first fatal error reported by a background service, if any.
@@ -241,9 +258,9 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
             };
             task_state.stopping_token.cancel();
 
-            let mut handle = task_state.handle;
+            let mut handle = AbortOnDrop(task_state.handle);
             tokio::select! {
-                res = &mut handle => match res {
+                res = &mut handle.0 => match res {
                     Ok(outcome) => outcome,
                     Err(join_err) if join_err.is_panic() => {
                         Err(DiError::Host(format!("background service panicked: {join_err}")))
@@ -251,7 +268,7 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
                     Err(_) => Ok(()),
                 },
                 _ = cancellation_token.cancelled() => {
-                    handle.abort();
+                    handle.0.abort();
                     Err(DiError::Host("background service stop timed out".to_string()))
                 }
             }
@@ -655,35 +672,42 @@ impl Host {
     }
 
     async fn stop_started_services(&mut self, timeout: Duration) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        let stop_token = CancellationToken::new();
-        let token_for_timer = stop_token.clone();
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            token_for_timer.cancel();
-        });
-
         let mut first_error: Option<DiError> = None;
+        let mut timed_out = 0usize;
+
         while let Some(service) = self.started_services.pop() {
-            match tokio::time::timeout_at(deadline, service.stop(stop_token.clone())).await {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
+            let stop_token = CancellationToken::new();
+            let result = tokio::select! {
+                result = service.stop(stop_token.clone()) => Some(result),
+                _ = tokio::time::sleep(timeout) => {
+                    stop_token.cancel();
+                    None
+                }
+            };
+
+            match result {
+                Some(Ok(())) => {}
+                Some(Err(err)) => {
                     if first_error.is_none() {
                         first_error = Some(err);
                     }
                 }
-                Err(_) => {
-                    stop_token.cancel();
+                None => {
+                    timed_out += 1;
                     if first_error.is_none() {
                         first_error =
                             Some(DiError::Host("hosted service stop timed out".to_string()));
                     }
-                    self.started_services.clear();
-                    break;
                 }
             }
         }
-        timer.abort();
+
+        if timed_out > 0 {
+            tracing::warn!(
+                timed_out,
+                "hosted services did not stop before their individual timeout"
+            );
+        }
 
         match first_error {
             Some(err) => Err(err),
