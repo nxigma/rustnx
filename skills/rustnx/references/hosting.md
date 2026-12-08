@@ -151,10 +151,11 @@ async fn main() -> Result<()> {
 ```
 
 - `HostedService` has `start(&self, CancellationToken) -> HostFuture<'_>` and `stop(...)`; register with `add_hosted_service`.
-- Startup order is registration order, bounded by `HostOptions::startup_timeout` (default 30s). Failure stops already-started services in reverse order.
+- Startup order is registration order. `HostOptions::startup_timeout` (default 30s) is one deadline for the whole startup phase. Failure stops already-started services in reverse order; a service whose `start()` fails must clean up its own partial state.
 - `Host::run()` waits for `SIGINT`/`SIGTERM` or `HostApplicationLifetime::stop_application()`.
-- Shutdown is reverse order, bounded by `HostOptions::shutdown_timeout` (default 30s), then `AsyncDispose`.
-- Background service errors stop the host by default; set `HostOptions::background_service_exception_behavior` to `Ignore` to keep running.
+- Shutdown is reverse order. `HostOptions::shutdown_timeout` (default 30s) applies per service, so a hanging service does not prevent earlier services from stopping; `AsyncDispose` runs afterwards as a separate phase.
+- Background service errors stop the host by default; set `HostOptions::background_service_exception_behavior` to `Ignore` to log and keep running. Ignored errors, panics, and early normal completion are logged.
+- For per-service supervision use `add_background_service_with_options` with `BackgroundServiceOptions`: `RestartPolicy::{Never, OnFailure, Always}`, `stop_host_on_completion`, exponential `backoff` (initial/max/multiplier/jitter/`max_restarts`/`reset_after`), and `RestartExhaustedBehavior::{StopHost, LogOnly}`. Shutdown/`stopping_token` cancellation wins over restart backoff. Only the top-level `execute()` future is supervised; use `JoinSet`/`TaskTracker` for child tasks.
 
 ## Logging
 

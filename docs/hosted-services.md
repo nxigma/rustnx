@@ -36,14 +36,40 @@ async fn main() -> Result<()> {
 ## Lifecycle Order
 
 1. `Host::start()` runs all `StartupValidator` implementations before starting any service.
-2. Each `HostedService` starts in registration order (bounded by `HostOptions::startup_timeout`, default 30s). If a later service fails or times out on start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
-3. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
-4. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
-5. `Host::stop()` cancels `application_stopping()`, stops all started `HostedService` instances in reverse order and runs `ServiceProvider::dispose().await` (each bounded by `HostOptions::shutdown_timeout`, default 30s), and cancels `application_stopped()`.
+2. Each `HostedService` starts in registration order. `HostOptions::startup_timeout` (default 30s) is a single deadline for the whole startup phase, not a per-service timeout. If a later service fails or times out on start, already-started services are stopped in reverse order and the `ServiceProvider` is disposed before returning the error.
+3. A service whose `start()` fails or is cancelled must clean up its own partial resources. The host only calls `stop()` for services whose `start()` completed successfully.
+4. `HostApplicationLifetime::application_started()` is cancelled once all services are running.
+5. `Host::run()` waits for `SIGINT`, `SIGTERM`, or `HostApplicationLifetime::stop_application()`.
+6. `Host::stop()` cancels `application_stopping()`, stops every started `HostedService` in reverse registration order, and then runs `ServiceProvider::dispose().await`. Each service gets its own `HostOptions::shutdown_timeout` (default 30s), and a slow or failing service does not prevent earlier services from being stopped. Provider disposal is a separate phase with the same timeout. Finally `application_stopped()` is cancelled.
 
-## `BackgroundService` Error Behavior
+## `BackgroundService` Error Behavior and Supervision
 
-By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` or panic from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors or panics.
+By default (`BackgroundServiceExceptionBehavior::StopHost`), an `Err` or panic from `BackgroundService::execute()` triggers host shutdown and propagates from `Host::run()`. Set `BackgroundServiceExceptionBehavior::Ignore` on `HostOptions` to keep the host running on background task errors or panics; ignored errors and panics are still logged with `tracing::error!`. This default policy only stops the worker: it does not restart it.
+
+Use `add_background_service_with_options` for per-service supervision:
+
+```rust
+use std::time::Duration;
+use rustnx::hosting::{
+    BackgroundServiceExceptionBehavior, BackgroundServiceOptions, RestartPolicy,
+    RestartExhaustedBehavior,
+};
+
+let mut options = BackgroundServiceOptions::default();
+options.on_error = BackgroundServiceExceptionBehavior::Ignore;
+options.restart = RestartPolicy::OnFailure;
+options.backoff.initial = Duration::from_millis(500);
+options.backoff.max = Duration::from_secs(30);
+options.backoff.max_restarts = Some(5);
+options.backoff.reset_after = Some(Duration::from_secs(60));
+options.on_exhausted = RestartExhaustedBehavior::StopHost;
+
+builder.services.add_background_service_with_options(options, |ctx| Ok(Worker));
+```
+
+`RestartPolicy::Never` is the default; `OnFailure` restarts `Err`/panic, and `Always` also restarts early `Ok(())` completion. `stop_host_on_completion` turns early completion into a fatal error and takes priority over restart. `on_error = StopHost` also prevents restart; `OnFailure` with `StopHost` is rejected at build time. Backoff uses exponential delay (1s initial, 30s max, 2x multiplier) with jitter by default; `max_restarts` counts consecutive restarts and `reset_after` resets both the count and backoff after a stable run. `None` means unlimited restarts and makes `on_exhausted` unreachable.
+
+Shutdown and `stopping_token` cancellation always win: the host does not wait for restart backoff, and a cancelled worker is not treated as a failure. Only the future returned by `execute()` is supervised. Tasks created inside it with `tokio::spawn` are detached; services that spawn children should track them with `tokio::task::JoinSet` or `tokio_util::task::TaskTracker` and stop them when `stopping_token` is cancelled.
 
 ## `WebApplication` Integration
 

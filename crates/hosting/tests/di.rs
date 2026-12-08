@@ -420,3 +420,74 @@ async fn singleton_transient_disposable_dependency_is_owned_by_root_when_resolve
     root.dispose().await.unwrap();
     assert!(*disposed.lock().unwrap());
 }
+
+#[tokio::test]
+async fn validate_on_build_and_dispose_follow_registration_order() {
+    struct First {
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+    struct Second {
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+    struct Third {
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl AsyncDispose for First {
+        fn dispose(&self) -> DisposeFuture<'_> {
+            Box::pin(async move {
+                self.log.lock().unwrap().push("first");
+                Ok(())
+            })
+        }
+    }
+
+    impl AsyncDispose for Second {
+        fn dispose(&self) -> DisposeFuture<'_> {
+            Box::pin(async move {
+                self.log.lock().unwrap().push("second");
+                Ok(())
+            })
+        }
+    }
+
+    impl AsyncDispose for Third {
+        fn dispose(&self) -> DisposeFuture<'_> {
+            Box::pin(async move {
+                self.log.lock().unwrap().push("third");
+                Ok(())
+            })
+        }
+    }
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut services = ServiceCollection::new();
+
+    let first_log = Arc::clone(&log);
+    services.add_singleton_disposable(move |_| {
+        Ok(First {
+            log: Arc::clone(&first_log),
+        })
+    });
+    let second_log = Arc::clone(&log);
+    services.add_singleton_disposable(move |_| {
+        Ok(Second {
+            log: Arc::clone(&second_log),
+        })
+    });
+    let third_log = Arc::clone(&log);
+    services.add_singleton_disposable(move |_| {
+        Ok(Third {
+            log: Arc::clone(&third_log),
+        })
+    });
+
+    let provider = services
+        .build_with_options(ServiceProviderOptions {
+            validate_on_build: true,
+        })
+        .unwrap();
+    provider.dispose().await.unwrap();
+
+    assert_eq!(*log.lock().unwrap(), vec!["third", "second", "first"]);
+}

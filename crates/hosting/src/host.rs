@@ -5,7 +5,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -27,15 +26,29 @@ pub type BackgroundFuture = Pin<Box<dyn Future<Output = Result<()>> + Send + 'st
 /// A long-running or lifecycle-managed service controlled by [`Host`].
 pub trait HostedService: Send + Sync {
     /// Starts the service.
+    ///
+    /// Once this method has been started it must be cancellation-safe: if the future is
+    /// cancelled, returns an error, or `startup_timeout` elapses, the service must release any
+    /// resources it acquired before returning. The host only calls [`HostedService::stop`] for
+    /// services whose `start` completed successfully, so partial state must be cleaned up by the
+    /// service itself (for example with an RAII guard or [`AsyncDispose`](crate::AsyncDispose)).
     fn start(&self, cancellation_token: CancellationToken) -> HostFuture<'_>;
 
     /// Gracefully stops the service.
+    ///
+    /// Implementations should make this method idempotent and safe to call after a successful
+    /// `start`. The host stops services in reverse registration order.
     fn stop(&self, cancellation_token: CancellationToken) -> HostFuture<'_>;
 }
 
 /// A background worker that runs continuously until `stopping_token` is cancelled.
 pub trait BackgroundService: Send + Sync + 'static {
     /// Runs the background task until `stopping_token` is cancelled or work completes.
+    ///
+    /// Only this future is supervised by the host. Child tasks created with [`tokio::spawn`] are
+    /// detached; implementations that spawn children should track them with
+    /// [`tokio::task::JoinSet`] or [`tokio_util::task::TaskTracker`] and stop them when
+    /// `stopping_token` is cancelled.
     fn execute(&self, stopping_token: CancellationToken) -> BackgroundFuture;
 }
 
@@ -45,18 +58,134 @@ pub enum BackgroundServiceExceptionBehavior {
     /// Record the fatal error, request host shutdown, and return the error from [`Host::run`].
     #[default]
     StopHost,
-    /// Ignore the error and keep the host running.
+    /// Log the error or panic and keep the host running.
     Ignore,
+}
+
+/// When a [`BackgroundService`] should be started again after it stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestartPolicy {
+    /// Never restart the service.
+    #[default]
+    Never,
+    /// Restart only after an `Err` or panic.
+    OnFailure,
+    /// Restart after an `Err`, panic, or early normal completion.
+    Always,
+}
+
+/// What to do when the restart budget is exhausted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestartExhaustedBehavior {
+    /// Record a fatal error, request host shutdown, and return the error from [`Host::run`].
+    #[default]
+    StopHost,
+    /// Log the exhaustion and leave the worker stopped.
+    LogOnly,
+}
+
+/// Restart backoff and retry budget for a [`BackgroundService`].
+#[derive(Debug, Clone)]
+pub struct BackoffOptions {
+    /// Delay before the first restart.
+    pub initial: Duration,
+    /// Upper bound for the exponential delay.
+    pub max: Duration,
+    /// Multiplier applied after each consecutive restart.
+    pub multiplier: f64,
+    /// Add jitter to the delay so restarted workers do not synchronize.
+    pub jitter: bool,
+    /// Maximum consecutive restarts. `None` means unlimited.
+    ///
+    /// With [`Self::reset_after`] set, this is the number of restarts since the worker last
+    /// ran for at least that duration. Without it, the budget lasts for the worker's lifetime.
+    pub max_restarts: Option<usize>,
+    /// A worker that runs for at least this long resets the restart budget and backoff.
+    pub reset_after: Option<Duration>,
+}
+
+impl Default for BackoffOptions {
+    fn default() -> Self {
+        Self {
+            initial: Duration::from_secs(1),
+            max: Duration::from_secs(30),
+            multiplier: 2.0,
+            jitter: true,
+            max_restarts: Some(5),
+            reset_after: Some(Duration::from_secs(60)),
+        }
+    }
+}
+
+/// Supervision policy for a [`BackgroundService`].
+#[derive(Debug, Clone)]
+pub struct BackgroundServiceOptions {
+    /// Behavior for an `Err` or panic when a restart will not be attempted.
+    pub on_error: BackgroundServiceExceptionBehavior,
+    /// Treat `Ok(())` before shutdown as a fatal condition and stop the host.
+    pub stop_host_on_completion: bool,
+    /// Which outcomes should be restarted.
+    pub restart: RestartPolicy,
+    /// Restart delay and retry budget.
+    pub backoff: BackoffOptions,
+    /// Behavior when the restart budget is exhausted.
+    pub on_exhausted: RestartExhaustedBehavior,
+}
+
+impl Default for BackgroundServiceOptions {
+    fn default() -> Self {
+        Self {
+            on_error: BackgroundServiceExceptionBehavior::StopHost,
+            stop_host_on_completion: false,
+            restart: RestartPolicy::Never,
+            backoff: BackoffOptions::default(),
+            on_exhausted: RestartExhaustedBehavior::StopHost,
+        }
+    }
+}
+
+impl BackgroundServiceOptions {
+    fn validate(&self) -> Result<()> {
+        if self.on_error == BackgroundServiceExceptionBehavior::StopHost
+            && self.restart == RestartPolicy::OnFailure
+        {
+            return Err(DiError::Host(
+                "RestartPolicy::OnFailure requires on_error = Ignore; StopHost takes precedence"
+                    .to_string(),
+            ));
+        }
+        if !self.backoff.multiplier.is_finite() || self.backoff.multiplier < 1.0 {
+            return Err(DiError::Host(
+                "background service backoff multiplier must be finite and >= 1.0".to_string(),
+            ));
+        }
+        if self.backoff.initial > self.backoff.max {
+            return Err(DiError::Host(
+                "background service backoff initial delay cannot exceed max delay".to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Options controlling [`Host`] lifecycle behavior.
 #[derive(Debug, Clone)]
 pub struct HostOptions {
     /// Maximum duration to wait for all hosted services to start (`None` disables the limit).
+    ///
+    /// This is a single deadline shared by the whole startup phase, not a per-service timeout.
     pub startup_timeout: Option<Duration>,
-    /// Maximum duration to wait for hosted services to stop and the provider to dispose during shutdown.
+    /// Maximum duration to wait for each hosted service to stop, and for provider disposal.
+    ///
+    /// Each service receives its own timeout, and every started service is attempted in reverse
+    /// registration order even if an earlier stop hangs or fails. Provider disposal is a separate
+    /// phase with the same timeout.
     pub shutdown_timeout: Duration,
-    /// How unhandled errors or panics from [`BackgroundService`] tasks are handled.
+    /// Default error/panic behavior for services registered with
+    /// [`HostServiceCollectionExt::add_background_service`].
+    ///
+    /// Services registered with `add_background_service_with_options` use their explicit
+    /// [`BackgroundServiceOptions::on_error`] instead.
     pub background_service_exception_behavior: BackgroundServiceExceptionBehavior,
 }
 
@@ -104,7 +233,6 @@ struct LifetimeState {
     stopping: CancellationToken,
     stopped: CancellationToken,
     fatal_error: Mutex<Option<String>>,
-    fatal_notify: Notify,
 }
 
 /// Allows services to observe and trigger application lifecycle events.
@@ -150,7 +278,6 @@ impl HostApplicationLifetime {
         }
         drop(guard);
         self.inner.stopping.cancel();
-        self.inner.fatal_notify.notify_waiters();
     }
 
     /// Takes and clears the first fatal error reported by a background service, if any.
@@ -175,7 +302,7 @@ impl<T> Drop for AbortOnDrop<T> {
 struct BackgroundServiceAdapter<T: BackgroundService> {
     service: Arc<T>,
     lifetime: HostApplicationLifetime,
-    behavior: BackgroundServiceExceptionBehavior,
+    options: BackgroundServiceOptions,
     state: Mutex<Option<BackgroundTaskState>>,
 }
 
@@ -194,32 +321,11 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
             let task_token = stopping_token.clone();
             let service = Arc::clone(&self.service);
             let lifetime = self.lifetime.clone();
-            let behavior = self.behavior;
+            let options = self.options.clone();
 
-            let worker = tokio::spawn(async move { service.execute(task_token).await });
-            let handle = tokio::spawn(async move {
-                let mut worker = AbortOnDrop(worker);
-                match (&mut worker.0).await {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(err)) => {
-                        if behavior == BackgroundServiceExceptionBehavior::StopHost {
-                            lifetime.report_fatal_error(err.to_string());
-                        }
-                        Ok(())
-                    }
-                    Err(join_err) if join_err.is_panic() => {
-                        let msg = format!("background service panicked: {join_err}");
-                        if behavior == BackgroundServiceExceptionBehavior::StopHost {
-                            lifetime.report_fatal_error(msg.clone());
-                            Err(DiError::Host(msg))
-                        } else {
-                            tracing::error!(error = %msg, "background service panicked (ignored)");
-                            Ok(())
-                        }
-                    }
-                    Err(_) => Ok(()),
-                }
-            });
+            let handle = tokio::spawn(run_supervised_background_service(
+                service, lifetime, options, task_token,
+            ));
 
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             *guard = Some(BackgroundTaskState {
@@ -241,9 +347,9 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
             };
             task_state.stopping_token.cancel();
 
-            let mut handle = task_state.handle;
+            let mut handle = AbortOnDrop(task_state.handle);
             tokio::select! {
-                res = &mut handle => match res {
+                res = &mut handle.0 => match res {
                     Ok(outcome) => outcome,
                     Err(join_err) if join_err.is_panic() => {
                         Err(DiError::Host(format!("background service panicked: {join_err}")))
@@ -251,11 +357,163 @@ impl<T: BackgroundService> HostedService for BackgroundServiceAdapter<T> {
                     Err(_) => Ok(()),
                 },
                 _ = cancellation_token.cancelled() => {
-                    handle.abort();
+                    handle.0.abort();
                     Err(DiError::Host("background service stop timed out".to_string()))
                 }
             }
         })
+    }
+}
+
+async fn run_supervised_background_service<T: BackgroundService>(
+    service: Arc<T>,
+    lifetime: HostApplicationLifetime,
+    options: BackgroundServiceOptions,
+    stopping_token: CancellationToken,
+) -> Result<()> {
+    let mut consecutive_restarts = 0usize;
+    let mut delay = options.backoff.initial;
+
+    loop {
+        if stopping_token.is_cancelled() {
+            return Ok(());
+        }
+
+        let started_at = tokio::time::Instant::now();
+        let worker = tokio::spawn({
+            let service = Arc::clone(&service);
+            let token = stopping_token.clone();
+            async move { service.execute(token).await }
+        });
+        let mut worker = AbortOnDrop(worker);
+        let outcome = (&mut worker.0).await;
+
+        if stopping_token.is_cancelled() {
+            tracing::debug!("background service stopped");
+            return Ok(());
+        }
+
+        let ran_for = started_at.elapsed();
+        if options
+            .backoff
+            .reset_after
+            .is_some_and(|reset_after| ran_for >= reset_after)
+        {
+            consecutive_restarts = 0;
+            delay = options.backoff.initial;
+        }
+
+        let restart = match outcome {
+            Ok(Ok(())) => {
+                if options.stop_host_on_completion {
+                    let msg = "background service completed before shutdown".to_string();
+                    tracing::error!(error = %msg, "background service completed before shutdown");
+                    lifetime.report_fatal_error(msg.clone());
+                    return Err(DiError::Host(msg));
+                }
+                match options.restart {
+                    RestartPolicy::Always => {
+                        tracing::info!("background service completed; restarting");
+                        true
+                    }
+                    RestartPolicy::Never | RestartPolicy::OnFailure => {
+                        tracing::warn!(
+                            "background service completed before shutdown; the host will keep running"
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                let msg = err.to_string();
+                if options.on_error == BackgroundServiceExceptionBehavior::StopHost {
+                    tracing::error!(error = %msg, "background service failed");
+                    lifetime.report_fatal_error(msg.clone());
+                    return Err(DiError::Host(msg));
+                }
+                tracing::error!(error = %msg, "background service failed (ignored)");
+                matches!(
+                    options.restart,
+                    RestartPolicy::OnFailure | RestartPolicy::Always
+                )
+            }
+            Err(join_err) if join_err.is_panic() => {
+                let msg = format!("background service panicked: {join_err}");
+                if options.on_error == BackgroundServiceExceptionBehavior::StopHost {
+                    tracing::error!(error = %msg, "background service panicked");
+                    lifetime.report_fatal_error(msg.clone());
+                    return Err(DiError::Host(msg));
+                }
+                tracing::error!(error = %msg, "background service panicked (ignored)");
+                matches!(
+                    options.restart,
+                    RestartPolicy::OnFailure | RestartPolicy::Always
+                )
+            }
+            Err(join_err) => {
+                tracing::warn!(
+                    error = %join_err,
+                    "background service was cancelled unexpectedly"
+                );
+                return Ok(());
+            }
+        };
+
+        if !restart {
+            return Ok(());
+        }
+
+        let next_restart = consecutive_restarts + 1;
+        if let Some(max_restarts) = options.backoff.max_restarts
+            && next_restart > max_restarts
+        {
+            let msg = format!(
+                "background service exceeded its restart budget of {max_restarts} consecutive restart(s)"
+            );
+            match options.on_exhausted {
+                RestartExhaustedBehavior::StopHost => {
+                    tracing::error!(error = %msg, "background service restart budget exhausted");
+                    lifetime.report_fatal_error(msg.clone());
+                    return Err(DiError::Host(msg));
+                }
+                RestartExhaustedBehavior::LogOnly => {
+                    tracing::error!(
+                        error = %msg,
+                        "background service restart budget exhausted (ignored)"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        consecutive_restarts = next_restart;
+
+        let wait = backoff_delay(&options.backoff, delay);
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = stopping_token.cancelled() => return Ok(()),
+        }
+        delay = next_backoff(&options.backoff, delay);
+    }
+}
+
+fn backoff_delay(options: &BackoffOptions, delay: Duration) -> Duration {
+    let capped = delay.min(options.max);
+    if !options.jitter {
+        return capped;
+    }
+
+    let max_seconds = options.max.as_secs_f64();
+    let seconds = (capped.as_secs_f64() * (0.5 + fastrand::f64())).min(max_seconds);
+    Duration::from_secs_f64(seconds)
+}
+
+fn next_backoff(options: &BackoffOptions, delay: Duration) -> Duration {
+    let max_seconds = options.max.as_secs_f64();
+    let seconds = delay.as_secs_f64() * options.multiplier;
+    if seconds.is_finite() && seconds < max_seconds {
+        Duration::from_secs_f64(seconds)
+    } else {
+        options.max
     }
 }
 
@@ -273,7 +531,20 @@ pub trait HostServiceCollectionExt {
         T: HostedService + 'static;
 
     /// Registers a [`BackgroundService`] factory as a hosted service.
+    ///
+    /// Uses the host-wide [`HostOptions::background_service_exception_behavior`] and
+    /// [`BackgroundServiceOptions::default()`] supervision policy.
     fn add_background_service<T, F>(&mut self, factory: F) -> &mut Self
+    where
+        T: BackgroundService,
+        F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static;
+
+    /// Registers a [`BackgroundService`] factory with an explicit supervision policy.
+    fn add_background_service_with_options<T, F>(
+        &mut self,
+        options: BackgroundServiceOptions,
+        factory: F,
+    ) -> &mut Self
     where
         T: BackgroundService,
         F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static;
@@ -301,23 +572,53 @@ impl HostServiceCollectionExt for ServiceCollection {
         F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static,
     {
         self.add_singleton_arc::<dyn HostedService, _>(move |ctx| {
-            let service = Arc::new(factory(ctx)?);
-            let lifetime = ctx
-                .get_optional::<HostApplicationLifetime>()?
-                .map(|a| (*a).clone())
-                .unwrap_or_default();
-            let behavior = ctx
-                .get_optional::<Options<HostOptions>>()?
-                .map(|o| o.background_service_exception_behavior)
-                .unwrap_or_default();
-            Ok(Arc::new(BackgroundServiceAdapter {
-                service,
-                lifetime,
-                behavior,
-                state: Mutex::new(None),
-            }))
+            let options = BackgroundServiceOptions {
+                on_error: ctx
+                    .get_optional::<Options<HostOptions>>()?
+                    .map(|o| o.background_service_exception_behavior)
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            build_background_service(ctx, options, &factory)
         })
     }
+
+    fn add_background_service_with_options<T, F>(
+        &mut self,
+        options: BackgroundServiceOptions,
+        factory: F,
+    ) -> &mut Self
+    where
+        T: BackgroundService,
+        F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static,
+    {
+        self.add_singleton_arc::<dyn HostedService, _>(move |ctx| {
+            build_background_service(ctx, options.clone(), &factory)
+        })
+    }
+}
+
+fn build_background_service<T, F>(
+    ctx: &mut ResolveContext<'_>,
+    options: BackgroundServiceOptions,
+    factory: &F,
+) -> Result<Arc<dyn HostedService>>
+where
+    T: BackgroundService,
+    F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static,
+{
+    options.validate()?;
+    let service = Arc::new(factory(ctx)?);
+    let lifetime = ctx
+        .get_optional::<HostApplicationLifetime>()?
+        .map(|a| (*a).clone())
+        .unwrap_or_default();
+    Ok(Arc::new(BackgroundServiceAdapter {
+        service,
+        lifetime,
+        options,
+        state: Mutex::new(None),
+    }))
 }
 
 /// Options for initializing [`HostApplicationBuilder`].
@@ -655,35 +956,42 @@ impl Host {
     }
 
     async fn stop_started_services(&mut self, timeout: Duration) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        let stop_token = CancellationToken::new();
-        let token_for_timer = stop_token.clone();
-        let timer = tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            token_for_timer.cancel();
-        });
-
         let mut first_error: Option<DiError> = None;
+        let mut timed_out = 0usize;
+
         while let Some(service) = self.started_services.pop() {
-            match tokio::time::timeout_at(deadline, service.stop(stop_token.clone())).await {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
+            let stop_token = CancellationToken::new();
+            let result = tokio::select! {
+                result = service.stop(stop_token.clone()) => Some(result),
+                _ = tokio::time::sleep(timeout) => {
+                    stop_token.cancel();
+                    None
+                }
+            };
+
+            match result {
+                Some(Ok(())) => {}
+                Some(Err(err)) => {
                     if first_error.is_none() {
                         first_error = Some(err);
                     }
                 }
-                Err(_) => {
-                    stop_token.cancel();
+                None => {
+                    timed_out += 1;
                     if first_error.is_none() {
                         first_error =
                             Some(DiError::Host("hosted service stop timed out".to_string()));
                     }
-                    self.started_services.clear();
-                    break;
                 }
             }
         }
-        timer.abort();
+
+        if timed_out > 0 {
+            tracing::warn!(
+                timed_out,
+                "hosted services did not stop before their individual timeout"
+            );
+        }
 
         match first_error {
             Some(err) => Err(err),
