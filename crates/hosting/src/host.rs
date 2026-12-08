@@ -14,7 +14,7 @@ use crate::config::{
 };
 use crate::di::{ResolveContext, ServiceCollection, ServiceProvider, ServiceProviderOptions};
 use crate::error::{DiError, Result};
-use crate::logging::{LoggingOptions, init_logging};
+use crate::logging::{LoggingOptions, TracingLayerRegistration, init_logging_with_layers};
 use crate::options::{Options, OptionsServiceCollectionExt, StartupValidator};
 
 /// Boxed future returned by [`HostedService`] lifecycle methods.
@@ -733,9 +733,8 @@ impl HostApplicationBuilder {
     pub fn build(mut self) -> Result<Host> {
         let lifetime = HostApplicationLifetime::new();
         let logging_options = LoggingOptions::from_configuration(&self.configuration);
-        let _ = init_logging(&logging_options);
 
-        self.services.add_instance(logging_options);
+        self.services.add_instance(logging_options.clone());
         self.services.add_instance(self.configuration.clone());
         self.services.add_instance(self.environment.clone());
         self.services.add_instance(lifetime.clone());
@@ -743,6 +742,14 @@ impl HostApplicationBuilder {
         let provider = self.services.build_with_options(ServiceProviderOptions {
             validate_on_build: true,
         })?;
+
+        let layers = provider
+            .get_all::<TracingLayerRegistration>()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|registration| (registration.0)())
+            .collect();
+        let _ = init_logging_with_layers(&logging_options, layers);
 
         Ok(Host {
             provider,

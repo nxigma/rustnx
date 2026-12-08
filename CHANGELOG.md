@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-08
+
+### Fixed
+
+- **Automatic `TelemetryLayer` composition (`rustnx-hosting`, `rustnx-telemetry`)**: Added `LoggingServiceCollectionExt::add_tracing_layer` and `init_logging_with_layers`, updated `HostApplicationBuilder::build()` to build the DI provider and attach registered `tracing` layers before installing the global subscriber, and wired `add_telemetry` to register `TelemetryLayer` automatically so `builder.services().add_telemetry(...)` + `builder.try_build()` no longer collides with global `tracing_subscriber` initialization.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.8.1`.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added

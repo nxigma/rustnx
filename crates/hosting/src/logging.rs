@@ -1,8 +1,39 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::{Layer, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Configuration;
+use crate::di::ServiceCollection;
+
+/// A boxed [`tracing_subscriber::Layer`] targeting [`Registry`].
+pub type BoxedTracingLayer = Box<dyn Layer<Registry> + Send + Sync>;
+
+/// Factory registered in [`ServiceCollection`] to attach an extra `tracing` layer
+/// when the host initializes global logging.
+#[derive(Clone)]
+pub struct TracingLayerRegistration(pub Arc<dyn Fn() -> BoxedTracingLayer + Send + Sync>);
+
+/// Extension methods on [`ServiceCollection`] for attaching extra `tracing` layers.
+pub trait LoggingServiceCollectionExt {
+    /// Registers a `tracing_subscriber::Layer` factory to be attached when [`HostApplicationBuilder::build`](crate::HostApplicationBuilder::build) initializes logging.
+    fn add_tracing_layer<F>(&mut self, factory: F) -> &mut Self
+    where
+        F: Fn() -> BoxedTracingLayer + Send + Sync + 'static;
+}
+
+impl LoggingServiceCollectionExt for ServiceCollection {
+    fn add_tracing_layer<F>(&mut self, factory: F) -> &mut Self
+    where
+        F: Fn() -> BoxedTracingLayer + Send + Sync + 'static,
+    {
+        self.add_instance(TracingLayerRegistration(Arc::new(factory)));
+        self
+    }
+}
 
 /// Configuration options for structured logging (`tracing`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,9 +93,18 @@ impl LoggingOptions {
 ///
 /// Returns `true` if this call installed the subscriber, or `false` if one was already set.
 pub fn init_logging(options: &LoggingOptions) -> bool {
+    init_logging_with_layers(options, Vec::new())
+}
+
+/// Initializes the global `tracing` subscriber using `options` and additional `layers`.
+///
+/// Returns `true` if this call installed the subscriber, or `false` if one was already set.
+pub fn init_logging_with_layers(options: &LoggingOptions, layers: Vec<BoxedTracingLayer>) -> bool {
     let filter = options.build_env_filter();
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    tracing_subscriber::registry()
+        .with(layers)
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
         .try_init()
         .is_ok()
 }

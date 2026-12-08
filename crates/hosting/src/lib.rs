@@ -22,6 +22,9 @@ pub use host::{
     HostOptions, HostServiceCollectionExt, HostedService, RestartExhaustedBehavior, RestartPolicy,
     shutdown_signal,
 };
-pub use logging::{LoggingOptions, init_logging, init_logging_from_config};
+pub use logging::{
+    BoxedTracingLayer, LoggingOptions, LoggingServiceCollectionExt, TracingLayerRegistration,
+    init_logging, init_logging_from_config, init_logging_with_layers,
+};
 pub use options::{Options, OptionsBuilder, OptionsServiceCollectionExt, StartupValidator};
 pub use tokio_util::sync::CancellationToken;

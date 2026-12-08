@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use rustnx_hosting::{CancellationToken, ServiceCollection};
+use rustnx_hosting::{CancellationToken, LoggingServiceCollectionExt, ServiceCollection};
 use rustnx_web::{
     IntoResponse, IntoSseEvent, Next, RequestContext, Results, RouteHandlerBuilder, SseEvent,
     WebApplication, WebError, WebResult,
@@ -587,9 +587,11 @@ impl TelemetryServiceCollectionExt for ServiceCollection {
         configure(&mut options);
         let store = TelemetryStore::new(options.clone());
         let metrics = MetricsRegistry::new();
+        let layer_store = store.clone();
         self.add_instance(options);
         self.add_instance(store);
         self.add_instance(metrics);
+        self.add_tracing_layer(move || Box::new(layer_store.layer()));
         self
     }
 }
