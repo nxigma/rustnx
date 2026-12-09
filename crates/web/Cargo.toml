@@ -36,7 +36,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 tracing = "0.1.44"
-rustnx-hosting = { version = "0.8.2", path = "../hosting" }
+rustnx-hosting = { version = "0.9.0", path = "../hosting" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

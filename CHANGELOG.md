@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-09
+
+### Added
+
+- **Stateless HMAC-SHA256 Antiforgery & Cookie helpers (`rustnx-web`, `rustnx-openapi`)**:
+  - Added `cookie` module (`SameSite`, `CookieOptions`, `parse_cookie_values`, `format_set_cookie`, `append_set_cookie`).
+  - Added `Antiforgery`, `AntiforgeryOptions`, `AntiforgeryTokenOptions`, `AntiforgeryTokenSet`, `AntiforgeryFilter`, and `AntiforgeryServiceCollectionExt::add_antiforgery` with `>= 32`-byte signing keys, automatic `__Host-` cookie prefix + `Secure` on HTTPS, `SameSite=Strict`, `Cache-Control: no-store`, cookie reuse across tabs, token rotation, session/custom binding, `X-CSRF-Token` header & `application/x-www-form-urlencoded` `__RequestVerificationToken` extraction, and constant-time MAC verification (`subtle::ConstantTimeEq`).
+  - Added `WebApplicationBuilder::add_antiforgery`, `WebApplication::use_antiforgery`, `WebApplication::is_antiforgery_enabled`, and `require_antiforgery()` / `ignore_antiforgery()` on `RouteHandlerBuilder` and `RouteGroup`.
+  - Integrated antiforgery metadata into `rustnx-openapi` to automatically document required `X-CSRF-Token` header parameters and `403 ProblemDetails` responses on protected non-safe endpoints.
+- **Batch `ServiceInstaller` & `Configuration` forwarding (`rustnx-hosting`, `rustnx-web`)**:
+  - Added `ServiceInstaller` implementations for heterogeneous tuples `(A, B)`..`(A..L)`, `[I; N]`, `Vec<I>`, and `Option<I>`.
+  - Added `ServiceCollection::{install_with_config, install_all, install_all_with_config}`, `HostApplicationBuilder::{install, install_with_config}`, and `WebApplicationBuilder::{install, install_with_config}` forwarding `Configuration`.
+
+### Changed
+
+- **Breaking (`rustnx-hosting`)**: `ServiceInstaller::install` now takes `(self, services: &mut ServiceCollection, configuration: Option<&Configuration>)`.
+- Bumped the workspace and internal crate versions to `0.9.0`.
+
 ## [0.8.2] - 2026-12-08
 
 ### Fixed
