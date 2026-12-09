@@ -99,6 +99,13 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
   - Build-time ETag/Last-Modified metadata with `304 Not Modified` handling.
   - Zero-copy serving for small assets and an optional built-in embedding macro.
 - **Typed responses & unified OpenAPI routing (`rustnx-web`, `rustnx-openapi`)**: introduce `TypedResults` concrete response types (`Ok<T>`, `Created<T>`, `NoContent`, `NotFound`, `SseResponse`, and union/branching helpers) that emit OpenAPI status/payload metadata directly from handler return types, and unify `map_*` / `api_*` into a single registration path.
+- **Data access & EF Core-style ORM ergonomics (`rustnx-data`)**:
+  - Driver-specific `DbPool` dispatch (moving beyond `sqlx::AnyPool` primitive bindings) and `ValueConverter` support for native backend types such as PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, and custom domain types.
+  - `#[derive(Entity)]` proc-macro with column/key/converter attributes and model snapshot schema diffing for automated migration generation.
+  - Dirty-field change tracking (partial `UPDATE` via `original_values` diffing) and optimistic `#[concurrency_token]` checks.
+  - `DbSet::upsert` / `upsert_many` (`ON CONFLICT`) and set-based `execute_update` / `execute_delete` query operations.
+  - Explicit batched eager-loading relations (`Include`) without lazy-loading proxies.
+  - `SaveChangesInterceptor` lifecycle hooks and global query filters (e.g., soft delete, multi-tenancy) with `.ignore_query_filters()`.
 - Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
 ## Documentation
