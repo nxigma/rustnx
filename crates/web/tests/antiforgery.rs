@@ -323,3 +323,64 @@ async fn supports_ignore_and_require_metadata_and_endpoint_filter() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn accepts_urlencoded_form_field_token_and_rejects_duplicates() {
+    let mut builder = WebApplication::builder();
+    builder.add_antiforgery(|af| {
+        af.with_secret(test_secret(6));
+    });
+
+    let mut app = builder.build();
+    app.use_antiforgery();
+    app.map_get(
+        "/antiforgery",
+        |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
+            Results::json(StatusCode::OK, &af.get_and_store_tokens(&ctx).unwrap())
+        },
+    )
+    .unwrap();
+    app.map_post("/form", || async { Results::text(StatusCode::OK, "saved") })
+        .unwrap();
+
+    let issue_res = app.handle(req("GET", "/antiforgery", &[])).await;
+    let cookie_pair = extract_cookie_pair(issue_res.headers()[SET_COOKIE].to_str().unwrap());
+    let body = body_json(issue_res).await;
+    let request_token = body["request_token"].as_str().unwrap().to_string();
+    assert_eq!(body["form_field_name"], "__RequestVerificationToken");
+
+    let form_req = |form_body: String| {
+        Request::builder()
+            .method("POST")
+            .uri("/form")
+            .header(COOKIE.as_str(), &cookie_pair)
+            .header("content-type", "application/x-www-form-urlencoded; charset=utf-8")
+            .body(Full::new(Bytes::from(form_body)))
+            .unwrap()
+    };
+
+    // Valid form field token without X-CSRF-Token header -> 200 OK.
+    let ok = app
+        .handle(form_req(format!(
+            "name=alice&__RequestVerificationToken={request_token}"
+        )))
+        .await;
+    assert_eq!(ok.status(), StatusCode::OK);
+
+    // Duplicate form field -> 403 Forbidden.
+    let dup = app
+        .handle(form_req(format!(
+            "__RequestVerificationToken={request_token}&__RequestVerificationToken={request_token}"
+        )))
+        .await;
+    assert_eq!(dup.status(), StatusCode::FORBIDDEN);
+
+    // Wrong form field token -> 403 Forbidden.
+    let wrong = app
+        .handle(form_req(format!(
+            "__RequestVerificationToken={}",
+            "0".repeat(64)
+        )))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+}

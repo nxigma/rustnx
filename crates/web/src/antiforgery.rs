@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use hmac::{Hmac, Mac};
-use http::header::{CACHE_CONTROL, COOKIE, PRAGMA};
+use http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, PRAGMA};
 use http::{HeaderValue, Method, StatusCode};
 use rustnx_hosting::ServiceCollection;
 use serde::Serialize;
@@ -13,7 +13,7 @@ use crate::context::RequestContext;
 use crate::cookie::{CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values};
 use crate::error::{WebError, WebResult};
 use crate::filter::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
-use crate::metadata::ProblemDetails;
+use crate::metadata::{ProblemDetails, RouteMetadata};
 use crate::middleware::{Middleware, Next, boxed_middleware};
 use crate::response::Results;
 
@@ -21,6 +21,8 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Default request header carrying the antiforgery request token.
 pub const DEFAULT_ANTIFORGERY_HEADER_NAME: &str = "X-CSRF-Token";
+/// Default form field name carrying the antiforgery request token.
+pub const DEFAULT_ANTIFORGERY_FORM_FIELD_NAME: &str = "__RequestVerificationToken";
 /// Default cookie name storing the antiforgery cookie token.
 pub const DEFAULT_ANTIFORGERY_COOKIE_NAME: &str = "RustNX.Antiforgery";
 /// Minimum required signing key length in bytes.
@@ -32,10 +34,19 @@ const HEX_TOKEN_LEN: usize = 64;
 pub type SessionTokenResolver = Arc<dyn Fn(&RequestContext) -> Option<String> + Send + Sync>;
 
 /// Endpoint metadata controlling antiforgery enforcement for a route or group.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AntiforgeryEndpointMetadata {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AntiforgeryEndpointMetadata {
     Required,
     Disabled,
+}
+
+/// Returns the explicit antiforgery requirement metadata attached to an endpoint, if any.
+pub fn endpoint_antiforgery_requirement(
+    metadata: &RouteMetadata,
+) -> Option<AntiforgeryEndpointMetadata> {
+    metadata
+        .get_typed_metadata::<AntiforgeryEndpointMetadata>()
+        .copied()
 }
 
 /// Configuration for ASP.NET Core-style stateless HMAC antiforgery protection.
@@ -45,6 +56,7 @@ pub struct AntiforgeryOptions {
     pub cookie_name: String,
     pub use_host_prefix_on_https: bool,
     pub header_name: String,
+    pub form_field_name: String,
     pub same_site: SameSite,
     pub http_only: bool,
     pub enforce_by_default: bool,
@@ -59,6 +71,7 @@ impl fmt::Debug for AntiforgeryOptions {
             .field("cookie_name", &self.cookie_name)
             .field("use_host_prefix_on_https", &self.use_host_prefix_on_https)
             .field("header_name", &self.header_name)
+            .field("form_field_name", &self.form_field_name)
             .field("same_site", &self.same_site)
             .field("http_only", &self.http_only)
             .field("enforce_by_default", &self.enforce_by_default)
@@ -75,6 +88,7 @@ impl Default for AntiforgeryOptions {
             cookie_name: DEFAULT_ANTIFORGERY_COOKIE_NAME.to_string(),
             use_host_prefix_on_https: true,
             header_name: DEFAULT_ANTIFORGERY_HEADER_NAME.to_string(),
+            form_field_name: DEFAULT_ANTIFORGERY_FORM_FIELD_NAME.to_string(),
             same_site: SameSite::Strict,
             http_only: true,
             enforce_by_default: true,
@@ -110,6 +124,11 @@ impl AntiforgeryOptions {
 
     pub fn with_header_name(&mut self, name: impl Into<String>) -> &mut Self {
         self.header_name = name.into();
+        self
+    }
+
+    pub fn with_form_field_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.form_field_name = name.into();
         self
     }
 
@@ -159,6 +178,11 @@ impl AntiforgeryOptions {
                 "antiforgery header_name cannot be empty".to_string(),
             ));
         }
+        if self.form_field_name.trim().is_empty() {
+            return Err(WebError::Internal(
+                "antiforgery form_field_name cannot be empty".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -177,6 +201,7 @@ pub struct AntiforgeryTokenOptions {
 pub struct AntiforgeryTokenSet {
     pub request_token: String,
     pub header_name: String,
+    pub form_field_name: String,
 }
 
 /// Stateless HMAC-SHA256 antiforgery token issuer and validator.
@@ -257,19 +282,21 @@ impl Antiforgery {
         Ok(AntiforgeryTokenSet {
             request_token,
             header_name: self.options.header_name.clone(),
+            form_field_name: self.options.form_field_name.clone(),
         })
     }
 
-    /// Validates that the incoming request carries a matching antiforgery cookie and header token.
+    /// Validates that the incoming request carries a matching antiforgery cookie and request token
+    /// (from the configured header or an `application/x-www-form-urlencoded` form field).
     pub fn is_request_valid(&self, ctx: &RequestContext) -> bool {
         let cookie_name = self.effective_cookie_name(ctx);
         let Some(cookie_token) = self.read_cookie(ctx, &cookie_name) else {
             return false;
         };
-        let Some(header_token) = ctx.header(&self.options.header_name) else {
+        let Some(provided_token) = self.read_request_token(ctx) else {
             return false;
         };
-        let Some(provided_bytes) = decode_hex_32(header_token.trim()) else {
+        let Some(provided_bytes) = decode_hex_32(provided_token.trim()) else {
             return false;
         };
 
@@ -279,6 +306,35 @@ impl Antiforgery {
         };
 
         bool::from(provided_bytes.ct_eq(&expected_mac))
+    }
+
+    fn read_request_token(&self, ctx: &RequestContext) -> Option<String> {
+        if let Some(header_token) = ctx.header(&self.options.header_name) {
+            return Some(header_token.to_string());
+        }
+
+        let content_type = ctx.header(CONTENT_TYPE.as_str())?;
+        let media_type = content_type.split(';').next()?.trim();
+        if !media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+            return None;
+        }
+
+        let body_str = std::str::from_utf8(ctx.body()).ok()?;
+        let mut matched: Option<String> = None;
+        for pair in body_str.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_val) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = decode_form_component(raw_key)?;
+            if key == self.options.form_field_name {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(decode_form_component(raw_val)?);
+            }
+        }
+        matched
     }
 
     fn read_cookie(&self, ctx: &RequestContext, cookie_name: &str) -> Option<String> {
@@ -456,6 +512,43 @@ fn decode_hex_32(value: &str) -> Option<[u8; 32]> {
         *slot = (hi << 4) | lo;
     }
     Some(out)
+}
+
+fn decode_form_component(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return None;
+                }
+                let hi = hex_nibble_any(bytes[i + 1])?;
+                let lo = hex_nibble_any(bytes[i + 2])?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble_any(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {

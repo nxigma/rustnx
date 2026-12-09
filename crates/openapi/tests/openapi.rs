@@ -740,3 +740,48 @@ async fn scalar_ui_serves_escaped_html_and_excludes_route_from_openapi() {
     let default_html = std::str::from_utf8(&default_body).unwrap();
     assert!(default_html.contains("data-url=\"/openapi/v1.json\""));
 }
+
+#[test]
+fn antiforgery_emits_header_parameter_and_403_problem_ref_for_unsafe_methods() {
+    let mut builder = WebApplication::builder();
+    builder.add_antiforgery(|af| {
+        af.with_secret(vec![7u8; 32])
+            .with_header_name("X-Custom-CSRF");
+    });
+    builder.add_openapi(|opts| {
+        opts.with_strict(true);
+    });
+
+    let mut app = builder.build();
+    app.use_antiforgery();
+
+    app.api_get("/items", || async { Results::ok() }).unwrap();
+    app.api_post("/items", || async { Results::ok() }).unwrap();
+    app.api_post("/webhook", || async { Results::ok() })
+        .unwrap()
+        .ignore_antiforgery();
+
+    let doc = app.generate_openapi().unwrap();
+    let val = assert_valid_openapi_31(&doc);
+
+    // Safe GET has no antiforgery header parameter or 403 added.
+    assert!(val["paths"]["/items"]["get"].get("parameters").is_none());
+    assert!(val["paths"]["/items"]["get"]["responses"].get("403").is_none());
+
+    // Unsafe POST under use_antiforgery() emits required header parameter + 403 ProblemDetails.
+    let post_params = val["paths"]["/items"]["post"]["parameters"]
+        .as_array()
+        .unwrap();
+    assert!(post_params.iter().any(|p| {
+        p["name"] == "X-Custom-CSRF" && p["in"] == "header" && p["required"] == true
+    }));
+    assert_eq!(
+        val["paths"]["/items"]["post"]["responses"]["403"]["content"]["application/problem+json"]
+            ["schema"]["$ref"],
+        "#/components/schemas/ProblemDetails"
+    );
+
+    // Explicitly ignored POST omits antiforgery parameter and 403.
+    assert!(val["paths"]["/webhook"]["post"].get("parameters").is_none());
+    assert!(val["paths"]["/webhook"]["post"]["responses"].get("403").is_none());
+}

@@ -21,9 +21,11 @@ pub mod sse;
 mod static_files;
 
 pub use antiforgery::{
-    Antiforgery, AntiforgeryFilter, AntiforgeryOptions, AntiforgeryServiceCollectionExt,
-    AntiforgeryTokenOptions, AntiforgeryTokenSet, DEFAULT_ANTIFORGERY_COOKIE_NAME,
+    Antiforgery, AntiforgeryEndpointMetadata, AntiforgeryFilter, AntiforgeryOptions,
+    AntiforgeryServiceCollectionExt, AntiforgeryTokenOptions, AntiforgeryTokenSet,
+    DEFAULT_ANTIFORGERY_COOKIE_NAME, DEFAULT_ANTIFORGERY_FORM_FIELD_NAME,
     DEFAULT_ANTIFORGERY_HEADER_NAME, MIN_ANTIFORGERY_KEY_BYTES, SessionTokenResolver,
+    endpoint_antiforgery_requirement,
 };
 pub use app::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_BODY_SIZE_BYTES,

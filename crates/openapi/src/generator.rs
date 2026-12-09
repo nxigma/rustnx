@@ -49,6 +49,16 @@ pub fn generate_openapi_document(
     let mut undocumented: Vec<UndocumentedSchema> = Vec::new();
     let mut deferred_overrides: Vec<DeferredRequestBodyOverride> = Vec::new();
     let mut uses_auth_security = false;
+    let antiforgery_service = app.services().get::<rustnx_web::Antiforgery>().ok();
+    let antiforgery_default_enforced = app.is_antiforgery_enabled()
+        && antiforgery_service
+            .as_ref()
+            .map(|af| af.options().enforce_by_default)
+            .unwrap_or(false);
+    let antiforgery_header_name = antiforgery_service
+        .as_ref()
+        .map(|af| af.options().header_name.as_str())
+        .unwrap_or(rustnx_web::DEFAULT_ANTIFORGERY_HEADER_NAME);
 
     for endpoint in &endpoints {
         if is_excluded(endpoint) {
@@ -65,6 +75,8 @@ pub fn generate_openapi_document(
             &mut registry,
             &mut undocumented,
             &mut uses_auth_security,
+            antiforgery_default_enforced,
+            antiforgery_header_name,
         )?;
 
         for tag in &operation.tags {
@@ -270,6 +282,7 @@ pub fn export_openapi_document(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_operation(
     endpoint: &EndpointInfo<'_>,
     openapi_path: &str,
@@ -278,6 +291,8 @@ fn build_operation(
     registry: &mut OpenApiSchemaRegistry,
     undocumented: &mut Vec<UndocumentedSchema>,
     uses_auth_security: &mut bool,
+    antiforgery_default_enforced: bool,
+    antiforgery_header_name: &str,
 ) -> Result<Operation> {
     let metadata = endpoint.metadata();
     let method_str = endpoint.method().as_str();
@@ -463,6 +478,35 @@ fn build_operation(
     }
     #[cfg(not(feature = "auth"))]
     let _ = (options, uses_auth_security);
+
+    let is_safe_method = matches!(method_str, "GET" | "HEAD" | "OPTIONS" | "TRACE");
+    if !is_safe_method {
+        let requires_antiforgery = match rustnx_web::endpoint_antiforgery_requirement(metadata) {
+            Some(rustnx_web::AntiforgeryEndpointMetadata::Disabled) => false,
+            Some(rustnx_web::AntiforgeryEndpointMetadata::Required) => true,
+            None => antiforgery_default_enforced,
+        };
+        if requires_antiforgery {
+            let already_declared = parameters.iter().any(|p| {
+                p.location == ParameterIn::Header
+                    && p.name.eq_ignore_ascii_case(antiforgery_header_name)
+            });
+            if !already_declared {
+                parameters.push(ParameterObject {
+                    name: antiforgery_header_name.to_string(),
+                    location: ParameterIn::Header,
+                    required: true,
+                    description: Some("Antiforgery CSRF request token.".to_string()),
+                    style: None,
+                    explode: None,
+                    schema: Some(serde_json::json!({ "type": "string" })),
+                });
+            }
+            responses
+                .entry("403".to_string())
+                .or_insert_with(|| problem_response("Forbidden", registry));
+        }
+    }
 
     if responses.is_empty() {
         responses.insert(

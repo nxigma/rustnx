@@ -24,7 +24,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::antiforgery::{
-    AntiforgeryOptions, AntiforgeryServiceCollectionExt, antiforgery_middleware,
+    Antiforgery, AntiforgeryOptions, AntiforgeryServiceCollectionExt, antiforgery_middleware,
 };
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::cors::{CorsOptions, cors_middleware};
@@ -469,8 +469,13 @@ impl WebApplication {
     }
 
     pub fn use_antiforgery(&mut self) -> &mut Self {
+        self.mark_middleware::<Antiforgery>();
         self.middleware.push(antiforgery_middleware());
         self
+    }
+
+    pub fn is_antiforgery_enabled(&self) -> bool {
+        self.has_middleware::<Antiforgery>()
     }
 
     pub fn group(&mut self, prefix: &str) -> RouteGroup<'_> {
