@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
+use crate::antiforgery::AntiforgeryEndpointMetadata;
 use crate::app::WebApplication;
 use crate::context::RequestContext;
 use crate::cors::CorsEndpointMetadata;
@@ -211,6 +212,14 @@ impl<'a> RouteGroup<'a> {
 
     pub fn require_rate_limiting_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
         self.with_typed_metadata(RateLimitEndpointMetadata::Enabled(Some(policy_name.into())))
+    }
+
+    pub fn require_antiforgery(&mut self) -> &mut Self {
+        self.with_typed_metadata(AntiforgeryEndpointMetadata::Required)
+    }
+
+    pub fn ignore_antiforgery(&mut self) -> &mut Self {
+        self.with_typed_metadata(AntiforgeryEndpointMetadata::Disabled)
     }
 
     pub fn disable_rate_limiting(&mut self) -> &mut Self {

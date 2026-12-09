@@ -23,6 +23,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use tokio::task::JoinSet;
 
+use crate::antiforgery::{
+    AntiforgeryOptions, AntiforgeryServiceCollectionExt, antiforgery_middleware,
+};
 use crate::context::{RequestContext, futures_catch_unwind, panic_payload_message};
 use crate::cors::{CorsOptions, cors_middleware};
 use crate::endpoint::Endpoint;
@@ -86,6 +89,7 @@ impl Default for HttpServerOptions {
 pub struct WebApplicationBuilder {
     host_builder: HostApplicationBuilder,
     server_options: HttpServerOptions,
+    antiforgery_options: Option<AntiforgeryOptions>,
     cors_options: CorsOptions,
     forwarded_options: ForwardedHeadersOptions,
     rate_limiter_options: RateLimiterOptions,
@@ -122,6 +126,7 @@ impl WebApplicationBuilder {
         Self {
             host_builder,
             server_options: HttpServerOptions::default(),
+            antiforgery_options: None,
             cors_options: CorsOptions::new(),
             forwarded_options: ForwardedHeadersOptions::default(),
             rate_limiter_options: RateLimiterOptions::new(),
@@ -160,6 +165,17 @@ impl WebApplicationBuilder {
         F: FnOnce(&mut CorsOptions),
     {
         configure(&mut self.cors_options);
+        self
+    }
+
+    pub fn add_antiforgery<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: FnOnce(&mut AntiforgeryOptions),
+    {
+        let options = self
+            .antiforgery_options
+            .get_or_insert_with(AntiforgeryOptions::default);
+        configure(options);
         self
     }
 
@@ -231,10 +247,15 @@ impl WebApplicationBuilder {
             .expect("failed to build WebApplication host")
     }
 
-    pub fn try_build(self) -> WebResult<WebApplication> {
+    pub fn try_build(mut self) -> WebResult<WebApplication> {
         self.cors_options
             .validate()
             .map_err(|error| WebError::Internal(error.to_string()))?;
+        if let Some(antiforgery_options) = self.antiforgery_options.take() {
+            self.host_builder
+                .services
+                .add_antiforgery(antiforgery_options)?;
+        }
         let host = self.host_builder.build()?;
         let services = host.services().clone();
         let configuration = host.configuration().clone();
@@ -444,6 +465,11 @@ impl WebApplication {
     pub fn use_rate_limiter(&mut self) -> &mut Self {
         let options = self.rate_limiter_options.clone();
         self.middleware.push(rate_limiter_middleware(options));
+        self
+    }
+
+    pub fn use_antiforgery(&mut self) -> &mut Self {
+        self.middleware.push(antiforgery_middleware());
         self
     }
 

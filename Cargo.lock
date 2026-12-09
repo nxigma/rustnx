@@ -1961,6 +1961,8 @@ version = "0.8.2"
 dependencies = [
  "bytes",
  "futures-core",
+ "getrandom 0.2.17",
+ "hmac",
  "http",
  "http-body",
  "http-body-util",
@@ -1973,6 +1975,8 @@ dependencies = [
  "rustnx-hosting",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

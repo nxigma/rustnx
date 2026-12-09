@@ -1,6 +1,8 @@
+pub mod antiforgery;
 pub mod app;
 pub mod assets;
 pub mod context;
+pub mod cookie;
 pub mod cors;
 pub mod endpoint;
 pub mod error;
@@ -18,12 +20,18 @@ pub mod router;
 pub mod sse;
 mod static_files;
 
+pub use antiforgery::{
+    Antiforgery, AntiforgeryFilter, AntiforgeryOptions, AntiforgeryServiceCollectionExt,
+    AntiforgeryTokenOptions, AntiforgeryTokenSet, DEFAULT_ANTIFORGERY_COOKIE_NAME,
+    DEFAULT_ANTIFORGERY_HEADER_NAME, MIN_ANTIFORGERY_KEY_BYTES, SessionTokenResolver,
+};
 pub use app::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_BODY_SIZE_BYTES,
     DEFAULT_MAX_CONNECTIONS, HttpServerOptions, WebApplication, WebApplicationBuilder, WebServer,
 };
 pub use assets::{Asset, AssetProvider};
 pub use context::{HttpContext, RequestContext};
+pub use cookie::{CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values};
 pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder, InvalidCorsPolicy};
 pub use endpoint::Endpoint;
 pub use error::{
