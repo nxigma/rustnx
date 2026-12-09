@@ -186,6 +186,7 @@ struct ServiceDescriptor {
 #[derive(Default)]
 pub struct ServiceCollection {
     descriptors: IndexMap<ServiceKey, Vec<ServiceDescriptor>>,
+    has_scoped_or_transient_disposable: bool,
 }
 
 impl ServiceCollection {
@@ -408,6 +409,9 @@ impl ServiceCollection {
             Ok((Arc::new(service) as SharedService, None))
         });
 
+        if lifetime != ServiceLifetime::Singleton {
+            self.has_scoped_or_transient_disposable = true;
+        }
         self.push_descriptor(
             ServiceKey::Token(token.id(), TypeId::of::<T>()),
             ServiceDescriptor {
@@ -430,6 +434,9 @@ impl ServiceCollection {
             Ok((Arc::new(ArcService(service)) as SharedService, None))
         });
 
+        if lifetime != ServiceLifetime::Singleton {
+            self.has_scoped_or_transient_disposable = true;
+        }
         self.push_descriptor(
             ServiceKey::Type(TypeId::of::<ArcService<T>>()),
             ServiceDescriptor {
@@ -475,6 +482,9 @@ impl ServiceCollection {
             Ok((service as SharedService, Some(disposable)))
         });
 
+        if lifetime != ServiceLifetime::Singleton {
+            self.has_scoped_or_transient_disposable = true;
+        }
         self.push_descriptor(
             ServiceKey::Type(TypeId::of::<T>()),
             ServiceDescriptor {
@@ -488,6 +498,9 @@ impl ServiceCollection {
     }
 
     fn push_descriptor(&mut self, key: ServiceKey, descriptor: ServiceDescriptor) {
+        if descriptor.lifetime == ServiceLifetime::Scoped {
+            self.has_scoped_or_transient_disposable = true;
+        }
         self.descriptors.entry(key).or_default().push(descriptor);
     }
 }
@@ -500,6 +513,7 @@ struct RegisteredEntry {
 struct ProviderInner {
     entries: IndexMap<ServiceKey, Vec<RegisteredEntry>>,
     root_disposables: Mutex<Vec<Arc<dyn AsyncDispose>>>,
+    needs_request_scope: bool,
 }
 
 #[derive(Clone)]
@@ -525,6 +539,7 @@ impl ServiceProvider {
     }
 
     fn build_internal(collection: ServiceCollection) -> Self {
+        let needs_request_scope = collection.has_scoped_or_transient_disposable;
         let entries = collection
             .descriptors
             .into_iter()
@@ -544,6 +559,7 @@ impl ServiceProvider {
             inner: Arc::new(ProviderInner {
                 entries,
                 root_disposables: Mutex::new(Vec::new()),
+                needs_request_scope,
             }),
             scoped: Arc::new(Mutex::new(HashMap::new())),
             scoped_disposables: Arc::new(Mutex::new(Vec::new())),
@@ -572,6 +588,11 @@ impl ServiceProvider {
         }
 
         Ok(())
+    }
+
+    /// Returns `true` if any registered service requires a per-request scope or disposal.
+    pub fn needs_request_scope(&self) -> bool {
+        self.inner.needs_request_scope
     }
 
     pub fn create_scope(&self) -> Self {

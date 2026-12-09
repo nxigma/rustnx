@@ -1,9 +1,10 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, Uri};
@@ -42,18 +43,27 @@ struct RequestItems {
     typed: HashMap<TypeId, SharedAny>,
 }
 
-#[derive(Default)]
 struct RequestNetworkInfo {
     client_ip: Option<String>,
     scheme: String,
     host: Option<String>,
 }
 
+#[derive(Default)]
+struct RequestExtras {
+    trace_identifier: OnceLock<String>,
+    network: OnceLock<Mutex<RequestNetworkInfo>>,
+    items: OnceLock<Mutex<RequestItems>>,
+    hooks: OnceLock<Mutex<RequestLifecycleHooks>>,
+}
+
+static EMPTY_PARAMS: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+static EMPTY_ORDERED_PARAMS: OnceLock<Arc<Vec<(String, String)>>> = OnceLock::new();
+
 pub type HttpContext = RequestContext;
 
 #[derive(Clone)]
 pub struct RequestContext {
-    trace_identifier: Arc<str>,
     method: Method,
     uri: Uri,
     params: Arc<HashMap<String, String>>,
@@ -64,9 +74,8 @@ pub struct RequestContext {
     endpoint_metadata: Option<Arc<RouteMetadata>>,
     cancellation_token: CancellationToken,
     timed_out: Arc<AtomicBool>,
-    network: Arc<Mutex<RequestNetworkInfo>>,
-    items: Arc<Mutex<RequestItems>>,
-    hooks: Arc<Mutex<RequestLifecycleHooks>>,
+    initial_client_ip: Option<IpAddr>,
+    extras: Arc<RequestExtras>,
 }
 
 impl RequestContext {
@@ -80,86 +89,123 @@ impl RequestContext {
         body: Bytes,
         services: ServiceProvider,
         endpoint_metadata: Option<Arc<RouteMetadata>>,
-        client_ip: Option<String>,
+        client_ip: Option<IpAddr>,
         cancellation_token: CancellationToken,
         timed_out: Arc<AtomicBool>,
     ) -> Self {
-        let trace_id = parse_traceparent_trace_id(&headers).unwrap_or_else(|| {
-            let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
-            format!("rustnx-{seq:016x}")
-        });
-        let host = headers
-            .get(http::header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-            .or_else(|| uri.host().map(str::to_string));
+        let params = if params.is_empty() {
+            EMPTY_PARAMS
+                .get_or_init(|| Arc::new(HashMap::new()))
+                .clone()
+        } else {
+            Arc::new(params)
+        };
+        let ordered_params = if ordered_params.is_empty() {
+            EMPTY_ORDERED_PARAMS
+                .get_or_init(|| Arc::new(Vec::new()))
+                .clone()
+        } else {
+            Arc::new(ordered_params)
+        };
 
         Self {
-            trace_identifier: Arc::from(trace_id),
             method,
             uri,
-            params: Arc::new(params),
-            ordered_params: Arc::new(ordered_params),
+            params,
+            ordered_params,
             headers,
             body,
             services,
             endpoint_metadata,
             cancellation_token,
             timed_out,
-            network: Arc::new(Mutex::new(RequestNetworkInfo {
-                client_ip,
-                scheme: "http".to_string(),
-                host,
-            })),
-            items: Arc::new(Mutex::new(RequestItems::default())),
-            hooks: Arc::new(Mutex::new(RequestLifecycleHooks::default())),
+            initial_client_ip: client_ip,
+            extras: Arc::new(RequestExtras::default()),
         }
     }
 
+    fn network_mutex(&self) -> &Mutex<RequestNetworkInfo> {
+        self.extras.network.get_or_init(|| {
+            Mutex::new(RequestNetworkInfo {
+                client_ip: self.initial_client_ip.map(|ip| ip.to_string()),
+                scheme: "http".to_string(),
+                host: self.default_host(),
+            })
+        })
+    }
+
+    fn default_host(&self) -> Option<String> {
+        self.headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .or_else(|| self.uri.host().map(str::to_string))
+    }
+
     pub fn client_ip(&self) -> Option<String> {
-        self.network
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .client_ip
-            .clone()
+        if let Some(network) = self.extras.network.get() {
+            network
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .client_ip
+                .clone()
+        } else {
+            self.initial_client_ip.map(|ip| ip.to_string())
+        }
     }
 
     pub fn set_client_ip(&self, ip: impl Into<String>) {
-        self.network
+        self.network_mutex()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .client_ip = Some(ip.into());
     }
 
     pub fn scheme(&self) -> String {
-        self.network
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .scheme
-            .clone()
+        if let Some(network) = self.extras.network.get() {
+            network
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .scheme
+                .clone()
+        } else {
+            "http".to_string()
+        }
     }
 
     pub fn set_scheme(&self, scheme: impl Into<String>) {
-        self.network
+        self.network_mutex()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .scheme = scheme.into();
     }
 
     pub fn is_https(&self) -> bool {
-        self.scheme().eq_ignore_ascii_case("https")
+        if let Some(network) = self.extras.network.get() {
+            network
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .scheme
+                .eq_ignore_ascii_case("https")
+        } else {
+            false
+        }
     }
 
     pub fn host(&self) -> Option<String> {
-        self.network
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .host
-            .clone()
+        if let Some(network) = self.extras.network.get() {
+            network
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .host
+                .clone()
+        } else {
+            self.default_host()
+        }
     }
 
     pub fn set_host(&self, host: impl Into<String>) {
-        self.network
+        self.network_mutex()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .host = Some(host.into());
@@ -170,7 +216,15 @@ impl RequestContext {
     }
 
     pub fn trace_identifier(&self) -> &str {
-        &self.trace_identifier
+        self.extras
+            .trace_identifier
+            .get_or_init(|| {
+                parse_traceparent_trace_id(&self.headers).unwrap_or_else(|| {
+                    let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
+                    format!("rustnx-{seq:016x}")
+                })
+            })
+            .as_str()
     }
 
     pub fn cancellation_token(&self) -> &CancellationToken {
@@ -227,7 +281,9 @@ impl RequestContext {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.items
+        self.extras
+            .items
+            .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
@@ -239,7 +295,9 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .extras
             .items
+            .get()?
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
@@ -253,7 +311,9 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .extras
             .items
+            .get()?
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
@@ -262,7 +322,10 @@ impl RequestContext {
     }
 
     pub fn contains_item(&self, key: &str) -> bool {
-        self.items
+        let Some(items) = self.extras.items.get() else {
+            return false;
+        };
+        items
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .named
@@ -273,7 +336,9 @@ impl RequestContext {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.items
+        self.extras
+            .items
+            .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
@@ -285,7 +350,9 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .extras
             .items
+            .get()?
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
@@ -299,7 +366,9 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .extras
             .items
+            .get()?
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .typed
@@ -311,7 +380,9 @@ impl RequestContext {
     where
         F: FnOnce(&mut WebResponse) + Send + 'static,
     {
-        self.hooks
+        self.extras
+            .hooks
+            .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_starting
@@ -323,7 +394,9 @@ impl RequestContext {
         F: FnOnce(WebResponse) -> Fut + Send + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
-        self.hooks
+        self.extras
+            .hooks
+            .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_starting
@@ -337,7 +410,9 @@ impl RequestContext {
         F: FnOnce(RequestContext) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.hooks
+        self.extras
+            .hooks
+            .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .on_completed
@@ -348,9 +423,11 @@ impl RequestContext {
         &self,
         mut response: WebResponse,
     ) -> WebResult<WebResponse> {
+        let Some(hooks_lock) = self.extras.hooks.get() else {
+            return Ok(response);
+        };
         let hooks = {
-            let mut guard = self
-                .hooks
+            let mut guard = hooks_lock
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut guard.on_starting)
@@ -369,9 +446,11 @@ impl RequestContext {
     }
 
     pub(crate) async fn run_on_completed(&self) {
+        let Some(hooks_lock) = self.extras.hooks.get() else {
+            return;
+        };
         let hooks = {
-            let mut guard = self
-                .hooks
+            let mut guard = hooks_lock
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut guard.on_completed)

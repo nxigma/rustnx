@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -740,8 +740,20 @@ impl WebApplication {
     {
         let (parts, body) = request.into_parts();
         let is_head = parts.method == Method::HEAD;
-        let request_token = parent_shutdown.child_token();
-        let timed_out = Arc::new(AtomicBool::new(false));
+        let (request_token, timed_out) = if self.server_options.request_timeout.is_some() {
+            (
+                parent_shutdown.child_token(),
+                Arc::new(AtomicBool::new(false)),
+            )
+        } else {
+            static NO_TIMEOUT: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+            (
+                parent_shutdown.clone(),
+                NO_TIMEOUT
+                    .get_or_init(|| Arc::new(AtomicBool::new(false)))
+                    .clone(),
+            )
+        };
 
         let preflight_method = (parts.method == Method::OPTIONS)
             .then(|| {
@@ -789,16 +801,20 @@ impl WebApplication {
             RouteMatch::NotFound => (RouteResolution::NotFound, None, HashMap::new(), Vec::new()),
         };
 
-        let body_read = collect_bounded_body(
-            body,
-            &parts.headers,
-            self.server_options.max_body_size_bytes,
-        );
-        let body_result = match self.server_options.body_read_timeout {
-            Some(limit) => tokio::time::timeout(limit, body_read)
-                .await
-                .unwrap_or(Err(WebError::RequestTimeout)),
-            None => body_read.await,
+        let body_result = if body.is_end_stream() {
+            Ok(Bytes::new())
+        } else {
+            let body_read = collect_bounded_body(
+                body,
+                &parts.headers,
+                self.server_options.max_body_size_bytes,
+            );
+            match self.server_options.body_read_timeout {
+                Some(limit) => tokio::time::timeout(limit, body_read)
+                    .await
+                    .unwrap_or(Err(WebError::RequestTimeout)),
+                None => body_read.await,
+            }
         };
         let body_timed_out = matches!(body_result, Err(WebError::RequestTimeout));
 
@@ -807,9 +823,15 @@ impl WebApplication {
             Err(_) => Bytes::new(),
         };
 
-        let client_ip = peer_addr.map(|addr| addr.ip().to_string());
+        let client_ip = peer_addr.map(|addr| addr.ip());
 
-        let scope = RequestScope::new(self.services.create_scope());
+        let (scope, provider) = if self.services.needs_request_scope() {
+            let scope = RequestScope::new(self.services.create_scope());
+            let provider = scope.provider();
+            (Some(scope), provider)
+        } else {
+            (None, self.services.clone())
+        };
 
         let context = RequestContext::new(
             parts.method,
@@ -818,7 +840,7 @@ impl WebApplication {
             ordered_params,
             parts.headers,
             body_bytes,
-            scope.provider(),
+            provider,
             endpoint_metadata,
             client_ip,
             request_token.clone(),
@@ -828,55 +850,29 @@ impl WebApplication {
         let pipeline_result: WebResult<WebResponse> = match body_result {
             Err(body_err) => Err(body_err),
             Ok(_) => {
-                let terminal: Handler = Arc::new(move |context| {
-                    let route = route.clone();
-
-                    Box::pin(async move {
-                        match route {
-                            RouteResolution::Found(handler) => handler(context).await,
-                            RouteResolution::MethodNotAllowed(allowed) => {
-                                Err(WebError::MethodNotAllowed(allowed))
-                            }
-                            RouteResolution::Options(allowed) => Ok(options_response(allowed)),
-                            RouteResolution::BadRequest(message) => {
-                                Err(WebError::BadRequest(message))
-                            }
-                            RouteResolution::NotFound => Err(WebError::NotFound(format!(
-                                "no route registered for {} {}",
-                                context.method(),
-                                context.path()
-                            ))),
-                        }
-                    })
-                });
-
-                let pipeline = compose(terminal, &self.middleware);
-                let execution = futures_catch_unwind(pipeline(context.clone()));
-
-                match self.server_options.request_timeout {
-                    Some(timeout_duration) => {
-                        let mut execution = std::pin::pin!(execution);
-                        tokio::select! {
-                            biased;
-                            outcome = &mut execution => match outcome {
-                                Ok(result) => result,
-                                Err(panic_payload) => {
-                                    Err(WebError::Panic(panic_payload_message(panic_payload)))
-                                }
-                            },
-                            () = tokio::time::sleep(timeout_duration) => {
-                                timed_out.store(true, Ordering::SeqCst);
-                                request_token.cancel();
-                                Err(WebError::Timeout)
-                            }
-                        }
-                    }
-                    None => match execution.await {
-                        Ok(result) => result,
-                        Err(panic_payload) => {
-                            Err(WebError::Panic(panic_payload_message(panic_payload)))
-                        }
-                    },
+                if self.middleware.is_empty() {
+                    let execution = futures_catch_unwind(dispatch_route(route, context.clone()));
+                    await_execution(
+                        execution,
+                        self.server_options.request_timeout,
+                        &timed_out,
+                        &request_token,
+                    )
+                    .await
+                } else {
+                    let terminal: Handler = Arc::new(move |context| {
+                        let route = route.clone();
+                        Box::pin(dispatch_route(route, context))
+                    });
+                    let pipeline = compose(terminal, &self.middleware);
+                    let execution = futures_catch_unwind(pipeline(context.clone()));
+                    await_execution(
+                        execution,
+                        self.server_options.request_timeout,
+                        &timed_out,
+                        &request_token,
+                    )
+                    .await
                 }
             }
         };
@@ -914,7 +910,9 @@ impl WebApplication {
         }
 
         context.run_on_completed().await;
-        scope.dispose().await;
+        if let Some(scope) = scope {
+            scope.dispose().await;
+        }
 
         final_response
     }
@@ -1048,6 +1046,54 @@ impl Drop for RequestScope {
 async fn dispose_request_scope(provider: ServiceProvider) {
     if let Err(error) = provider.dispose().await {
         tracing::warn!(%error, "failed to dispose request service scope");
+    }
+}
+
+async fn dispatch_route(route: RouteResolution, context: RequestContext) -> WebResult<WebResponse> {
+    match route {
+        RouteResolution::Found(handler) => handler(context).await,
+        RouteResolution::MethodNotAllowed(allowed) => Err(WebError::MethodNotAllowed(allowed)),
+        RouteResolution::Options(allowed) => Ok(options_response(allowed)),
+        RouteResolution::BadRequest(message) => Err(WebError::BadRequest(message)),
+        RouteResolution::NotFound => Err(WebError::NotFound(format!(
+            "no route registered for {} {}",
+            context.method(),
+            context.path()
+        ))),
+    }
+}
+
+async fn await_execution<F>(
+    execution: F,
+    request_timeout: Option<Duration>,
+    timed_out: &Arc<AtomicBool>,
+    request_token: &CancellationToken,
+) -> WebResult<WebResponse>
+where
+    F: Future<Output = std::result::Result<WebResult<WebResponse>, Box<dyn std::any::Any + Send>>>,
+{
+    match request_timeout {
+        Some(timeout_duration) => {
+            let mut execution = std::pin::pin!(execution);
+            tokio::select! {
+                biased;
+                outcome = &mut execution => match outcome {
+                    Ok(result) => result,
+                    Err(panic_payload) => {
+                        Err(WebError::Panic(panic_payload_message(panic_payload)))
+                    }
+                },
+                () = tokio::time::sleep(timeout_duration) => {
+                    timed_out.store(true, Ordering::SeqCst);
+                    request_token.cancel();
+                    Err(WebError::Timeout)
+                }
+            }
+        }
+        None => match execution.await {
+            Ok(result) => result,
+            Err(panic_payload) => Err(WebError::Panic(panic_payload_message(panic_payload))),
+        },
     }
 }
 
