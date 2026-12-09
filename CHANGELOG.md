@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-09
+
+### Changed
+
+- **Performance (`rustnx-web`, `rustnx-hosting`)**: Reduce per-request heap allocations in the HTTP request path. The peer address is stored as `Option<IpAddr>` and formatted lazily; `RequestContext` network info, items, lifecycle hooks, and trace id are allocated lazily; the DI request scope is skipped when the container has no scoped (or disposable non-singleton) services; and routes dispatch directly when no global middleware is present. dhat: `~30.1 -> ~12.0` allocations/request on `GET /plaintext`; paired CPU/request improvement of `7.5%–15.2%` across benchmark scenarios.
+- Bumped the workspace and internal crate versions to `0.9.1`.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added
