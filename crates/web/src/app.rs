@@ -17,7 +17,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use rustnx_hosting::{
     CancellationToken, Configuration, Host, HostApplicationBuilder, HostApplicationBuilderSettings,
-    HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceProvider, shutdown_signal,
+    HostApplicationLifetime, HostEnvironment, ServiceCollection, ServiceInstaller, ServiceProvider,
+    shutdown_signal,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore};
@@ -138,6 +139,23 @@ impl WebApplicationBuilder {
 
     pub fn services(&mut self) -> &mut ServiceCollection {
         &mut self.host_builder.services
+    }
+
+    /// Runs a [`ServiceInstaller`] (or batch of installers) with this builder's [`Configuration`].
+    pub fn install(&mut self, installer: impl ServiceInstaller) -> &mut Self {
+        self.host_builder.install(installer);
+        self
+    }
+
+    /// Runs a [`ServiceInstaller`] (or batch of installers) with an explicit [`Configuration`].
+    pub fn install_with_config(
+        &mut self,
+        installer: impl ServiceInstaller,
+        configuration: &Configuration,
+    ) -> &mut Self {
+        self.host_builder
+            .install_with_config(installer, configuration);
+        self
     }
 
     pub fn configuration(&self) -> &Configuration {

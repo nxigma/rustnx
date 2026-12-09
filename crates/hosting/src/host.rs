@@ -12,7 +12,9 @@ use crate::config::{
     CommandLineConfigurationProvider, Configuration, EnvironmentVariablesConfigurationProvider,
     JsonConfigurationProvider,
 };
-use crate::di::{ResolveContext, ServiceCollection, ServiceProvider, ServiceProviderOptions};
+use crate::di::{
+    ResolveContext, ServiceCollection, ServiceInstaller, ServiceProvider, ServiceProviderOptions,
+};
 use crate::error::{DiError, Result};
 use crate::logging::{LoggingOptions, TracingLayerRegistration, init_logging_with_layers};
 use crate::options::{Options, OptionsServiceCollectionExt, StartupValidator};
@@ -727,6 +729,23 @@ impl HostApplicationBuilder {
             services,
             environment,
         }
+    }
+
+    /// Runs a [`ServiceInstaller`] (or batch of installers) with this builder's [`Configuration`].
+    pub fn install(&mut self, installer: impl ServiceInstaller) -> &mut Self {
+        self.services
+            .install_with_config(installer, &self.configuration);
+        self
+    }
+
+    /// Runs a [`ServiceInstaller`] (or batch of installers) with an explicit [`Configuration`].
+    pub fn install_with_config(
+        &mut self,
+        installer: impl ServiceInstaller,
+        configuration: &Configuration,
+    ) -> &mut Self {
+        self.services.install_with_config(installer, configuration);
+        self
     }
 
     /// Builds the [`Host`] after registering core host services and validating DI registrations.

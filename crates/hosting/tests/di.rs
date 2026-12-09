@@ -275,7 +275,11 @@ fn tokens_and_service_installers_isolate_registrations() {
 
     struct DatabaseInstaller;
     impl ServiceInstaller for DatabaseInstaller {
-        fn install(self, services: &mut ServiceCollection) {
+        fn install(
+            self,
+            services: &mut ServiceCollection,
+            _config: Option<&rustnx_hosting::Configuration>,
+        ) {
             services.add_singleton(|_| Ok(Singleton { value: 99 }));
         }
     }
@@ -304,6 +308,72 @@ fn tokens_and_service_installers_isolate_registrations() {
         vec!["postgres://replica-1", "postgres://replica-2"]
     );
     assert!(provider.get_token_optional(missing).unwrap().is_none());
+}
+
+#[test]
+fn batch_installers_and_builder_install_forward_configuration() {
+    use rustnx_hosting::{Configuration, HostApplicationBuilder, MemoryConfigurationProvider};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct AuthUrl(String);
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct DbName(String);
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Flag(bool);
+
+    struct AuthInstaller;
+    impl ServiceInstaller for AuthInstaller {
+        fn install(self, services: &mut ServiceCollection, config: Option<&Configuration>) {
+            let url = config
+                .and_then(|c| c.get_string("Auth:Url"))
+                .unwrap_or_else(|| "http://localhost".to_string());
+            services.add_instance(AuthUrl(url));
+        }
+    }
+
+    struct DbInstaller;
+    impl ServiceInstaller for DbInstaller {
+        fn install(self, services: &mut ServiceCollection, config: Option<&Configuration>) {
+            let name = config
+                .and_then(|c| c.get_string("Db:Name"))
+                .unwrap_or_else(|| "default".to_string());
+            services.add_instance(DbName(name));
+        }
+    }
+
+    let mut builder = HostApplicationBuilder::new();
+    let _ = builder.configuration.add_provider(
+        MemoryConfigurationProvider::from_pairs([
+            ("Auth:Url", "https://auth.example.com"),
+            ("Db:Name", "araserp"),
+        ]),
+    );
+
+    builder.install((
+        AuthInstaller,
+        DbInstaller,
+        Some(|s: &mut ServiceCollection, _cfg: Option<&Configuration>| {
+            s.add_instance(Flag(true));
+        }),
+    ));
+
+    let host = builder.build().unwrap();
+    let provider = host.services();
+    assert_eq!(
+        provider.get::<AuthUrl>().unwrap().0,
+        "https://auth.example.com"
+    );
+    assert_eq!(provider.get::<DbName>().unwrap().0, "araserp");
+    assert!(provider.get::<Flag>().unwrap().0);
+
+    // Homogeneous array/vec batching on ServiceCollection
+    let mut services = ServiceCollection::new();
+    let cfg = Configuration::new();
+    let _ = cfg.add_provider(MemoryConfigurationProvider::from_pairs([("Db:Name", "custom")]));
+    services.install_all_with_config([DbInstaller], &cfg);
+    assert_eq!(services.build().get::<DbName>().unwrap().0, "custom");
 }
 
 #[test]

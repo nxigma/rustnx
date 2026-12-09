@@ -47,7 +47,7 @@ In `rustnx::web` handlers, concrete services are extracted via `FromServices<T>`
 
 - **Multi-Registration**: Registering multiple implementations of the same type or trait uses last-wins semantics for `get` / `get_arc`, while `get_all` / `get_all_arc` return every registered instance in registration order.
 - **Typed Tokens (`Token<T>`)**: Use `create_token::<T>("label")` with `add_token_singleton` / `add_token_scoped` / `add_token_transient` and `get_token` when multiple independent bindings share the same Rust type.
-- **Modular Installers (`ServiceInstaller`)**: Group cohesive registrations by implementing `ServiceInstaller::install(&self, services: &mut ServiceCollection)` and applying them via `services.add_installer(&installer)`.
+- **Modular Installers (`ServiceInstaller`)**: Group cohesive registrations by implementing `ServiceInstaller::install(self, services: &mut ServiceCollection, config: Option<&Configuration>)` and applying single or batch installers (tuples `(A, B, ...)`, arrays `[I; N]`, `Vec<I>`, `Option<I>`) via `builder.install(...)` (which forwards `Configuration`) or `services.install(...)` / `services.install_with_config(...)` / `services.install_all(...)`.
 
 ## Eager Validation & `AsyncDispose`
 

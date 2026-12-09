@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use indexmap::IndexMap;
 
+use crate::config::Configuration;
 use crate::error::{DiError, Result};
 
 pub type SharedService = Arc<dyn Any + Send + Sync>;
@@ -93,18 +94,81 @@ pub struct ServiceProviderOptions {
     pub validate_on_build: bool,
 }
 
+/// Groups cohesive service registrations into a reusable module.
 pub trait ServiceInstaller {
-    fn install(self, services: &mut ServiceCollection);
+    fn install(self, services: &mut ServiceCollection, configuration: Option<&Configuration>);
 }
 
 impl<F> ServiceInstaller for F
 where
-    F: FnOnce(&mut ServiceCollection),
+    F: FnOnce(&mut ServiceCollection, Option<&Configuration>),
 {
-    fn install(self, services: &mut ServiceCollection) {
-        self(services);
+    fn install(self, services: &mut ServiceCollection, configuration: Option<&Configuration>) {
+        self(services, configuration);
     }
 }
+
+impl<I> ServiceInstaller for Option<I>
+where
+    I: ServiceInstaller,
+{
+    fn install(self, services: &mut ServiceCollection, configuration: Option<&Configuration>) {
+        if let Some(installer) = self {
+            installer.install(services, configuration);
+        }
+    }
+}
+
+impl<I> ServiceInstaller for Vec<I>
+where
+    I: ServiceInstaller,
+{
+    fn install(self, services: &mut ServiceCollection, configuration: Option<&Configuration>) {
+        for installer in self {
+            installer.install(services, configuration);
+        }
+    }
+}
+
+impl<I, const N: usize> ServiceInstaller for [I; N]
+where
+    I: ServiceInstaller,
+{
+    fn install(self, services: &mut ServiceCollection, configuration: Option<&Configuration>) {
+        for installer in self {
+            installer.install(services, configuration);
+        }
+    }
+}
+
+macro_rules! impl_service_installer_tuple {
+    ($($name:ident : $idx:tt),+) => {
+        impl<$($name),+> ServiceInstaller for ($($name,)+)
+        where
+            $($name: ServiceInstaller),+
+        {
+            fn install(
+                self,
+                services: &mut ServiceCollection,
+                configuration: Option<&Configuration>,
+            ) {
+                $(self.$idx.install(services, configuration);)+
+            }
+        }
+    };
+}
+
+impl_service_installer_tuple!(A: 0, B: 1);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
+impl_service_installer_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
 
 type Factory = Arc<
     dyn Fn(&mut ResolveContext<'_>) -> Result<(SharedService, Option<Arc<dyn AsyncDispose>>)>
@@ -130,7 +194,42 @@ impl ServiceCollection {
     }
 
     pub fn install(&mut self, installer: impl ServiceInstaller) -> &mut Self {
-        installer.install(self);
+        installer.install(self, None);
+        self
+    }
+
+    pub fn install_with_config(
+        &mut self,
+        installer: impl ServiceInstaller,
+        configuration: &Configuration,
+    ) -> &mut Self {
+        installer.install(self, Some(configuration));
+        self
+    }
+
+    pub fn install_all<I, T>(&mut self, installers: T) -> &mut Self
+    where
+        T: IntoIterator<Item = I>,
+        I: ServiceInstaller,
+    {
+        for installer in installers {
+            installer.install(self, None);
+        }
+        self
+    }
+
+    pub fn install_all_with_config<I, T>(
+        &mut self,
+        installers: T,
+        configuration: &Configuration,
+    ) -> &mut Self
+    where
+        T: IntoIterator<Item = I>,
+        I: ServiceInstaller,
+    {
+        for installer in installers {
+            installer.install(self, Some(configuration));
+        }
         self
     }
 

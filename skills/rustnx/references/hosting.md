@@ -44,7 +44,7 @@ app.map_get("/catalog", |FromServices(repo): FromServices<CatalogRepository>| as
 - Validation: `services.build_with_options(ServiceProviderOptions { validate_on_build: true })` eagerly constructs singletons and catches captive dependencies.
 - Multi-registration: last registration wins for `get`; `get_all` returns every registration in order.
 - Independent bindings of the same type: `create_token::<T>("label")` with `add_token_singleton` / `add_token_scoped` / `add_token_transient`, resolve with `get_token`.
-- Group registrations: implement `ServiceInstaller::install(self, services: &mut ServiceCollection)` and call `services.install(MyInstaller)`.
+- Group registrations: implement `ServiceInstaller::install(self, services: &mut ServiceCollection, config: Option<&Configuration>)` and call `builder.install((InstallerA, InstallerB))` (forwards `Configuration`) or `services.install(...)` / `services.install_all(...)`.
 
 ## Configuration
 
