@@ -74,6 +74,13 @@ where
         ));
     }
 
+    // Fast path: plain serde_json for valid bodies. Tracking the path costs an
+    // allocation per key and a path clone per field, and the path is only
+    // needed to describe an error, so the tracked pass runs only after a failure.
+    if let Ok(value) = serde_json::from_slice::<T>(bytes) {
+        return Ok(value);
+    }
+
     let tracker = Rc::new(RefCell::new(PathTracker::default()));
     let mut json_de = serde_json::Deserializer::from_slice(bytes);
     let tracked = TrackedDeserializer {
