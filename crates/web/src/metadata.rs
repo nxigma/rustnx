@@ -323,6 +323,12 @@ pub struct RouteHandlerBuilder<'a> {
     extra_ids: Vec<RouteId>,
 }
 
+/// Per-endpoint override of [`HttpServerOptions::max_body_size_bytes`](crate::app::HttpServerOptions::max_body_size_bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodySizeLimitMetadata {
+    pub max_bytes: usize,
+}
+
 impl<'a> RouteHandlerBuilder<'a> {
     pub(crate) fn new(app: &'a mut WebApplication, id: RouteId) -> Self {
         Self {
@@ -552,6 +558,10 @@ impl<'a> RouteHandlerBuilder<'a> {
             app.add_route_filter(id, registration.clone());
         });
         self
+    }
+
+    pub fn with_max_body_size_bytes(&mut self, max_bytes: usize) -> &mut Self {
+        self.with_typed_metadata(BodySizeLimitMetadata { max_bytes })
     }
 
     pub fn require_cors(&mut self) -> &mut Self {

@@ -328,6 +328,57 @@ async fn enforces_max_body_size_bytes_for_both_content_length_and_streaming_chun
 }
 
 #[tokio::test]
+async fn per_route_max_body_size_overrides_server_default() {
+    let mut builder = WebApplication::builder();
+    builder.configure_server(|opts| {
+        opts.max_body_size_bytes = 8;
+    });
+
+    let mut app = builder.build();
+    app.map_post("/upload", |ctx: RequestContext| async move {
+        Results::text(StatusCode::OK, format!("bytes={}", ctx.body().len()))
+    })
+    .unwrap()
+    .with_max_body_size_bytes(16);
+    app.map_post("/small", |ctx: RequestContext| async move {
+        Results::text(StatusCode::OK, format!("bytes={}", ctx.body().len()))
+    })
+    .unwrap();
+
+    let upload = Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .body(ChunkedBody {
+            chunks: vec![Bytes::from_static(b"hello "), Bytes::from_static(b"world")],
+            index: 0,
+        })
+        .unwrap();
+    let res = app.handle(upload).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_text(&res), "bytes=11");
+
+    let small = Request::builder()
+        .method("POST")
+        .uri("/small")
+        .body(ChunkedBody {
+            chunks: vec![Bytes::from_static(b"hello "), Bytes::from_static(b"world")],
+            index: 0,
+        })
+        .unwrap();
+    let res = app.handle(small).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    let upload_too_large = Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header("content-length", "17")
+        .body(Full::new(Bytes::from_static(b"0123456789abcdefg")))
+        .unwrap();
+    let res = app.handle(upload_too_large).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
 async fn request_timeout_cancels_token_returns_503_and_cannot_be_swallowed() {
     let cancelled_observed = Arc::new(AtomicBool::new(false));
     let mut builder = WebApplication::builder();

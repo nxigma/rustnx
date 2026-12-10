@@ -36,7 +36,7 @@ use crate::filter::EndpointFilterRegistration;
 use crate::forwarded::{ForwardedHeadersOptions, forwarded_headers_middleware};
 use crate::group::RouteGroup;
 use crate::logging::{HttpLoggingOptions, http_logging_middleware};
-use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
+use crate::metadata::{BodySizeLimitMetadata, RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{
     Middleware, MiddlewareService, Next, boxed_middleware, service_middleware,
 };
@@ -850,11 +850,13 @@ impl WebApplication {
         let body_result = if body.is_end_stream() {
             Ok(Bytes::new())
         } else {
-            let body_read = collect_bounded_body(
-                body,
-                &parts.headers,
-                self.server_options.max_body_size_bytes,
-            );
+            let max_body_size = endpoint_metadata
+                .as_deref()
+                .and_then(RouteMetadata::get_typed_metadata::<BodySizeLimitMetadata>)
+                .map_or(self.server_options.max_body_size_bytes, |limit| {
+                    limit.max_bytes
+                });
+            let body_read = collect_bounded_body(body, &parts.headers, max_body_size);
             match self.server_options.body_read_timeout {
                 Some(limit) => tokio::time::timeout(limit, body_read)
                     .await

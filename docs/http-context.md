@@ -59,6 +59,7 @@ builder.configure_server(|opts| {
 ```
 
 - **`max_body_size_bytes`**: Enforced both on `Content-Length` headers and incrementally while streaming body frames.
+- **Per-route override**: `.with_max_body_size_bytes(bytes)` on a route builder or route group overrides the server default for those endpoints, so a single upload or webhook route can accept larger (or smaller) bodies without weakening every route.
 - **`request_timeout`**: Cancels the request's `CancellationToken` before dropping the handler future and returns `503 Service Unavailable` (`https://nxigma.dev/problems/timeout`).
 - **`header_read_timeout`**: Maximum time to receive the request line and headers. Slow or stalled clients are disconnected. `None` disables it.
 - **`body_read_timeout`**: Maximum time to receive the full request body. On expiry the server returns `408 Request Timeout` with `Connection: close`. `None` disables it.

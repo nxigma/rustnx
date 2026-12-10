@@ -15,8 +15,8 @@ use crate::filter::{
     EndpointFilter, EndpointFilterContext, EndpointFilterRegistration, FilterNext,
 };
 use crate::metadata::{
-    PROBLEM_JSON_CONTENT_TYPE, ProblemDetails, ProducesMetadata, RouteHandlerBuilder,
-    RouteMetadata, SchemaMetadata,
+    BodySizeLimitMetadata, PROBLEM_JSON_CONTENT_TYPE, ProblemDetails, ProducesMetadata,
+    RouteHandlerBuilder, RouteMetadata, SchemaMetadata,
 };
 use crate::middleware::{
     Middleware, MiddlewareService, Next, boxed_middleware, service_middleware,
@@ -192,6 +192,10 @@ impl<'a> RouteGroup<'a> {
 
     pub fn produces_problem(&mut self, status: StatusCode) -> &mut Self {
         self.produces_typed::<ProblemDetails>(status, PROBLEM_JSON_CONTENT_TYPE)
+    }
+
+    pub fn with_max_body_size_bytes(&mut self, max_bytes: usize) -> &mut Self {
+        self.with_typed_metadata(BodySizeLimitMetadata { max_bytes })
     }
 
     pub fn require_cors(&mut self) -> &mut Self {
