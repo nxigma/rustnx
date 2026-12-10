@@ -70,6 +70,49 @@ async fn use_telemetry_propagates_w3c_traceparent_and_records_metrics() {
     assert!(body.contains("http_request_duration_seconds_count 1"));
 }
 
+#[tokio::test]
+async fn generated_trace_ids_are_random_and_trace_flags_are_normalized() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_telemetry(|_| {});
+    let mut app = builder.build();
+    app.use_telemetry();
+    app.map_get("/trace", || async { Results::ok() }).unwrap();
+
+    let first = app.handle(request("GET", "/trace")).await;
+    let second = app.handle(request("GET", "/trace")).await;
+    let first_tp = parse_traceparent(first.headers()["traceparent"].to_str().unwrap()).unwrap();
+    let second_tp = parse_traceparent(second.headers()["traceparent"].to_str().unwrap()).unwrap();
+
+    for tp in [&first_tp, &second_tp] {
+        assert_eq!(tp.trace_id.len(), 32);
+        assert!(
+            tp.trace_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "trace-id must be lowercase hex, got {:?}",
+            tp.trace_id
+        );
+        assert_ne!(tp.trace_id, "0".repeat(32));
+    }
+    assert_ne!(first_tp.trace_id, second_tp.trace_id);
+    assert_ne!(first_tp.parent_span_id, second_tp.parent_span_id);
+
+    for (incoming_flags, expected_flags) in [("0b", "01"), ("0a", "00")] {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/trace")
+            .header(
+                "traceparent",
+                format!("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-{incoming_flags}"),
+            )
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let res = app.handle(req).await;
+        let out_tp = parse_traceparent(res.headers()["traceparent"].to_str().unwrap()).unwrap();
+        assert_eq!(out_tp.trace_flags, expected_flags);
+    }
+}
+
 #[test]
 fn telemetry_layer_captures_parent_child_spans_and_streams_sse() {
     let store = TelemetryStore::new({

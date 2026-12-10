@@ -5,6 +5,7 @@
 //! `tracing::info_span!` or `#[tracing::instrument]` in handlers, data access,
 //! or background services automatically flows into the live telemetry stream.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,8 +30,26 @@ const DEFAULT_HISTOGRAM_BUCKETS: [f64; 11] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
-static NEXT_TRACE_SEQ: AtomicU64 = AtomicU64::new(1);
-static NEXT_SPAN_SEQ: AtomicU64 = AtomicU64::new(1);
+static FALLBACK_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+tokio::task_local! {
+    static CURRENT_TRACE_CONTEXT: TraceContext;
+}
+
+/// Returns the [`TraceContext`] of the current request graph, when telemetry
+/// middleware is active on this task.
+pub fn current_trace_context() -> Option<TraceContext> {
+    CURRENT_TRACE_CONTEXT.try_with(TraceContext::clone).ok()
+}
+
+/// Runs `future` with `context` as the active [`TraceContext`]. Useful for
+/// background work that starts a new trace or continues a detached one.
+pub async fn with_trace_context<F>(context: TraceContext, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    CURRENT_TRACE_CONTEXT.scope(context, future).await
+}
 
 /// Configuration options for RustNX telemetry.
 #[derive(Debug, Clone)]
@@ -72,9 +91,34 @@ pub struct TraceContext {
 }
 
 impl TraceContext {
+    /// Starts a new trace rooted at the current component.
+    pub fn root() -> Self {
+        Self {
+            trace_id: generate_trace_id(),
+            span_id: generate_span_id(),
+            parent_span_id: None,
+            trace_flags: "01".to_string(),
+        }
+    }
+
+    /// Creates a child context with a fresh span id, keeping the trace id.
+    pub fn child(&self) -> Self {
+        Self {
+            trace_id: self.trace_id.clone(),
+            span_id: generate_span_id(),
+            parent_span_id: Some(self.span_id.clone()),
+            trace_flags: normalize_trace_flags(&self.trace_flags),
+        }
+    }
+
     /// Formats this context as a W3C `traceparent` header value.
     pub fn to_traceparent(&self) -> String {
-        format!("00-{}-{}-{}", self.trace_id, self.span_id, self.trace_flags)
+        format!(
+            "00-{}-{}-{}",
+            self.trace_id,
+            self.span_id,
+            normalize_trace_flags(&self.trace_flags)
+        )
     }
 }
 
@@ -116,17 +160,76 @@ fn is_nonzero_hex(value: &str, expected_len: usize) -> bool {
 }
 
 fn generate_trace_id() -> String {
-    let seq = NEXT_TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64;
-    format!("{nanos:016x}{seq:016x}")
+    generate_random_hex::<16>()
 }
 
 fn generate_span_id() -> String {
-    let seq = NEXT_SPAN_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{seq:016x}")
+    generate_random_hex::<8>()
+}
+
+const RNG_BUFFER_BYTES: usize = 256;
+
+thread_local! {
+    static RNG_BUFFER: RefCell<([u8; RNG_BUFFER_BYTES], usize)> =
+        const { RefCell::new(([0u8; RNG_BUFFER_BYTES], RNG_BUFFER_BYTES)) };
+}
+
+fn fill_random(bytes: &mut [u8]) -> bool {
+    if bytes.len() > RNG_BUFFER_BYTES {
+        return getrandom::getrandom(bytes).is_ok();
+    }
+    RNG_BUFFER.with(|buffer| {
+        let mut buffer = buffer.borrow_mut();
+        let (pool, offset) = &mut *buffer;
+        if *offset + bytes.len() > RNG_BUFFER_BYTES {
+            if getrandom::getrandom(pool).is_err() {
+                return false;
+            }
+            *offset = 0;
+        }
+        bytes.copy_from_slice(&pool[*offset..*offset + bytes.len()]);
+        *offset += bytes.len();
+        true
+    })
+}
+
+fn generate_random_hex<const N: usize>() -> String {
+    let mut bytes = [0u8; N];
+    if !fill_random(&mut bytes) {
+        let seq = FALLBACK_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let mut state = nanos ^ seq.rotate_left(32);
+        for byte in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *byte = state as u8;
+        }
+    }
+    if bytes.iter().all(|&byte| byte == 0) {
+        bytes[N - 1] = 1;
+    }
+    encode_hex(&bytes)
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn normalize_trace_flags(raw: &str) -> String {
+    match u8::from_str_radix(raw, 16) {
+        Ok(flags) if flags & 0x01 != 0 => "01".to_string(),
+        _ => "00".to_string(),
+    }
 }
 
 /// A finished span captured by [`TelemetryLayer`] for Studio waterfall inspection.
@@ -713,14 +816,9 @@ async fn run_telemetry_middleware(
             trace_id: tp.trace_id,
             span_id: generate_span_id(),
             parent_span_id: Some(tp.parent_span_id),
-            trace_flags: tp.trace_flags,
+            trace_flags: normalize_trace_flags(&tp.trace_flags),
         },
-        None => TraceContext {
-            trace_id: generate_trace_id(),
-            span_id: generate_span_id(),
-            parent_span_id: None,
-            trace_flags: "01".to_string(),
-        },
+        None => TraceContext::root(),
     };
 
     context.insert_typed_item(trace_ctx.clone());
@@ -739,7 +837,12 @@ async fn run_telemetry_middleware(
 
     metrics.inc_in_flight();
     let start = Instant::now();
-    let result = next.run(context).instrument(span.clone()).await;
+    let result = CURRENT_TRACE_CONTEXT
+        .scope(
+            trace_ctx.clone(),
+            next.run(context).instrument(span.clone()),
+        )
+        .await;
     let elapsed = start.elapsed().as_secs_f64();
     metrics.dec_in_flight();
 

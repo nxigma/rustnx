@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Trace context API (`rustnx-telemetry`)**: `current_trace_context()` returns the active request's W3C `TraceContext`, `with_trace_context(context, future)` runs work under a given context, and `TraceContext::root()` / `child()` start or continue a trace, so outbound calls and background work can join the request's trace.
+
 - **Experimental per-core serving (`rustnx-web`)**: `HttpServerOptions::per_core_workers` (default `None`) serves connections on N dedicated threads, each with its own single-threaded runtime and `SO_REUSEPORT` listener; a connection never moves between threads. Unix only. Under uniform load with many connections it lowers p99 latency markedly (c=1024: `2.3–4.2x` lower); with CPU spikes inside handlers, a few heavy connections, or few upstream connections (e.g. behind a reverse proxy) the default work-stealing runtime is more predictable. While the server runs, other processes of the same user can bind the same port.
 
 - Constructors for options types that need required values: `FixedWindowOptions::new`, `SlidingWindowOptions::new`, `TokenBucketOptions::new`, `ConcurrencyOptions::new` (`rustnx-web`), `CreateProjectOptions::new` / `with_workspace_root` (`rustnx-core`), and `JwtBearerOptions::new(decoding_key, algorithm)` (`rustnx-auth`) for keys other than an HS256 secret. `ServiceProviderOptions::with_validate_on_build` (`rustnx-hosting`).
