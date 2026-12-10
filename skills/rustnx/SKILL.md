@@ -5,7 +5,7 @@ description: Build, extend, or debug Rust backend services with the RustNX frame
 
 # RustNX
 
-RustNX is a structured backend framework and Cargo workspace CLI for Rust (edition 2024, MSRV 1.85). It mirrors ASP.NET Core: a host with DI, layered configuration, typed `Options<T>`, middleware, declarative request binding, and RFC 9457 Problem Details.
+RustNX is a structured backend framework and Cargo workspace CLI for Rust (edition 2024, MSRV 1.88). It mirrors ASP.NET Core: a host with DI, layered configuration, typed `Options<T>`, middleware, declarative request binding, and RFC 9457 Problem Details.
 
 This skill is the entry point. Read the linked reference or example for the task at hand instead of guessing an API.
 

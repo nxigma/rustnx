@@ -21,7 +21,7 @@ Keep the dependency direction. Do not make `hosting` or `web` depend on higher-l
 
 ## Toolchain and Style
 
-- Edition 2024; MSRV 1.85 (`rust-version` in the workspace).
+- Edition 2024; MSRV 1.88 (`rust-version` in the workspace, checked in CI).
 - `rust-toolchain.toml` pins `stable` with `rustfmt` and `clippy`.
 - Follow surrounding patterns. Prefer small, focused modules and explicit error types.
 - Public behavior should be fail-closed: validate configuration/policies at build or startup when possible.

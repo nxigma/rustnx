@@ -729,10 +729,10 @@ impl MigrationLock {
 
         let conn = guard.take();
         drop(guard);
-        if release_res.is_err() || self.force_close_on_release.load(Ordering::SeqCst) {
-            if let Some(conn) = conn {
-                let _ = conn.close().await;
-            }
+        if (release_res.is_err() || self.force_close_on_release.load(Ordering::SeqCst))
+            && let Some(conn) = conn
+        {
+            let _ = conn.close().await;
         }
         release_res
     }

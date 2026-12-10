@@ -2,7 +2,7 @@
 
 > RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, JWT/API-key authentication, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
 
-RustNX v0.6.2 targets Rust 1.85+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`.
+RustNX v0.6.2 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`.
 
 ```toml
 [dependencies]
@@ -77,7 +77,7 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 
 - Read [SKILL.md](SKILL.md) before changing application code; consult the specific doc in `docs/` before using an API.
 - Build with `cargo build --workspace`; test with `cargo test --workspace`; lint with `cargo clippy --workspace --all-targets -- -D warnings`; format with `cargo fmt --all`.
-- Rust edition is 2024 and the MSRV is 1.85. Prefer existing patterns and public APIs; do not invent methods or types.
+- Rust edition is 2024 and the MSRV is 1.88. Prefer existing patterns and public APIs; do not invent methods or types.
 - When changing behavior, update the matching `docs/*.md` page and `CHANGELOG.md`.
 
 ## Optional

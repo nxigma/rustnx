@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://crates.io/crates/rustnx"><img src="https://img.shields.io/crates/v/rustnx?color=2563eb&label=crates.io" alt="crates.io version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb.svg" alt="License: MIT" /></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.85.0-047857" alt="Rust Version" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.88.0-047857" alt="Rust Version" /></a>
   <img src="https://img.shields.io/badge/status-pre--1.0-d97706.svg" alt="Status: pre-1.0" />
 </p>
 

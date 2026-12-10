@@ -144,10 +144,10 @@ fn extract_backticked<'a>(message: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn strip_line_col(message: &str) -> String {
-    if let Some(idx) = message.rfind(" at line ") {
-        if message[idx + 9..].contains(" column ") {
-            return message[..idx].to_string();
-        }
+    if let Some(idx) = message.rfind(" at line ")
+        && message[idx + 9..].contains(" column ")
+    {
+        return message[..idx].to_string();
     }
     message.to_string()
 }
