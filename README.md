@@ -13,7 +13,7 @@
   <a href="https://crates.io/crates/rustnx"><img src="https://img.shields.io/crates/v/rustnx?color=2563eb&label=crates.io" alt="crates.io version" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-2563eb.svg" alt="License: MIT" /></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-%3E%3D1.85.0-047857" alt="Rust Version" /></a>
-  <img src="https://img.shields.io/badge/status-experimental-d97706.svg" alt="Status: Experimental" />
+  <img src="https://img.shields.io/badge/status-pre--1.0-d97706.svg" alt="Status: pre-1.0" />
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 
 RustNX is a backend application framework and Cargo workspace CLI for building structured, maintainable services in Rust.
 
-### What's Implemented (v0.9.0)
+### What's Implemented
 
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton` (`add_singleton_instance` alias), `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with configurable restart supervision (`BackgroundServiceOptions`, `RestartPolicy`, exponential backoff), startup/per-service shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and deterministic reverse-order `AsyncDispose`.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, bind address diagnostics, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), stateless HMAC-SHA256 antiforgery (`Antiforgery`, `AntiforgeryFilter`, `use_antiforgery`, `require_antiforgery` / `ignore_antiforgery`, `__Host-` HTTPS cookies, `X-CSRF-Token` header & `application/x-www-form-urlencoded` `__RequestVerificationToken` extraction, session binding & rotation), RFC 9457 Problem Details, `Results::bytes` / `stream_with_headers`, Server-Sent Events (`Results::sse*`, keep-alive, cancellation), static file serving (`map_static`), and embedded assets (`map_assets`, `map_fallback_to_file`, optional `rust-embed` / `include-dir`).
@@ -36,6 +36,17 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 - **Resilience & Fault Tolerance (`rustnx::resilience`)**: Composable `ResiliencePipeline` (`Fallback -> Retry -> CircuitBreaker -> Timeout`) with constant/linear/exponential backoff + jitter, sliding-window `CircuitBreakerHandle` with `manual_trip` / `manual_reset` chaos controls, `CancellationToken` integration, and `add_resilience` DI registration.
 - **OpenAPI 3.1 (`rustnx::openapi`)**: Typed `api_*` handler introspection, single-generator Draft 2020-12 `$ref` schema components, strict undocumented-schema checks, copy-on-write endpoint overrides, `/openapi/v1.json` serving, optional Scalar UI (`openapi-scalar`), and spec export.
 - **Workspace & Project CLI (`rustnx-cli`, `rustnx-core`)**: Cargo-backed CLI for project scaffolding (`console`, `library`, `webapi`), `workspace init` (`Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`), `Cargo.toml` workspace member management, inter-crate path dependency wiring with cycle detection, dependency graph inspection (`rustnx graph`), SQL migration commands (`rustnx db`), and watch mode.
+
+## Stability
+
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.9` → `0.10`)
+may contain breaking changes, while patch releases (`0.9.1` → `0.9.2`) stay compatible: depend
+on `rustnx = "0.9"` to receive patches only. From 0.9 on, breaking changes are marked
+**Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
+any release.
+
+RustNX has not had an independent security audit yet; security fixes are covered by
+regression tests (see `crates/web/tests/security_regressions.rs`).
 
 ## Workspace Crates
 
@@ -72,7 +83,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.9.0", features = ["web"] }
+rustnx = { version = "0.9", features = ["web"] }
 ```
 
 ```rust
