@@ -38,37 +38,52 @@ impl Default for ScalarOptions {
     }
 }
 
+/// Builder methods take `&mut self` so they chain inside
+/// [`ScalarWebApplicationExt::map_scalar_with`]:
+///
+/// ```no_run
+/// # use rustnx_openapi::ScalarWebApplicationExt;
+/// # let mut app = rustnx_web::WebApplication::builder().build();
+/// app.map_scalar_with("/docs", |options| {
+///     options.with_title("Catalog API").with_theme("moon");
+/// })?;
+/// # Ok::<(), rustnx_web::WebError>(())
+/// ```
 impl ScalarOptions {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn with_openapi_url(mut self, url: impl Into<String>) -> Self {
+    pub fn with_openapi_url(&mut self, url: impl Into<String>) -> &mut Self {
         self.openapi_url = url.into();
         self
     }
 
-    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+    pub fn with_title(&mut self, title: impl Into<String>) -> &mut Self {
         self.title = title.into();
         self
     }
 
-    pub fn with_theme(mut self, theme: impl Into<String>) -> Self {
+    pub fn with_theme(&mut self, theme: impl Into<String>) -> &mut Self {
         self.theme = theme.into();
         self
     }
 
-    pub fn with_custom_css(mut self, css: impl Into<String>) -> Self {
+    pub fn with_custom_css(&mut self, css: impl Into<String>) -> &mut Self {
         self.custom_css = Some(css.into());
         self
     }
 
-    pub fn with_cdn_url(mut self, url: impl Into<String>) -> Self {
+    pub fn with_cdn_url(&mut self, url: impl Into<String>) -> &mut Self {
         self.cdn_url = url.into();
         self
     }
 
-    pub fn with_configuration(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn with_configuration(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<Value>,
+    ) -> &mut Self {
         self.configuration.insert(key.into(), value.into());
         self
     }

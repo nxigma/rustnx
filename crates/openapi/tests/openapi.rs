@@ -677,19 +677,18 @@ fn auth_feature_emits_bearer_security_scheme_and_401_403_problem_refs() {
 #[tokio::test]
 async fn scalar_ui_serves_escaped_html_and_excludes_route_from_openapi() {
     use http::header;
-    use rustnx_openapi::{ScalarOptions, ScalarWebApplicationExt};
+    use rustnx_openapi::ScalarWebApplicationExt;
 
     let mut app = WebApplication::builder().build();
     app.api_get("/ping", || async { Results::ok() }).unwrap();
-    app.map_scalar_with(
-        "/docs",
-        ScalarOptions::new()
+    app.map_scalar_with("/docs", |options| {
+        options
             .with_title("Catalog <API> & \"Docs\"")
             .with_theme("kepler")
             .with_openapi_url("/custom/openapi.json")
             .with_custom_css("body { background: #111; }</style><script>alert(1)</script>")
-            .with_configuration("hideModels", true),
-    )
+            .with_configuration("hideModels", true);
+    })
     .unwrap();
     app.map_scalar_api_reference().unwrap();
 

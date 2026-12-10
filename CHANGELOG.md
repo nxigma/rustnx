@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   `map_health_checks_with`, `build_with_options`, `with_circuit_breaker` and `add_jwt_bearer` still take a value, as their ASP.NET Core and Polly counterparts do.
 - **Breaking (`rustnx-web`)**: the closure-based `add_*_limiter` methods panic at registration when a required limit (`permit_limit`, `window`, `segments_per_window`, `token_limit`, `tokens_per_period`, `replenishment_period`) is left at zero, instead of building a limiter that never limits. The limiter types' `new` constructors are unchanged.
+- **Breaking (`rustnx-openapi`)**: `ScalarOptions` builder methods (`with_title`, `with_theme`, `with_openapi_url`, `with_custom_css`, `with_cdn_url`, `with_configuration`) take `&mut self` and return `&mut Self`, like `OpenApiOptions` and `AntiforgeryOptions`, so they chain inside `map_scalar_with("/docs", |o| { o.with_title("API"); })`. Chains on an owned value (`ScalarOptions::new().with_title(..)`) no longer compile; bind it first (`let mut o = ScalarOptions::new(); o.with_title(..);`).
 - **Behavior (`rustnx-data`)**: `DbContextOptions::default()` now has `max_connections = 10`, the value `DbContextOptions::new` already used for real databases (it was `1`). Options built from `Default`, including `add_db_context_from_configuration` without a `MaxConnections` key, now get a pool of 10. Unshared in-memory SQLite still uses a single connection.
 
 ## [0.9.2] - 2026-12-10

@@ -111,9 +111,10 @@ if app.environment().is_development() {
     app.map_scalar("/docs")?;
 
     app.map_scalar_with("/reference", |options| {
-        options.title = "Catalog API Docs".to_string();
-        options.theme = "moon".to_string();
-        options.openapi_url = "/openapi/v1.json".to_string();
+        options
+            .with_title("Catalog API Docs")
+            .with_theme("moon")
+            .with_openapi_url("/openapi/v1.json");
     })?;
 }
 ```
