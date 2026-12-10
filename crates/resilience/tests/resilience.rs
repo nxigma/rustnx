@@ -166,3 +166,120 @@ async fn di_registers_typed_and_named_pipelines() {
     );
     assert_eq!(registry.circuit_breakers().len(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn token_bucket_rate_limiter_enforces_burst_per_key_and_refills() {
+    use rustnx_resilience::{TokenBucketRateLimiter, TokenBucketRateLimiterOptions};
+
+    let limiter = TokenBucketRateLimiter::new(TokenBucketRateLimiterOptions::new(
+        2,
+        1,
+        Duration::from_millis(100),
+    ));
+
+    assert!(limiter.try_acquire("store-a"));
+    assert!(limiter.try_acquire("store-a"));
+    assert!(!limiter.try_acquire("store-a"));
+    assert!(limiter.try_acquire("store-b"));
+    assert_eq!(limiter.len(), 2);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(limiter.try_acquire("store-a"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pipeline_rate_limiter_paces_keyed_attempts() {
+    use rustnx_resilience::TokenBucketRateLimiterOptions;
+
+    let pipeline: ResiliencePipeline<&'static str, &'static str> = ResiliencePipeline::builder()
+        .with_rate_limiter(TokenBucketRateLimiterOptions::new(
+            1,
+            1,
+            Duration::from_millis(100),
+        ))
+        .build();
+
+    assert_eq!(
+        pipeline
+            .execute_keyed("store-a", |_| async { Ok("first") })
+            .await,
+        Ok("first")
+    );
+
+    let start = tokio::time::Instant::now();
+    assert_eq!(
+        pipeline
+            .execute_keyed("store-a", |_| async { Ok("second") })
+            .await,
+        Ok("second")
+    );
+    assert!(start.elapsed() >= Duration::from_millis(100));
+
+    assert_eq!(
+        pipeline
+            .execute_keyed("store-b", |_| async { Ok("other") })
+            .await,
+        Ok("other")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn token_bucket_acquire_can_be_cancelled_while_waiting() {
+    use rustnx_resilience::{
+        RateLimitCancelled, TokenBucketRateLimiter, TokenBucketRateLimiterOptions,
+    };
+
+    let limiter = TokenBucketRateLimiter::new(TokenBucketRateLimiterOptions::new(
+        1,
+        1,
+        Duration::from_secs(60),
+    ));
+    assert!(limiter.try_acquire("store-a"));
+
+    let token = CancellationToken::new();
+    let cancel = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        cancel.cancel();
+    });
+
+    assert_eq!(
+        limiter.acquire_with_token("store-a", &token).await,
+        Err(RateLimitCancelled)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn token_bucket_tracks_keys_across_shards() {
+    use rustnx_resilience::{TokenBucketRateLimiter, TokenBucketRateLimiterOptions};
+
+    let limiter = TokenBucketRateLimiter::new(TokenBucketRateLimiterOptions::new(
+        1,
+        1,
+        Duration::from_secs(1),
+    ));
+
+    for index in 0..512 {
+        assert!(limiter.try_acquire(&format!("store-{index}")));
+    }
+    assert_eq!(limiter.len(), 512);
+    assert!(!limiter.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn token_bucket_capped_entries_stay_within_shard_budget() {
+    use rustnx_resilience::{TokenBucketRateLimiter, TokenBucketRateLimiterOptions};
+
+    let limiter = TokenBucketRateLimiter::new(TokenBucketRateLimiterOptions::new(
+        1,
+        1,
+        Duration::from_secs(1),
+    ))
+    .with_max_entries(16);
+
+    for index in 0..512 {
+        assert!(limiter.try_acquire(&format!("store-{index}")));
+    }
+    assert!(limiter.len() <= 16);
+    assert!(!limiter.is_empty());
+}

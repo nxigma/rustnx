@@ -73,8 +73,9 @@ pub mod prelude {
     #[cfg(feature = "resilience")]
     pub use crate::resilience::{
         BackoffKind, CircuitBreakerHandle, CircuitBreakerMetrics, CircuitBreakerOptions,
-        CircuitState, ResilienceContext, ResilienceError, ResiliencePipeline, ResilienceRegistry,
-        ResilienceServiceCollectionExt, RetryOptions,
+        CircuitState, RateLimitCancelled, ResilienceContext, ResilienceError, ResiliencePipeline,
+        ResilienceRegistry, ResilienceServiceCollectionExt, RetryOptions, TokenBucketRateLimiter,
+        TokenBucketRateLimiterOptions,
     };
 
     #[cfg(feature = "telemetry")]

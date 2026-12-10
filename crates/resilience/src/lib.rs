@@ -1,9 +1,10 @@
 //! Polly-modeled resilience pipelines for RustNX.
 //!
 //! Provides composable `Fallback`, `Retry` (with constant, linear, or exponential
-//! backoff and jitter), `CircuitBreaker` (sliding-window failure rate with
-//! `manual_trip` / `manual_reset` chaos controls), and `Timeout` strategies
-//! integrated with [`rustnx_hosting::CancellationToken`] and
+//! backoff and jitter), per-key `TokenBucketRateLimiter`, `CircuitBreaker`
+//! (sliding-window failure rate with `manual_trip` / `manual_reset` chaos
+//! controls), and `Timeout` strategies integrated with
+//! [`rustnx_hosting::CancellationToken`] and
 //! [`rustnx_hosting::ServiceCollection`].
 
 use std::any::Any;
@@ -15,6 +16,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use tokio::time::Instant as TokioInstant;
 
 use rustnx_hosting::{CancellationToken, ServiceCollection};
 
@@ -469,6 +472,281 @@ impl CircuitBreakerHandle {
     }
 }
 
+/// Default maximum number of keys tracked by a [`TokenBucketRateLimiter`].
+pub const DEFAULT_RATE_LIMIT_PARTITIONS: usize = 10_000;
+
+const DEFAULT_RATE_LIMIT_KEY: &str = "__default__";
+
+const RATE_LIMIT_SHARDS: usize = 16;
+
+/// Options for a per-key token bucket that paces outbound calls.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TokenBucketRateLimiterOptions {
+    /// Maximum number of tokens (burst size) a key's bucket can hold.
+    pub token_limit: usize,
+    /// Tokens added to a bucket on each replenishment.
+    pub tokens_per_period: usize,
+    /// How often `tokens_per_period` tokens are added.
+    pub replenishment_period: Duration,
+    /// Maximum number of keys tracked before idle buckets are evicted.
+    ///
+    /// The cap is split across internal shards, so the effective total is
+    /// approximately this value (within one shard's share per shard).
+    pub max_entries: usize,
+}
+
+impl Default for TokenBucketRateLimiterOptions {
+    fn default() -> Self {
+        Self {
+            token_limit: 100,
+            tokens_per_period: 100,
+            replenishment_period: Duration::from_secs(1),
+            max_entries: DEFAULT_RATE_LIMIT_PARTITIONS,
+        }
+    }
+}
+
+impl TokenBucketRateLimiterOptions {
+    /// A bucket holding up to `token_limit` tokens, refilled with `tokens_per_period`
+    /// tokens every `replenishment_period`. Zero values are clamped to one.
+    pub fn new(
+        token_limit: usize,
+        tokens_per_period: usize,
+        replenishment_period: Duration,
+    ) -> Self {
+        Self {
+            token_limit: token_limit.max(1),
+            tokens_per_period: tokens_per_period.max(1),
+            replenishment_period: replenishment_period.max(Duration::from_nanos(1)),
+            ..Self::default()
+        }
+    }
+}
+
+/// Returned when an acquire future is cancelled before a token becomes available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateLimitCancelled;
+
+impl fmt::Display for RateLimitCancelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("rate limit acquire was cancelled")
+    }
+}
+
+impl std::error::Error for RateLimitCancelled {}
+
+struct TokenBucketEntry {
+    tokens: usize,
+    last_refill: TokioInstant,
+    last_access: u64,
+}
+
+#[derive(Default)]
+struct TokenBucketState {
+    buckets: HashMap<String, TokenBucketEntry>,
+    next_access: u64,
+}
+
+/// Async token bucket shared across keys, for pacing outbound requests per target.
+///
+/// The limiter is cheaply cloneable; clones share the same buckets.
+pub struct TokenBucketRateLimiter {
+    options: TokenBucketRateLimiterOptions,
+    shards: Arc<[Mutex<TokenBucketState>]>,
+}
+
+impl Clone for TokenBucketRateLimiter {
+    fn clone(&self) -> Self {
+        Self {
+            options: self.options.clone(),
+            shards: Arc::clone(&self.shards),
+        }
+    }
+}
+
+impl TokenBucketRateLimiter {
+    pub fn new(options: TokenBucketRateLimiterOptions) -> Self {
+        let mut options = options;
+        options.max_entries = options.max_entries.max(1);
+        let shards = (0..RATE_LIMIT_SHARDS)
+            .map(|_| Mutex::new(TokenBucketState::default()))
+            .collect::<Vec<_>>();
+        Self {
+            options,
+            shards: Arc::from(shards),
+        }
+    }
+
+    /// Sets the maximum number of tracked keys.
+    pub fn with_max_entries(mut self, max_entries: usize) -> Self {
+        self.options.max_entries = max_entries.max(1);
+        self
+    }
+
+    /// Number of keys currently tracked across all shards.
+    pub fn len(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| lock_or_recover(shard).buckets.len())
+            .sum()
+    }
+
+    /// Whether any keys are currently tracked.
+    pub fn is_empty(&self) -> bool {
+        self.shards
+            .iter()
+            .all(|shard| lock_or_recover(shard).buckets.is_empty())
+    }
+
+    /// Consumes a token for `key` if one is available, without waiting.
+    pub fn try_acquire(&self, key: &str) -> bool {
+        self.try_acquire_at(key, TokioInstant::now()).is_none()
+    }
+
+    /// Waits until a token is available for `key`, then consumes it.
+    pub async fn acquire(&self, key: &str) {
+        loop {
+            if let Some(wait) = self.try_acquire_at(key, TokioInstant::now()) {
+                tokio::time::sleep(wait).await;
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Waits for a token for `key`, returning [`RateLimitCancelled`] if `token`
+    /// is cancelled while waiting.
+    pub async fn acquire_with_token(
+        &self,
+        key: &str,
+        token: &CancellationToken,
+    ) -> Result<(), RateLimitCancelled> {
+        loop {
+            if token.is_cancelled() {
+                return Err(RateLimitCancelled);
+            }
+            match self.try_acquire_at(key, TokioInstant::now()) {
+                None => return Ok(()),
+                Some(wait) => {
+                    tokio::select! {
+                        biased;
+                        () = token.cancelled() => return Err(RateLimitCancelled),
+                        () = tokio::time::sleep(wait) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn lock_shard(&self, key: &str) -> std::sync::MutexGuard<'_, TokenBucketState> {
+        lock_or_recover(&self.shards[shard_index(key)])
+    }
+
+    fn shard_max_entries(&self) -> usize {
+        self.options.max_entries.div_ceil(RATE_LIMIT_SHARDS).max(1)
+    }
+
+    fn try_acquire_at(&self, key: &str, now: TokioInstant) -> Option<Duration> {
+        let options = &self.options;
+        let max_entries = self.shard_max_entries();
+        let mut state = self.lock_shard(key);
+        state.next_access = state.next_access.wrapping_add(1);
+        let access = state.next_access;
+
+        if !state.buckets.contains_key(key) && state.buckets.len() >= max_entries {
+            Self::evict(&mut state.buckets, options, now, max_entries);
+        }
+
+        let entry = match state.buckets.get_mut(key) {
+            Some(entry) => entry,
+            None => state
+                .buckets
+                .entry(key.to_string())
+                .or_insert_with(|| TokenBucketEntry {
+                    tokens: options.token_limit,
+                    last_refill: now,
+                    last_access: access,
+                }),
+        };
+        entry.last_access = access;
+        take_token(entry, options, now)
+    }
+
+    fn evict(
+        buckets: &mut HashMap<String, TokenBucketEntry>,
+        options: &TokenBucketRateLimiterOptions,
+        now: TokioInstant,
+        max_entries: usize,
+    ) {
+        buckets.retain(|_, entry| {
+            refill_bucket(entry, options, now);
+            entry.tokens < options.token_limit
+        });
+        while buckets.len() >= max_entries {
+            let Some(key) = buckets
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_access)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            buckets.remove(&key);
+        }
+    }
+}
+
+fn shard_index(key: &str) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in key.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash as usize) & (RATE_LIMIT_SHARDS - 1)
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn take_token(
+    entry: &mut TokenBucketEntry,
+    options: &TokenBucketRateLimiterOptions,
+    now: TokioInstant,
+) -> Option<Duration> {
+    refill_bucket(entry, options, now);
+    if entry.tokens > 0 {
+        entry.tokens -= 1;
+        return None;
+    }
+    let elapsed = now.saturating_duration_since(entry.last_refill);
+    let period_nanos = options.replenishment_period.as_nanos();
+    let remainder = elapsed.as_nanos() % period_nanos;
+    let wait_nanos = (period_nanos - remainder).min(u64::MAX as u128) as u64;
+    Some(Duration::from_nanos(wait_nanos).max(Duration::from_millis(1)))
+}
+
+fn refill_bucket(
+    entry: &mut TokenBucketEntry,
+    options: &TokenBucketRateLimiterOptions,
+    now: TokioInstant,
+) {
+    let elapsed = now.saturating_duration_since(entry.last_refill);
+    let period = options.replenishment_period;
+    if elapsed < period {
+        return;
+    }
+    let periods = (elapsed.as_nanos() / period.as_nanos()).min(u32::MAX as u128) as u32;
+    if periods == 0 {
+        return;
+    }
+    let added = (periods as usize).saturating_mul(options.tokens_per_period);
+    entry.tokens = entry.tokens.saturating_add(added).min(options.token_limit);
+    entry.last_refill += period * periods;
+}
+
 type FallbackFn<T, E> =
     Arc<dyn Fn(ResilienceError<E>) -> BoxResilienceFuture<Result<T, E>> + Send + Sync>;
 
@@ -477,6 +755,7 @@ pub struct ResiliencePipelineBuilder<T, E> {
     fallback: Option<FallbackFn<T, E>>,
     retry: Option<RetryOptions<E>>,
     circuit_breaker: Option<CircuitBreakerOptions>,
+    rate_limiter: Option<TokenBucketRateLimiter>,
     timeout: Option<Duration>,
 }
 
@@ -492,6 +771,7 @@ impl<T, E> ResiliencePipelineBuilder<T, E> {
             fallback: None,
             retry: None,
             circuit_breaker: None,
+            rate_limiter: None,
             timeout: None,
         }
     }
@@ -518,6 +798,13 @@ impl<T, E> ResiliencePipelineBuilder<T, E> {
         self
     }
 
+    /// Configures a per-key token bucket that paces every attempt. Use
+    /// [`ResiliencePipeline::execute_keyed`] to select the bucket key.
+    pub fn with_rate_limiter(mut self, options: TokenBucketRateLimiterOptions) -> Self {
+        self.rate_limiter = Some(TokenBucketRateLimiter::new(options));
+        self
+    }
+
     /// Configures a per-attempt timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
@@ -530,16 +817,18 @@ impl<T, E> ResiliencePipelineBuilder<T, E> {
             fallback: self.fallback,
             retry: self.retry,
             circuit_breaker: self.circuit_breaker.map(CircuitBreakerHandle::new),
+            rate_limiter: self.rate_limiter,
             timeout: self.timeout,
         }
     }
 }
 
-/// Composable resilience pipeline executing `Fallback -> Retry -> CircuitBreaker -> Timeout`.
+/// Composable resilience pipeline executing `Fallback -> Retry -> RateLimiter -> CircuitBreaker -> Timeout`.
 pub struct ResiliencePipeline<T, E> {
     fallback: Option<FallbackFn<T, E>>,
     retry: Option<RetryOptions<E>>,
     circuit_breaker: Option<CircuitBreakerHandle>,
+    rate_limiter: Option<TokenBucketRateLimiter>,
     timeout: Option<Duration>,
 }
 
@@ -549,6 +838,7 @@ impl<T, E> Clone for ResiliencePipeline<T, E> {
             fallback: self.fallback.clone(),
             retry: self.retry.clone(),
             circuit_breaker: self.circuit_breaker.clone(),
+            rate_limiter: self.rate_limiter.clone(),
             timeout: self.timeout,
         }
     }
@@ -568,13 +858,34 @@ where
         self.circuit_breaker.as_ref()
     }
 
+    /// Returns the shared [`TokenBucketRateLimiter`] if a rate limiter is configured.
+    pub fn rate_limiter(&self) -> Option<&TokenBucketRateLimiter> {
+        self.rate_limiter.as_ref()
+    }
+
     /// Executes `operation` through the configured resilience pipeline.
     pub async fn execute<F, Fut>(&self, operation: F) -> Result<T, ResilienceError<E>>
     where
         F: FnMut(ResilienceContext) -> Fut + Send,
         Fut: Future<Output = Result<T, E>> + Send,
     {
-        self.execute_with_token(CancellationToken::new(), operation)
+        self.execute_inner(CancellationToken::new(), None, operation)
+            .await
+    }
+
+    /// Executes `operation` through the configured pipeline, using `key` for the
+    /// rate limiter's token bucket partition.
+    pub async fn execute_keyed<F, Fut>(
+        &self,
+        key: impl Into<String>,
+        operation: F,
+    ) -> Result<T, ResilienceError<E>>
+    where
+        F: FnMut(ResilienceContext) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+    {
+        let key = key.into();
+        self.execute_inner(CancellationToken::new(), Some(key.as_str()), operation)
             .await
     }
 
@@ -582,6 +893,35 @@ where
     pub async fn execute_with_token<F, Fut>(
         &self,
         token: CancellationToken,
+        operation: F,
+    ) -> Result<T, ResilienceError<E>>
+    where
+        F: FnMut(ResilienceContext) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+    {
+        self.execute_inner(token, None, operation).await
+    }
+
+    /// Executes `operation` with cooperative cancellation and a rate limiter key.
+    pub async fn execute_with_token_and_key<F, Fut>(
+        &self,
+        token: CancellationToken,
+        key: impl Into<String>,
+        operation: F,
+    ) -> Result<T, ResilienceError<E>>
+    where
+        F: FnMut(ResilienceContext) -> Fut + Send,
+        Fut: Future<Output = Result<T, E>> + Send,
+    {
+        let key = key.into();
+        self.execute_inner(token, Some(key.as_str()), operation)
+            .await
+    }
+
+    async fn execute_inner<F, Fut>(
+        &self,
+        token: CancellationToken,
+        key: Option<&str>,
         mut operation: F,
     ) -> Result<T, ResilienceError<E>>
     where
@@ -597,7 +937,9 @@ where
             }
 
             attempt += 1;
-            let result = self.execute_attempt(attempt, &token, &mut operation).await;
+            let result = self
+                .execute_attempt(attempt, key, &token, &mut operation)
+                .await;
             match result {
                 Ok(value) => break Ok(value),
                 Err(err) => {
@@ -640,6 +982,7 @@ where
     async fn execute_attempt<F, Fut>(
         &self,
         attempt: usize,
+        key: Option<&str>,
         parent_token: &CancellationToken,
         operation: &mut F,
     ) -> Result<T, ResilienceError<E>>
@@ -647,6 +990,13 @@ where
         F: FnMut(ResilienceContext) -> Fut + Send,
         Fut: Future<Output = Result<T, E>> + Send,
     {
+        if let Some(limiter) = &self.rate_limiter {
+            let key = key.unwrap_or(DEFAULT_RATE_LIMIT_KEY);
+            if limiter.acquire_with_token(key, parent_token).await.is_err() {
+                return Err(ResilienceError::Cancelled);
+            }
+        }
+
         let is_probe = if let Some(cb) = &self.circuit_breaker {
             let mut inner = cb
                 .inner
