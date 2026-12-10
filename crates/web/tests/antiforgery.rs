@@ -54,13 +54,15 @@ async fn issues_reuses_and_validates_tokens_via_middleware() {
         "/antiforgery",
         |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
             let tokens = af.get_and_store_tokens(&ctx).unwrap();
-            Results::json(StatusCode::OK,&tokens)
+            Results::json(StatusCode::OK, &tokens)
         },
     )
     .unwrap();
 
-    app.map_post("/items", || async { Results::text(StatusCode::OK, "created") })
-        .unwrap();
+    app.map_post("/items", || async {
+        Results::text(StatusCode::OK, "created")
+    })
+    .unwrap();
 
     // Safe GET passes without tokens and issues cookie + request_token.
     let issue_res = app.handle(req("GET", "/antiforgery", &[])).await;
@@ -68,7 +70,10 @@ async fn issues_reuses_and_validates_tokens_via_middleware() {
     assert_eq!(issue_res.headers()[CACHE_CONTROL], "no-store");
     assert_eq!(issue_res.headers()[PRAGMA], "no-cache");
 
-    let set_cookie = issue_res.headers()[SET_COOKIE].to_str().unwrap().to_string();
+    let set_cookie = issue_res.headers()[SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(set_cookie.starts_with("RustNX.Antiforgery="));
     assert!(set_cookie.contains("Path=/"));
     assert!(set_cookie.contains("HttpOnly"));
@@ -83,7 +88,11 @@ async fn issues_reuses_and_validates_tokens_via_middleware() {
 
     // Second GET with valid cookie reuses the same cookie and returns the same request_token.
     let reissue_res = app
-        .handle(req("GET", "/antiforgery", &[(COOKIE.as_str(), &cookie_pair)]))
+        .handle(req(
+            "GET",
+            "/antiforgery",
+            &[(COOKIE.as_str(), &cookie_pair)],
+        ))
         .await;
     let reissue_body = body_json(reissue_res).await;
     assert_eq!(reissue_body["request_token"], request_token);
@@ -150,7 +159,7 @@ async fn https_uses_host_prefix_and_secure_attribute() {
     app.map_get(
         "/antiforgery",
         |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
-            Results::json(StatusCode::OK,&af.get_and_store_tokens(&ctx).unwrap())
+            Results::json(StatusCode::OK, &af.get_and_store_tokens(&ctx).unwrap())
         },
     )
     .unwrap();
@@ -175,7 +184,7 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
     app.map_get(
         "/antiforgery",
         |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
-            Results::json(StatusCode::OK,&af.get_and_store_tokens(&ctx).unwrap())
+            Results::json(StatusCode::OK, &af.get_and_store_tokens(&ctx).unwrap())
         },
     )
     .unwrap();
@@ -192,7 +201,7 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
                     },
                 )
                 .unwrap();
-            Results::json(StatusCode::OK,&tokens)
+            Results::json(StatusCode::OK, &tokens)
         },
     )
     .unwrap();
@@ -236,7 +245,10 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
             "POST",
             "/transfer",
             &[
-                (COOKIE.as_str(), &format!("{anon_cookie}; session=sess-user-1")),
+                (
+                    COOKIE.as_str(),
+                    &format!("{anon_cookie}; session=sess-user-1"),
+                ),
                 ("X-CSRF-Token", &anon_token),
             ],
         ))
@@ -249,7 +261,10 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
             "POST",
             "/transfer",
             &[
-                (COOKIE.as_str(), &format!("{auth_cookie}; session=sess-user-1")),
+                (
+                    COOKIE.as_str(),
+                    &format!("{auth_cookie}; session=sess-user-1"),
+                ),
                 ("X-CSRF-Token", &auth_token),
             ],
         ))
@@ -262,7 +277,10 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
             "POST",
             "/transfer",
             &[
-                (COOKIE.as_str(), &format!("{auth_cookie}; session=sess-user-2")),
+                (
+                    COOKIE.as_str(),
+                    &format!("{auth_cookie}; session=sess-user-2"),
+                ),
                 ("X-CSRF-Token", &auth_token),
             ],
         ))
@@ -282,8 +300,10 @@ async fn supports_ignore_and_require_metadata_and_endpoint_filter() {
     app.map_post("/webhook", || async { Results::text(StatusCode::OK, "ok") })
         .unwrap()
         .ignore_antiforgery();
-    app.map_post("/protected", || async { Results::text(StatusCode::OK, "ok") })
-        .unwrap();
+    app.map_post("/protected", || async {
+        Results::text(StatusCode::OK, "ok")
+    })
+    .unwrap();
 
     assert_eq!(
         app.handle(req("POST", "/webhook", &[])).await.status(),
@@ -354,7 +374,10 @@ async fn accepts_urlencoded_form_field_token_and_rejects_duplicates() {
             .method("POST")
             .uri("/form")
             .header(COOKIE.as_str(), &cookie_pair)
-            .header("content-type", "application/x-www-form-urlencoded; charset=utf-8")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded; charset=utf-8",
+            )
             .body(Full::new(Bytes::from(form_body)))
             .unwrap()
     };

@@ -344,12 +344,12 @@ fn batch_installers_and_builder_install_forward_configuration() {
     }
 
     let mut builder = HostApplicationBuilder::new();
-    let _ = builder.configuration.add_provider(
-        MemoryConfigurationProvider::from_pairs([
+    let _ = builder
+        .configuration
+        .add_provider(MemoryConfigurationProvider::from_pairs([
             ("Auth:Url", "https://auth.example.com"),
             ("Db:Name", "araserp"),
-        ]),
-    );
+        ]));
 
     builder.install((
         AuthInstaller,
@@ -371,7 +371,9 @@ fn batch_installers_and_builder_install_forward_configuration() {
     // Homogeneous array/vec batching on ServiceCollection
     let mut services = ServiceCollection::new();
     let cfg = Configuration::new();
-    let _ = cfg.add_provider(MemoryConfigurationProvider::from_pairs([("Db:Name", "custom")]));
+    let _ = cfg.add_provider(MemoryConfigurationProvider::from_pairs([(
+        "Db:Name", "custom",
+    )]));
     services.install_all_with_config([DbInstaller], &cfg);
     assert_eq!(services.build().get::<DbName>().unwrap().0, "custom");
 }

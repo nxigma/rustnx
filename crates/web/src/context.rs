@@ -128,7 +128,8 @@ impl RequestContext {
     }
 
     fn default_host(&self) -> Option<String> {
-        self.inner.headers
+        self.inner
+            .headers
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
@@ -209,7 +210,8 @@ impl RequestContext {
     }
 
     pub fn trace_identifier(&self) -> &str {
-        self.inner.extras
+        self.inner
+            .extras
             .trace_identifier
             .get_or_init(|| {
                 parse_traceparent_trace_id(&self.inner.headers).unwrap_or_else(|| {
@@ -260,7 +262,8 @@ impl RequestContext {
     }
 
     pub fn header(&self, name: impl AsRef<str>) -> Option<&str> {
-        self.inner.headers
+        self.inner
+            .headers
             .get(name.as_ref())
             .and_then(|value| value.to_str().ok())
     }
@@ -277,7 +280,8 @@ impl RequestContext {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.inner.extras
+        self.inner
+            .extras
             .items
             .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
@@ -334,7 +338,8 @@ impl RequestContext {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.inner.extras
+        self.inner
+            .extras
             .items
             .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
@@ -380,7 +385,8 @@ impl RequestContext {
     where
         F: FnOnce(&mut WebResponse) + Send + 'static,
     {
-        self.inner.extras
+        self.inner
+            .extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -394,7 +400,8 @@ impl RequestContext {
         F: FnOnce(WebResponse) -> Fut + Send + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
-        self.inner.extras
+        self.inner
+            .extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -410,7 +417,8 @@ impl RequestContext {
         F: FnOnce(RequestContext) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.inner.extras
+        self.inner
+            .extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -465,7 +473,8 @@ impl RequestContext {
     where
         T: DeserializeOwned,
     {
-        serde_json::from_slice(&self.inner.body).map_err(|error| WebError::BadRequest(error.to_string()))
+        serde_json::from_slice(&self.inner.body)
+            .map_err(|error| WebError::BadRequest(error.to_string()))
     }
 
     pub fn bind_body<T>(&self) -> WebResult<T>

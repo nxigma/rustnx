@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use http::StatusCode;
 
-use crate::app::WebApplication;
 use crate::antiforgery::AntiforgeryEndpointMetadata;
+use crate::app::WebApplication;
 use crate::cors::CorsEndpointMetadata;
 use crate::error::{WebError, WebResult};
 use crate::filter::{

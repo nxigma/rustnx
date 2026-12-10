@@ -33,7 +33,9 @@ pub use app::{
 };
 pub use assets::{Asset, AssetProvider};
 pub use context::{HttpContext, RequestContext};
-pub use cookie::{CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values};
+pub use cookie::{
+    CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values,
+};
 pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder, InvalidCorsPolicy};
 pub use endpoint::Endpoint;
 pub use error::{

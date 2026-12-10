@@ -10,7 +10,9 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::context::RequestContext;
-use crate::cookie::{CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values};
+use crate::cookie::{
+    CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values,
+};
 use crate::error::{WebError, WebResult};
 use crate::filter::{EndpointFilter, EndpointFilterContext, FilterFuture, FilterNext};
 use crate::metadata::{ProblemDetails, RouteMetadata};
@@ -405,7 +407,9 @@ impl EndpointFilter for AntiforgeryFilter {
             if is_safe_http_method(req.method()) || antiforgery.is_request_valid(req) {
                 return next.run(context).await;
             }
-            Ok(antiforgery_invalid_response(&antiforgery.options().header_name))
+            Ok(antiforgery_invalid_response(
+                &antiforgery.options().header_name,
+            ))
         })
     }
 }
@@ -478,8 +482,9 @@ fn antiforgery_invalid_response(header_name: &str) -> crate::response::WebRespon
 
 fn generate_random_hex_token() -> WebResult<String> {
     let mut bytes = [0u8; COOKIE_TOKEN_BYTES];
-    getrandom::getrandom(&mut bytes)
-        .map_err(|err| WebError::Internal(format!("failed to generate antiforgery token: {err}")))?;
+    getrandom::getrandom(&mut bytes).map_err(|err| {
+        WebError::Internal(format!("failed to generate antiforgery token: {err}"))
+    })?;
     Ok(encode_hex(&bytes))
 }
 

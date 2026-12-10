@@ -766,22 +766,32 @@ fn antiforgery_emits_header_parameter_and_403_problem_ref_for_unsafe_methods() {
 
     // Safe GET has no antiforgery header parameter or 403 added.
     assert!(val["paths"]["/items"]["get"].get("parameters").is_none());
-    assert!(val["paths"]["/items"]["get"]["responses"].get("403").is_none());
+    assert!(
+        val["paths"]["/items"]["get"]["responses"]
+            .get("403")
+            .is_none()
+    );
 
     // Unsafe POST under use_antiforgery() emits required header parameter + 403 ProblemDetails.
     let post_params = val["paths"]["/items"]["post"]["parameters"]
         .as_array()
         .unwrap();
-    assert!(post_params.iter().any(|p| {
-        p["name"] == "X-Custom-CSRF" && p["in"] == "header" && p["required"] == true
-    }));
+    assert!(
+        post_params.iter().any(|p| {
+            p["name"] == "X-Custom-CSRF" && p["in"] == "header" && p["required"] == true
+        })
+    );
     assert_eq!(
-        val["paths"]["/items"]["post"]["responses"]["403"]["content"]["application/problem+json"]
-            ["schema"]["$ref"],
+        val["paths"]["/items"]["post"]["responses"]["403"]["content"]["application/problem+json"]["schema"]
+            ["$ref"],
         "#/components/schemas/ProblemDetails"
     );
 
     // Explicitly ignored POST omits antiforgery parameter and 403.
     assert!(val["paths"]["/webhook"]["post"].get("parameters").is_none());
-    assert!(val["paths"]["/webhook"]["post"]["responses"].get("403").is_none());
+    assert!(
+        val["paths"]["/webhook"]["post"]["responses"]
+            .get("403")
+            .is_none()
+    );
 }
