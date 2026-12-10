@@ -46,21 +46,42 @@ struct Endpoint {
     invoker: EndpointInvoker,
     middleware: Vec<Middleware>,
     filters: Vec<EndpointFilterRegistration>,
-    metadata: RouteMetadata,
+    metadata: Arc<RouteMetadata>,
+    /// Built from `invoker`, `filters` and `middleware`; rebuilt whenever those change, so the
+    /// request path only clones an `Arc`.
+    handler: Handler,
 }
 
 impl Endpoint {
-    fn build_handler(&self) -> Handler {
-        let invoker = self.invoker.clone();
-        let filters = self.filters.clone();
-
-        let base: Handler = Arc::new(move |context| (invoker.0)(context, &filters));
-        if self.middleware.is_empty() {
-            base
-        } else {
-            compose(base, &self.middleware)
+    fn new(
+        invoker: EndpointInvoker,
+        middleware: Vec<Middleware>,
+        filters: Vec<EndpointFilterRegistration>,
+    ) -> Self {
+        Self {
+            handler: build_handler(&invoker, &filters, &middleware),
+            invoker,
+            middleware,
+            filters,
+            metadata: Arc::new(RouteMetadata::default()),
         }
     }
+
+    fn rebuild_handler(&mut self) {
+        self.handler = build_handler(&self.invoker, &self.filters, &self.middleware);
+    }
+}
+
+fn build_handler(
+    invoker: &EndpointInvoker,
+    filters: &[EndpointFilterRegistration],
+    middleware: &[Middleware],
+) -> Handler {
+    let invoker = invoker.clone();
+    let filters: Arc<[EndpointFilterRegistration]> = filters.into();
+
+    let base: Handler = Arc::new(move |context| (invoker.0)(context, &filters));
+    compose(base, middleware)
 }
 
 #[derive(Clone, Default)]
@@ -161,12 +182,12 @@ impl MethodRoutes {
                 self.matched_endpoint(target_method)
             };
             if let Some(ep) = endpoint {
-                return Some(Arc::new(ep.metadata.clone()));
+                return Some(Arc::clone(&ep.metadata));
             }
         }
         self.endpoints()
             .next()
-            .map(|(_, ep)| Arc::new(ep.metadata.clone()))
+            .map(|(_, ep)| Arc::clone(&ep.metadata))
     }
 
     fn allowed(&self) -> Vec<&'static str> {
@@ -288,12 +309,7 @@ impl Router {
             .slot(&method)
             .ok_or_else(|| RouterError::UnsupportedMethod(method.to_string()))?;
 
-        *slot = Some(Endpoint {
-            invoker,
-            middleware,
-            filters,
-            metadata: RouteMetadata::default(),
-        });
+        *slot = Some(Endpoint::new(invoker, middleware, filters));
 
         Ok(RouteId {
             index,
@@ -353,8 +369,8 @@ impl Router {
         }
 
         RouteMatch::Found {
-            handler: endpoint.build_handler(),
-            metadata: Arc::new(endpoint.metadata.clone()),
+            handler: Arc::clone(&endpoint.handler),
+            metadata: Arc::clone(&endpoint.metadata),
             params,
             ordered_params,
         }
@@ -364,7 +380,7 @@ impl Router {
         let matched = self.matcher.at(path).ok()?;
         let routes = self.routes.get(*matched.value)?;
 
-        routes.endpoint(method).map(|endpoint| &endpoint.metadata)
+        routes.endpoint(method).map(|endpoint| &*endpoint.metadata)
     }
 
     pub fn metadata_by_id(&self, id: &RouteId) -> &RouteMetadata {
@@ -375,18 +391,21 @@ impl Router {
     }
 
     pub fn metadata_mut(&mut self, id: &RouteId) -> &mut RouteMetadata {
-        &mut self.routes[id.index]
-            .endpoint_mut(&id.method)
-            .expect("route endpoint missing")
-            .metadata
+        // Copy-on-write: during setup the Arc is unique, so this does not clone.
+        Arc::make_mut(
+            &mut self.routes[id.index]
+                .endpoint_mut(&id.method)
+                .expect("route endpoint missing")
+                .metadata,
+        )
     }
 
     pub(crate) fn add_filter(&mut self, id: &RouteId, filter: EndpointFilterRegistration) {
-        self.routes[id.index]
+        let endpoint = self.routes[id.index]
             .endpoint_mut(&id.method)
-            .expect("route endpoint missing")
-            .filters
-            .push(filter);
+            .expect("route endpoint missing");
+        endpoint.filters.push(filter);
+        endpoint.rebuild_handler();
     }
 
     pub fn endpoints(&self) -> Vec<EndpointInfo<'_>> {

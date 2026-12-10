@@ -57,25 +57,31 @@ struct RequestExtras {
     hooks: OnceLock<Mutex<RequestLifecycleHooks>>,
 }
 
-static EMPTY_PARAMS: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
-static EMPTY_ORDERED_PARAMS: OnceLock<Arc<Vec<(String, String)>>> = OnceLock::new();
-
 pub type HttpContext = RequestContext;
 
+/// Per-request state. Cloning is a single atomic increment on a per-request allocation:
+/// nothing here is deep-copied, and no refcount shared across workers is touched.
 #[derive(Clone)]
 pub struct RequestContext {
+    inner: Arc<ContextInner>,
+}
+
+struct ContextInner {
     method: Method,
     uri: Uri,
-    params: Arc<HashMap<String, String>>,
-    ordered_params: Arc<Vec<(String, String)>>,
+    params: HashMap<String, String>,
+    ordered_params: Vec<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
     services: ServiceProvider,
     endpoint_metadata: Option<Arc<RouteMetadata>>,
-    cancellation_token: CancellationToken,
-    timed_out: Arc<AtomicBool>,
+    /// Shared with the connection that carries this request (or a per-request child token
+    /// when a request timeout is configured), so cloning never locks the server's token.
+    cancellation_token: Arc<CancellationToken>,
+    /// `None` when no request timeout is configured.
+    timed_out: Option<Arc<AtomicBool>>,
     initial_client_ip: Option<IpAddr>,
-    extras: Arc<RequestExtras>,
+    extras: RequestExtras,
 }
 
 impl RequestContext {
@@ -90,44 +96,31 @@ impl RequestContext {
         services: ServiceProvider,
         endpoint_metadata: Option<Arc<RouteMetadata>>,
         client_ip: Option<IpAddr>,
-        cancellation_token: CancellationToken,
-        timed_out: Arc<AtomicBool>,
+        cancellation_token: Arc<CancellationToken>,
+        timed_out: Option<Arc<AtomicBool>>,
     ) -> Self {
-        let params = if params.is_empty() {
-            EMPTY_PARAMS
-                .get_or_init(|| Arc::new(HashMap::new()))
-                .clone()
-        } else {
-            Arc::new(params)
-        };
-        let ordered_params = if ordered_params.is_empty() {
-            EMPTY_ORDERED_PARAMS
-                .get_or_init(|| Arc::new(Vec::new()))
-                .clone()
-        } else {
-            Arc::new(ordered_params)
-        };
-
         Self {
-            method,
-            uri,
-            params,
-            ordered_params,
-            headers,
-            body,
-            services,
-            endpoint_metadata,
-            cancellation_token,
-            timed_out,
-            initial_client_ip: client_ip,
-            extras: Arc::new(RequestExtras::default()),
+            inner: Arc::new(ContextInner {
+                method,
+                uri,
+                params,
+                ordered_params,
+                headers,
+                body,
+                services,
+                endpoint_metadata,
+                cancellation_token,
+                timed_out,
+                initial_client_ip: client_ip,
+                extras: RequestExtras::default(),
+            }),
         }
     }
 
     fn network_mutex(&self) -> &Mutex<RequestNetworkInfo> {
-        self.extras.network.get_or_init(|| {
+        self.inner.extras.network.get_or_init(|| {
             Mutex::new(RequestNetworkInfo {
-                client_ip: self.initial_client_ip.map(|ip| ip.to_string()),
+                client_ip: self.inner.initial_client_ip.map(|ip| ip.to_string()),
                 scheme: "http".to_string(),
                 host: self.default_host(),
             })
@@ -135,22 +128,22 @@ impl RequestContext {
     }
 
     fn default_host(&self) -> Option<String> {
-        self.headers
+        self.inner.headers
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
-            .or_else(|| self.uri.host().map(str::to_string))
+            .or_else(|| self.inner.uri.host().map(str::to_string))
     }
 
     pub fn client_ip(&self) -> Option<String> {
-        if let Some(network) = self.extras.network.get() {
+        if let Some(network) = self.inner.extras.network.get() {
             network
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .client_ip
                 .clone()
         } else {
-            self.initial_client_ip.map(|ip| ip.to_string())
+            self.inner.initial_client_ip.map(|ip| ip.to_string())
         }
     }
 
@@ -162,7 +155,7 @@ impl RequestContext {
     }
 
     pub fn scheme(&self) -> String {
-        if let Some(network) = self.extras.network.get() {
+        if let Some(network) = self.inner.extras.network.get() {
             network
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -181,7 +174,7 @@ impl RequestContext {
     }
 
     pub fn is_https(&self) -> bool {
-        if let Some(network) = self.extras.network.get() {
+        if let Some(network) = self.inner.extras.network.get() {
             network
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -193,7 +186,7 @@ impl RequestContext {
     }
 
     pub fn host(&self) -> Option<String> {
-        if let Some(network) = self.extras.network.get() {
+        if let Some(network) = self.inner.extras.network.get() {
             network
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -212,14 +205,14 @@ impl RequestContext {
     }
 
     pub fn endpoint_metadata(&self) -> Option<&RouteMetadata> {
-        self.endpoint_metadata.as_deref()
+        self.inner.endpoint_metadata.as_deref()
     }
 
     pub fn trace_identifier(&self) -> &str {
-        self.extras
+        self.inner.extras
             .trace_identifier
             .get_or_init(|| {
-                parse_traceparent_trace_id(&self.headers).unwrap_or_else(|| {
+                parse_traceparent_trace_id(&self.inner.headers).unwrap_or_else(|| {
                     let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
                     format!("rustnx-{seq:016x}")
                 })
@@ -228,60 +221,63 @@ impl RequestContext {
     }
 
     pub fn cancellation_token(&self) -> &CancellationToken {
-        &self.cancellation_token
+        &self.inner.cancellation_token
     }
 
     pub(crate) fn is_timed_out(&self) -> bool {
-        self.timed_out.load(Ordering::SeqCst)
+        self.inner
+            .timed_out
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
     pub fn method(&self) -> &Method {
-        &self.method
+        &self.inner.method
     }
 
     pub fn uri(&self) -> &Uri {
-        &self.uri
+        &self.inner.uri
     }
 
     pub fn path(&self) -> &str {
-        self.uri.path()
+        self.inner.uri.path()
     }
 
     pub fn query(&self) -> Option<&str> {
-        self.uri.query()
+        self.inner.uri.query()
     }
 
     pub fn param(&self, name: &str) -> Option<&str> {
-        self.params.get(name).map(String::as_str)
+        self.inner.params.get(name).map(String::as_str)
     }
 
     pub fn params(&self) -> &HashMap<String, String> {
-        &self.params
+        &self.inner.params
     }
 
     pub(crate) fn ordered_params(&self) -> &[(String, String)] {
-        &self.ordered_params
+        &self.inner.ordered_params
     }
 
     pub fn header(&self, name: impl AsRef<str>) -> Option<&str> {
-        self.headers
+        self.inner.headers
             .get(name.as_ref())
             .and_then(|value| value.to_str().ok())
     }
 
     pub fn headers(&self) -> &HeaderMap {
-        &self.headers
+        &self.inner.headers
     }
 
     pub fn body(&self) -> &Bytes {
-        &self.body
+        &self.inner.body
     }
 
     pub fn insert_item<T>(&self, key: impl Into<String>, value: T)
     where
         T: Any + Send + Sync + 'static,
     {
-        self.extras
+        self.inner.extras
             .items
             .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
@@ -295,6 +291,7 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .inner
             .extras
             .items
             .get()?
@@ -311,6 +308,7 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .inner
             .extras
             .items
             .get()?
@@ -322,7 +320,7 @@ impl RequestContext {
     }
 
     pub fn contains_item(&self, key: &str) -> bool {
-        let Some(items) = self.extras.items.get() else {
+        let Some(items) = self.inner.extras.items.get() else {
             return false;
         };
         items
@@ -336,7 +334,7 @@ impl RequestContext {
     where
         T: Any + Send + Sync + 'static,
     {
-        self.extras
+        self.inner.extras
             .items
             .get_or_init(|| Mutex::new(RequestItems::default()))
             .lock()
@@ -350,6 +348,7 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .inner
             .extras
             .items
             .get()?
@@ -366,6 +365,7 @@ impl RequestContext {
         T: Any + Send + Sync + 'static,
     {
         let value = self
+            .inner
             .extras
             .items
             .get()?
@@ -380,7 +380,7 @@ impl RequestContext {
     where
         F: FnOnce(&mut WebResponse) + Send + 'static,
     {
-        self.extras
+        self.inner.extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -394,7 +394,7 @@ impl RequestContext {
         F: FnOnce(WebResponse) -> Fut + Send + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
-        self.extras
+        self.inner.extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -410,7 +410,7 @@ impl RequestContext {
         F: FnOnce(RequestContext) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.extras
+        self.inner.extras
             .hooks
             .get_or_init(|| Mutex::new(RequestLifecycleHooks::default()))
             .lock()
@@ -423,7 +423,7 @@ impl RequestContext {
         &self,
         mut response: WebResponse,
     ) -> WebResult<WebResponse> {
-        let Some(hooks_lock) = self.extras.hooks.get() else {
+        let Some(hooks_lock) = self.inner.extras.hooks.get() else {
             return Ok(response);
         };
         let hooks = {
@@ -446,7 +446,7 @@ impl RequestContext {
     }
 
     pub(crate) async fn run_on_completed(&self) {
-        let Some(hooks_lock) = self.extras.hooks.get() else {
+        let Some(hooks_lock) = self.inner.extras.hooks.get() else {
             return;
         };
         let hooks = {
@@ -465,7 +465,7 @@ impl RequestContext {
     where
         T: DeserializeOwned,
     {
-        serde_json::from_slice(&self.body).map_err(|error| WebError::BadRequest(error.to_string()))
+        serde_json::from_slice(&self.inner.body).map_err(|error| WebError::BadRequest(error.to_string()))
     }
 
     pub fn bind_body<T>(&self) -> WebResult<T>
@@ -497,7 +497,7 @@ impl RequestContext {
     }
 
     pub fn services(&self) -> &ServiceProvider {
-        &self.services
+        &self.inner.services
     }
 }
 

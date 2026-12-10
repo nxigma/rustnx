@@ -4,7 +4,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -38,7 +38,7 @@ use crate::group::RouteGroup;
 use crate::logging::{HttpLoggingOptions, http_logging_middleware};
 use crate::metadata::{RouteHandlerBuilder, RouteMetadata};
 use crate::middleware::{
-    Middleware, MiddlewareService, Next, boxed_middleware, compose, service_middleware,
+    Middleware, MiddlewareService, Next, boxed_middleware, service_middleware,
 };
 use crate::problem::{
     ClosureExceptionHandler, ExceptionHandler, ExceptionHandlerOptions, ExceptionHandlerPipeline,
@@ -287,7 +287,7 @@ impl WebApplicationBuilder {
             environment,
             lifetime,
             router: Router::new(),
-            middleware: Vec::new(),
+            middleware: Arc::from(Vec::new()),
             middleware_markers: HashSet::new(),
             startup_checks: HashMap::new(),
             server_options: self.server_options,
@@ -313,7 +313,8 @@ pub struct WebApplication {
     environment: HostEnvironment,
     lifetime: HostApplicationLifetime,
     router: Router,
-    middleware: Vec<Middleware>,
+    /// Shared so each request's pipeline borrows it instead of being rebuilt.
+    middleware: Arc<[Middleware]>,
     middleware_markers: HashSet<TypeId>,
     startup_checks: HashMap<TypeId, StartupCheck>,
     server_options: HttpServerOptions,
@@ -435,12 +436,18 @@ impl WebApplication {
         self.router.endpoints()
     }
 
+    fn push_middleware(&mut self, middleware: Middleware) {
+        let mut chain = self.middleware.to_vec();
+        chain.push(middleware);
+        self.middleware = chain.into();
+    }
+
     pub fn use_middleware<F, Fut>(&mut self, middleware: F) -> &mut Self
     where
         F: Fn(RequestContext, Next) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = WebResult<WebResponse>> + Send + 'static,
     {
-        self.middleware.push(boxed_middleware(middleware));
+        self.push_middleware(boxed_middleware(middleware));
         self
     }
 
@@ -448,26 +455,25 @@ impl WebApplication {
     where
         M: MiddlewareService,
     {
-        self.middleware.push(service_middleware::<M>());
+        self.push_middleware(service_middleware::<M>());
         self
     }
 
     pub fn use_cors(&mut self) -> &mut Self {
         let options = self.cors_options.clone();
-        self.middleware.push(cors_middleware(None, options));
+        self.push_middleware(cors_middleware(None, options));
         self
     }
 
     pub fn use_cors_policy(&mut self, policy_name: impl Into<String>) -> &mut Self {
         let options = self.cors_options.clone();
-        self.middleware
-            .push(cors_middleware(Some(policy_name.into()), options));
+        self.push_middleware(cors_middleware(Some(policy_name.into()), options));
         self
     }
 
     pub fn use_forwarded_headers(&mut self) -> &mut Self {
         let options = self.forwarded_options.clone();
-        self.middleware.push(forwarded_headers_middleware(options));
+        self.push_middleware(forwarded_headers_middleware(options));
         self
     }
 
@@ -476,19 +482,19 @@ impl WebApplication {
     }
 
     pub fn use_http_logging_with(&mut self, options: HttpLoggingOptions) -> &mut Self {
-        self.middleware.push(http_logging_middleware(options));
+        self.push_middleware(http_logging_middleware(options));
         self
     }
 
     pub fn use_rate_limiter(&mut self) -> &mut Self {
         let options = self.rate_limiter_options.clone();
-        self.middleware.push(rate_limiter_middleware(options));
+        self.push_middleware(rate_limiter_middleware(options));
         self
     }
 
     pub fn use_antiforgery(&mut self) -> &mut Self {
         self.mark_middleware::<Antiforgery>();
-        self.middleware.push(antiforgery_middleware());
+        self.push_middleware(antiforgery_middleware());
         self
     }
 
@@ -738,21 +744,32 @@ impl WebApplication {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: std::fmt::Debug,
     {
+        let parent_shutdown = Arc::new(parent_shutdown.clone());
+        self.handle_shared(request, peer_addr, &parent_shutdown)
+            .await
+    }
+
+    /// Request entry point used by the server. `parent_shutdown` is owned by the connection,
+    /// so sharing it with the request touches no state shared between worker threads.
+    async fn handle_shared<B>(
+        &self,
+        request: Request<B>,
+        peer_addr: Option<SocketAddr>,
+        parent_shutdown: &Arc<CancellationToken>,
+    ) -> WebResponse
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Debug,
+    {
         let (parts, body) = request.into_parts();
         let is_head = parts.method == Method::HEAD;
         let (request_token, timed_out) = if self.server_options.request_timeout.is_some() {
             (
-                parent_shutdown.child_token(),
-                Arc::new(AtomicBool::new(false)),
+                Arc::new(parent_shutdown.child_token()),
+                Some(Arc::new(AtomicBool::new(false))),
             )
         } else {
-            static NO_TIMEOUT: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-            (
-                parent_shutdown.clone(),
-                NO_TIMEOUT
-                    .get_or_init(|| Arc::new(AtomicBool::new(false)))
-                    .clone(),
-            )
+            (Arc::clone(parent_shutdown), None)
         };
 
         let preflight_method = (parts.method == Method::OPTIONS)
@@ -843,7 +860,7 @@ impl WebApplication {
             provider,
             endpoint_metadata,
             client_ip,
-            request_token.clone(),
+            request_token,
             timed_out.clone(),
         );
 
@@ -855,22 +872,25 @@ impl WebApplication {
                     await_execution(
                         execution,
                         self.server_options.request_timeout,
-                        &timed_out,
-                        &request_token,
+                        timed_out.as_deref(),
+                        context.cancellation_token(),
                     )
                     .await
                 } else {
-                    let terminal: Handler = Arc::new(move |context| {
-                        let route = route.clone();
-                        Box::pin(dispatch_route(route, context))
-                    });
-                    let pipeline = compose(terminal, &self.middleware);
-                    let execution = futures_catch_unwind(pipeline(context.clone()));
+                    let terminal: Handler = match route {
+                        // Hot path: the route's prebuilt handler, no allocation.
+                        RouteResolution::Found(handler) => handler,
+                        route => Arc::new(move |context| {
+                            Box::pin(dispatch_route(route.clone(), context))
+                        }),
+                    };
+                    let pipeline = Next::chain(Arc::clone(&self.middleware), terminal);
+                    let execution = futures_catch_unwind(pipeline.call(context.clone()));
                     await_execution(
                         execution,
                         self.server_options.request_timeout,
-                        &timed_out,
-                        &request_token,
+                        timed_out.as_deref(),
+                        context.cancellation_token(),
                     )
                     .await
                 }
@@ -1066,7 +1086,7 @@ async fn dispatch_route(route: RouteResolution, context: RequestContext) -> WebR
 async fn await_execution<F>(
     execution: F,
     request_timeout: Option<Duration>,
-    timed_out: &Arc<AtomicBool>,
+    timed_out: Option<&AtomicBool>,
     request_token: &CancellationToken,
 ) -> WebResult<WebResponse>
 where
@@ -1084,7 +1104,9 @@ where
                     }
                 },
                 () = tokio::time::sleep(timeout_duration) => {
-                    timed_out.store(true, Ordering::SeqCst);
+                    if let Some(timed_out) = timed_out {
+                        timed_out.store(true, Ordering::SeqCst);
+                    }
                     request_token.cancel();
                     Err(WebError::Timeout)
                 }
@@ -1124,6 +1146,12 @@ fn set_allow_header(response: &mut WebResponse, allowed: &[&'static str]) {
 fn without_body(mut response: WebResponse) -> WebResponse {
     *response.body_mut() = WebBody::empty();
     response
+}
+
+struct ConnectionState {
+    app: Arc<WebApplication>,
+    shutdown: Arc<CancellationToken>,
+    peer_addr: SocketAddr,
 }
 
 pub struct WebServer {
@@ -1218,16 +1246,21 @@ impl WebServer {
             };
 
             let io = TokioIo::new(stream);
-            let application = self.app.clone();
-            let conn_shutdown = server_shutdown.clone();
+            // Everything a request needs from its connection, behind one per-connection Arc:
+            // per-request clones then never contend with other workers.
+            let connection_state = Arc::new(ConnectionState {
+                app: Arc::clone(&self.app),
+                shutdown: Arc::new(server_shutdown.child_token()),
+                peer_addr,
+            });
 
             let service = service_fn(move |request| {
-                let application = application.clone();
-                let req_shutdown = conn_shutdown.clone();
+                let state = Arc::clone(&connection_state);
                 async move {
                     Ok::<_, std::convert::Infallible>(
-                        application
-                            .handle_with_peer_and_shutdown(request, Some(peer_addr), &req_shutdown)
+                        state
+                            .app
+                            .handle_shared(request, Some(state.peer_addr), &state.shutdown)
                             .await,
                     )
                 }

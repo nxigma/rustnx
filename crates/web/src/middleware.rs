@@ -7,18 +7,52 @@ use crate::error::WebResult;
 use crate::response::WebResponse;
 use crate::router::{BoxFuture, Handler};
 
+/// The rest of a middleware pipeline.
+///
+/// A pipeline is an immutable, shared slice of middleware plus the terminal handler. `Next`
+/// only carries the position in that slice, so building and advancing it allocates nothing.
 #[derive(Clone)]
 pub struct Next {
-    handler: Handler,
+    chain: Option<Arc<[Middleware]>>,
+    index: usize,
+    terminal: Handler,
 }
 
 impl Next {
     pub fn new(handler: Handler) -> Self {
-        Self { handler }
+        Self {
+            chain: None,
+            index: 0,
+            terminal: handler,
+        }
+    }
+
+    pub(crate) fn chain(chain: Arc<[Middleware]>, terminal: Handler) -> Self {
+        Self {
+            chain: Some(chain),
+            index: 0,
+            terminal,
+        }
     }
 
     pub async fn run(&self, context: RequestContext) -> WebResult<WebResponse> {
-        (self.handler)(context).await
+        self.clone().call(context).await
+    }
+
+    /// Invokes the next middleware (or the terminal handler) without an extra boxed wrapper.
+    pub(crate) fn call(self, context: RequestContext) -> BoxFuture {
+        match &self.chain {
+            Some(chain) if self.index < chain.len() => {
+                let middleware = Arc::clone(&chain[self.index]);
+                let next = Self {
+                    chain: self.chain,
+                    index: self.index + 1,
+                    terminal: self.terminal,
+                };
+                middleware(context, next)
+            }
+            _ => (self.terminal)(context),
+        }
     }
 }
 
@@ -48,21 +82,12 @@ where
     })
 }
 
+/// Wraps `handler` in `middleware` (outermost first). Call this once at build time: the
+/// returned handler only clones two `Arc`s per request.
 pub fn compose(handler: Handler, middleware: &[Middleware]) -> Handler {
-    middleware
-        .iter()
-        .rev()
-        .fold(handler, |next_handler, middleware| {
-            let middleware = middleware.clone();
-            let next = Next::new(next_handler);
-
-            let handler: Handler = Arc::new(move |context| {
-                let middleware = middleware.clone();
-                let next = next.clone();
-
-                Box::pin(async move { middleware(context, next).await })
-            });
-
-            handler
-        })
+    if middleware.is_empty() {
+        return handler;
+    }
+    let chain: Arc<[Middleware]> = middleware.into();
+    Arc::new(move |context| Next::chain(Arc::clone(&chain), Arc::clone(&handler)).call(context))
 }
