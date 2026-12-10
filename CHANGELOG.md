@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Experimental per-core serving (`rustnx-web`)**: `HttpServerOptions::per_core_workers` (default `None`) serves connections on N dedicated threads, each with its own single-threaded runtime and `SO_REUSEPORT` listener; a connection never moves between threads. Unix only. Under uniform load with many connections it lowers p99 latency markedly (c=1024: `2.3–4.2x` lower); with CPU spikes inside handlers, a few heavy connections, or few upstream connections (e.g. behind a reverse proxy) the default work-stealing runtime is more predictable. While the server runs, other processes of the same user can bind the same port.
+
+### Changed
+
+- **Breaking (`rustnx-web`)**: `HttpServerOptions` has a new public field, `per_core_workers`; code that builds it with a struct literal must add the field or use `..Default::default()`.
+
 ## [0.9.2] - 2026-12-10
 
 ### Changed

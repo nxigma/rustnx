@@ -72,6 +72,13 @@ pub struct HttpServerOptions {
     /// Maximum number of concurrently open connections. When reached, the server stops
     /// accepting until a connection closes. `None` disables the limit.
     pub max_connections: Option<usize>,
+    /// Serve connections on this many dedicated threads, each running its own
+    /// single-threaded runtime with its own `SO_REUSEPORT` listener. The kernel spreads
+    /// connections across the listeners and a connection never moves between threads.
+    ///
+    /// `None` (the default) serves on the caller's runtime. Experimental, Unix only.
+    /// Other processes of the same user can bind the same port while it is in use.
+    pub per_core_workers: Option<usize>,
 }
 
 impl Default for HttpServerOptions {
@@ -83,6 +90,7 @@ impl Default for HttpServerOptions {
             header_read_timeout: Some(DEFAULT_HEADER_READ_TIMEOUT),
             body_read_timeout: Some(DEFAULT_BODY_READ_TIMEOUT),
             max_connections: Some(DEFAULT_MAX_CONNECTIONS),
+            per_core_workers: None,
         }
     }
 }
@@ -697,7 +705,12 @@ impl WebApplication {
 
     pub async fn bind(self, addr: impl Into<SocketAddr>) -> WebResult<WebServer> {
         let addr = addr.into();
-        let listener = TcpListener::bind(addr).await.map_err(|error| {
+        let listener = if self.server_options.per_core_workers.is_some() {
+            bind_reuse_port(addr)
+        } else {
+            TcpListener::bind(addr).await
+        }
+        .map_err(|error| {
             WebError::Io(std::io::Error::new(
                 error.kind(),
                 format!("failed to bind {addr}: {error}"),
@@ -1190,123 +1203,232 @@ impl WebServer {
     pub async fn run_with_shutdown(self, shutdown: CancellationToken) -> WebResult<()> {
         self.app.start_host().await?;
 
-        let drain_timeout = self.app.server_options.shutdown_drain_timeout;
-        let graceful = GracefulShutdown::new();
-        let app_stopping = self.app.lifetime().application_stopping().clone();
-        let server_shutdown = shutdown.child_token();
-        let mut connections = JoinSet::new();
-
-        let connection_limit = self
-            .app
+        let app = self.app;
+        // One limit for the whole server, shared by every worker.
+        let connection_limit = app
             .server_options
             .max_connections
             .map(|limit| Arc::new(Semaphore::new(limit.max(1))));
-        let header_read_timeout = self.app.server_options.header_read_timeout;
 
-        loop {
-            while connections.try_join_next().is_some() {}
-
-            let accept = async {
-                let permit = match &connection_limit {
-                    Some(limit) => Some(
-                        Arc::clone(limit)
-                            .acquire_owned()
-                            .await
-                            .expect("connection limit semaphore is never closed"),
-                    ),
-                    None => None,
-                };
-                (self.listener.accept().await, permit)
-            };
-
-            let (accepted, permit) = tokio::select! {
-                _ = shutdown.cancelled() => break,
-                _ = app_stopping.cancelled() => break,
-                result = accept => result,
-            };
-
-            let (stream, peer_addr) = match accepted {
-                Ok(accepted) => accepted,
-                Err(error) if is_connection_error(&error) => continue,
-                Err(error) => {
-                    // Typically EMFILE/ENFILE/ENOBUFS. Keep serving: back off and retry
-                    // instead of tearing the server down without a graceful shutdown.
-                    tracing::error!(%error, "failed to accept connection; retrying");
-                    drop(permit);
-                    let stop = tokio::select! {
-                        _ = shutdown.cancelled() => true,
-                        _ = app_stopping.cancelled() => true,
-                        () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => false,
-                    };
-                    if stop {
-                        break;
-                    }
-                    continue;
-                }
-            };
-
-            let io = TokioIo::new(stream);
-            // Everything a request needs from its connection, behind one per-connection Arc:
-            // per-request clones then never contend with other workers.
-            let connection_state = Arc::new(ConnectionState {
-                app: Arc::clone(&self.app),
-                shutdown: Arc::new(server_shutdown.child_token()),
-                peer_addr,
-            });
-
-            let service = service_fn(move |request| {
-                let state = Arc::clone(&connection_state);
-                async move {
-                    Ok::<_, std::convert::Infallible>(
-                        state
-                            .app
-                            .handle_shared(request, Some(state.peer_addr), &state.shutdown)
-                            .await,
-                    )
-                }
-            });
-
-            let mut builder = http1::Builder::new();
-            // hyper only enforces `header_read_timeout` when a timer is configured.
-            builder
-                .timer(TokioTimer::new())
-                .header_read_timeout(header_read_timeout);
-            let connection = builder.serve_connection(io, service);
-            let connection = graceful.watch(connection);
-
-            connections.spawn(async move {
-                if let Err(error) = connection.await {
-                    tracing::debug!(%error, %peer_addr, "connection closed with error");
-                }
-                drop(permit);
-            });
-        }
-
-        drop(self.listener);
-        server_shutdown.cancel();
-
-        let timed_out = match drain_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, graceful.shutdown())
+        let serve_result = match app.server_options.per_core_workers {
+            Some(workers) => {
+                serve_per_core(
+                    &app,
+                    self.listener,
+                    self.local_addr,
+                    workers.max(1),
+                    &shutdown,
+                    connection_limit,
+                )
                 .await
-                .is_err(),
+            }
             None => {
-                graceful.shutdown().await;
-                false
+                serve_listener(Arc::clone(&app), self.listener, shutdown, connection_limit).await;
+                Ok(())
             }
         };
 
-        if timed_out {
-            tracing::warn!(
-                "graceful shutdown drain timeout elapsed; aborting remaining connections"
-            );
-            connections.abort_all();
-        }
-        while connections.join_next().await.is_some() {}
-
-        let stop_res = self.app.stop_host().await;
-        if let Some(fatal) = self.app.lifetime().take_fatal_error() {
+        let stop_res = app.stop_host().await;
+        serve_result?;
+        if let Some(fatal) = app.lifetime().take_fatal_error() {
             return Err(WebError::Service(fatal));
         }
         stop_res
     }
+}
+
+/// Binds a listener with `SO_REUSEPORT`, so further listeners can share the address.
+fn bind_reuse_port(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    #[cfg(unix)]
+    socket.set_reuseport(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)
+}
+
+/// Runs `workers` threads, each with a current-thread runtime and its own listener on
+/// `local_addr`. Returns once every worker has drained its connections.
+async fn serve_per_core(
+    app: &Arc<WebApplication>,
+    first_listener: TcpListener,
+    local_addr: SocketAddr,
+    workers: usize,
+    shutdown: &CancellationToken,
+    connection_limit: Option<Arc<Semaphore>>,
+) -> WebResult<()> {
+    if !cfg!(unix) {
+        return Err(WebError::Internal(
+            "per_core_workers requires SO_REUSEPORT (Unix only)".to_string(),
+        ));
+    }
+
+    // Stops the other workers if one of them fails to start.
+    let workers_shutdown = shutdown.child_token();
+
+    let mut listeners = vec![first_listener.into_std()?];
+    for _ in 1..workers {
+        listeners.push(bind_reuse_port(local_addr)?.into_std()?);
+    }
+
+    let mut finished = Vec::with_capacity(workers);
+    for (index, listener) in listeners.into_iter().enumerate() {
+        let (done, finished_rx) = tokio::sync::oneshot::channel::<std::io::Result<()>>();
+        let app = Arc::clone(app);
+        let worker_shutdown = workers_shutdown.clone();
+        let connection_limit = connection_limit.clone();
+
+        std::thread::Builder::new()
+            .name(format!("rustnx-http-{index}"))
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .and_then(|runtime| {
+                        runtime.block_on(async move {
+                            let listener = TcpListener::from_std(listener)?;
+                            serve_listener(app, listener, worker_shutdown, connection_limit).await;
+                            Ok(())
+                        })
+                    });
+                let _ = done.send(result);
+            })?;
+        finished.push(finished_rx);
+    }
+
+    let mut first_error = None;
+    for finished_rx in finished {
+        let result = finished_rx
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("server worker thread panicked")));
+        if let Err(error) = result {
+            tracing::error!(%error, "server worker failed");
+            workers_shutdown.cancel();
+            first_error.get_or_insert(error);
+        }
+    }
+
+    match first_error {
+        Some(error) => Err(WebError::Io(error)),
+        None => Ok(()),
+    }
+}
+
+/// Accepts and serves connections from `listener` on the current runtime until `shutdown`
+/// or the application stops, then drains its connections.
+async fn serve_listener(
+    app: Arc<WebApplication>,
+    listener: TcpListener,
+    shutdown: CancellationToken,
+    connection_limit: Option<Arc<Semaphore>>,
+) {
+    let drain_timeout = app.server_options.shutdown_drain_timeout;
+    let graceful = GracefulShutdown::new();
+    let app_stopping = app.lifetime().application_stopping().clone();
+    let server_shutdown = shutdown.child_token();
+    let mut connections = JoinSet::new();
+
+    let header_read_timeout = app.server_options.header_read_timeout;
+
+    loop {
+        while connections.try_join_next().is_some() {}
+
+        let accept = async {
+            let permit = match &connection_limit {
+                Some(limit) => Some(
+                    Arc::clone(limit)
+                        .acquire_owned()
+                        .await
+                        .expect("connection limit semaphore is never closed"),
+                ),
+                None => None,
+            };
+            (listener.accept().await, permit)
+        };
+
+        let (accepted, permit) = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = app_stopping.cancelled() => break,
+            result = accept => result,
+        };
+
+        let (stream, peer_addr) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) if is_connection_error(&error) => continue,
+            Err(error) => {
+                // Typically EMFILE/ENFILE/ENOBUFS. Keep serving: back off and retry
+                // instead of tearing the server down without a graceful shutdown.
+                tracing::error!(%error, "failed to accept connection; retrying");
+                drop(permit);
+                let stop = tokio::select! {
+                    _ = shutdown.cancelled() => true,
+                    _ = app_stopping.cancelled() => true,
+                    () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => false,
+                };
+                if stop {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let io = TokioIo::new(stream);
+        // Everything a request needs from its connection, behind one per-connection Arc:
+        // per-request clones then never contend with other workers.
+        let connection_state = Arc::new(ConnectionState {
+            app: Arc::clone(&app),
+            shutdown: Arc::new(server_shutdown.child_token()),
+            peer_addr,
+        });
+
+        let service = service_fn(move |request| {
+            let state = Arc::clone(&connection_state);
+            async move {
+                Ok::<_, std::convert::Infallible>(
+                    state
+                        .app
+                        .handle_shared(request, Some(state.peer_addr), &state.shutdown)
+                        .await,
+                )
+            }
+        });
+
+        let mut builder = http1::Builder::new();
+        // hyper only enforces `header_read_timeout` when a timer is configured.
+        builder
+            .timer(TokioTimer::new())
+            .header_read_timeout(header_read_timeout);
+        let connection = builder.serve_connection(io, service);
+        let connection = graceful.watch(connection);
+
+        connections.spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, %peer_addr, "connection closed with error");
+            }
+            drop(permit);
+        });
+    }
+
+    drop(listener);
+    server_shutdown.cancel();
+
+    let timed_out = match drain_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, graceful.shutdown())
+            .await
+            .is_err(),
+        None => {
+            graceful.shutdown().await;
+            false
+        }
+    };
+
+    if timed_out {
+        tracing::warn!("graceful shutdown drain timeout elapsed; aborting remaining connections");
+        connections.abort_all();
+    }
+    while connections.join_next().await.is_some() {}
 }
