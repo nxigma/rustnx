@@ -26,6 +26,9 @@ pub use rustnx_resilience as resilience;
 #[cfg(feature = "telemetry")]
 pub use rustnx_telemetry as telemetry;
 
+#[cfg(feature = "http")]
+pub use rustnx_http as http;
+
 /// Commonly used types and extension traits across enabled RustNX modules.
 pub mod prelude {
     pub use crate::hosting::{
@@ -76,6 +79,11 @@ pub mod prelude {
         CircuitState, RateLimitCancelled, ResilienceContext, ResilienceError, ResiliencePipeline,
         ResilienceRegistry, ResilienceServiceCollectionExt, RetryOptions, TokenBucketRateLimiter,
         TokenBucketRateLimiterOptions,
+    };
+
+    #[cfg(feature = "http")]
+    pub use crate::http::{
+        HttpClient, HttpClientError, HttpClientOptions, HttpClientServiceCollectionExt, Transport,
     };
 
     #[cfg(feature = "telemetry")]

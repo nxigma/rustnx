@@ -135,6 +135,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [CORS](./docs/cors.md)
 - [Forwarded Headers](./docs/forwarded-headers.md)
 - [Rate Limiting](./docs/rate-limiting.md)
+- [HTTP Client](./docs/http-client.md)
 - [Endpoint Filters](./docs/endpoint-filters.md)
 - [Responses](./docs/responses.md)
 - [Exception Handling & Problem Details](./docs/exception-handling.md)
