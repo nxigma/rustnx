@@ -6,8 +6,8 @@ RustNX is pre-1.0. Security fixes are released for the latest minor version only
 
 | Version | Supported |
 | ------- | --------- |
-| 0.5.x   | Yes       |
-| < 0.5   | No        |
+| 0.10.x  | Yes       |
+| < 0.10  | No        |
 
 ## Reporting a Vulnerability
 

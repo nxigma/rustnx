@@ -55,6 +55,7 @@ builder.configure_server(|opts| {
     opts.header_read_timeout = Some(Duration::from_secs(30)); // Default: 30s, slowloris protection
     opts.body_read_timeout = Some(Duration::from_secs(30)); // Default: 30s -> 408 Request Timeout
     opts.max_connections = Some(10_000); // Default: 10 000 concurrent connections
+    opts.per_core_workers = Some(4); // Experimental, Unix only: N dedicated worker threads
 });
 ```
 
@@ -64,6 +65,7 @@ builder.configure_server(|opts| {
 - **`header_read_timeout`**: Maximum time to receive the request line and headers. Slow or stalled clients are disconnected. `None` disables it.
 - **`body_read_timeout`**: Maximum time to receive the full request body. On expiry the server returns `408 Request Timeout` with `Connection: close`. `None` disables it.
 - **`max_connections`**: Maximum concurrently open connections. When reached, the server stops accepting until a connection closes (pending clients wait in the OS backlog). `None` disables it.
+- **`per_core_workers`** (experimental, Unix only): serves connections on N dedicated threads, each with its own single-threaded runtime and `SO_REUSEPORT` listener; a connection never moves between threads. `None` (default) serves on the caller's shared runtime. While the server runs, other processes of the same user can bind the same port.
 - Transient `accept()` failures (for example `EMFILE` when file descriptors run out) are logged and retried after a short backoff; they never stop the server.
 - `run()` shuts down gracefully on `SIGINT` and `SIGTERM` (Ctrl+C on non-Unix platforms).
 - Long-lived SSE or streaming handlers should stop when `cancellation_token()` is cancelled; otherwise graceful drain can wait until `shutdown_drain_timeout` expires. SSE responses can chain `.with_cancellation(context.cancellation_token().clone())` to stop automatically.

@@ -85,6 +85,8 @@ with_trace_context(TraceContext::root(), async {
 }).await?;
 ```
 
+`current_trace_context()` returns the context active on the current task; `TraceContext::root()` starts a new trace and `TraceContext::child()` continues an existing one with a fresh span id.
+
 The `http.client` span records `method`, `url`, `status`, `trace_id`,
 `span_id`, and `parent_span_id`, so it appears in the telemetry waterfall.
 `url` is `scheme://host[:port]/path`: userinfo and the query string are left

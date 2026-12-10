@@ -29,6 +29,7 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 ### What's Implemented
 
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton` (`add_singleton_instance` alias), `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with configurable restart supervision (`BackgroundServiceOptions`, `RestartPolicy`, exponential backoff), startup/per-service shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and deterministic reverse-order `AsyncDispose`.
+- **HTTP Client (`rustnx::http`)**: Built-in HTTP/1.1 client (`HttpClient`, hyper + rustls with TLS on by default) with buffered requests/responses, per-attempt and connect timeouts, bounded response bodies, automatic W3C `traceparent` propagation, `ResiliencePipeline` integration (retry, circuit breaker, per-key token bucket), a pluggable `Transport`, and `add_http_client` DI registration.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, bind address diagnostics, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), stateless HMAC-SHA256 antiforgery (`Antiforgery`, `AntiforgeryFilter`, `use_antiforgery`, `require_antiforgery` / `ignore_antiforgery`, `__Host-` HTTPS cookies, `X-CSRF-Token` header & `application/x-www-form-urlencoded` `__RequestVerificationToken` extraction, session binding & rotation), RFC 9457 Problem Details, `Results::bytes` / `stream_with_headers`, Server-Sent Events (`Results::sse*`, keep-alive, cancellation), static file serving (`map_static`), and embedded assets (`map_assets`, `map_fallback_to_file`, optional `rust-embed` / `include-dir`).
 - **Authentication & Authorization (`rustnx::auth`)**: `ClaimsPrincipal`, `FromUser`, JWT Bearer (`validate_exp`, `validate_nbf`, >= 32-byte HS256 secret enforcement), API Key (`constant_time_eq`), policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
 - **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
@@ -39,9 +40,9 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.9` → `0.10`)
-may contain breaking changes, while patch releases (`0.9.1` → `0.9.2`) stay compatible: depend
-on `rustnx = "0.9"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.10` → `0.11`)
+may contain breaking changes, while patch releases (`0.10.1` → `0.10.2`) stay compatible: depend
+on `rustnx = "0.10"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
@@ -52,9 +53,10 @@ regression tests (see `crates/web/tests/security_regressions.rs`).
 
 | Crate | Path | Purpose |
 | --- | --- | --- |
-| `rustnx` | [`crates/rustnx`](./crates/rustnx) | Main crate (`rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`) |
+| `rustnx` | [`crates/rustnx`](./crates/rustnx) | Main crate (`rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`) |
 | `rustnx-hosting` | [`crates/hosting`](./crates/hosting) | DI container, configuration, options, and host lifecycle |
 | `rustnx-web` | [`crates/web`](./crates/web) | HTTP server, routing, extractors, middleware, and Problem Details |
+| `rustnx-http` | [`crates/http`](./crates/http) | Built-in HTTP/1 client with tracing, resilience pipelines, and optional TLS |
 | `rustnx-auth` | [`crates/auth`](./crates/auth) | JWT Bearer, API Key, and policy/role authorization |
 | `rustnx-openapi` | [`crates/openapi`](./crates/openapi) | OpenAPI 3.1 document generation, `$ref` components, and export |
 | `rustnx-data` | [`crates/data`](./crates/data) | `DbContext`, `DbSet`, change tracking, and migrations |

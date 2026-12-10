@@ -75,7 +75,7 @@ Enable the facade feature and add the `rust-embed` derive crate:
 ```toml
 [dependencies]
 rust-embed = "8"
-rustnx = { version = "0.6.2", features = ["web", "rust-embed"] }
+rustnx = { version = "0.10", features = ["web", "rust-embed"] }
 ```
 
 ```rust
@@ -96,7 +96,7 @@ Enable the facade feature and add `include_dir`:
 ```toml
 [dependencies]
 include_dir = "0.7"
-rustnx = { version = "0.6.2", features = ["web", "include-dir"] }
+rustnx = { version = "0.10", features = ["web", "include-dir"] }
 ```
 
 ```rust

@@ -23,7 +23,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 })?;
 ```
 
-`DbPool` is registered as `Singleton` and `DbContext` is registered as `Scoped` (one unit-of-work + `ChangeTracker` per HTTP request).
+`DbPool` is registered as `Singleton` and `DbContext` is registered as `Scoped` (one unit-of-work + `ChangeTracker` per HTTP request). `DbContextOptions::default()` uses `max_connections = 10` and `min_connections = 1`; tune them in `add_db_context(|options| options.max_connections = 20)`. Unshared in-memory SQLite always gets a single connection.
 
 ### SQLite pragmas
 

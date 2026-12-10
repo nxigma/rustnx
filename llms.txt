@@ -1,15 +1,15 @@
 # RustNX
 
-> RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, JWT/API-key authentication, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
+> RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, JWT/API-key authentication, a built-in HTTP client with resilience pipelines, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
 
-RustNX v0.6.2 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, prelude}`.
+RustNX v0.10.0 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
 
 ```toml
 [dependencies]
-rustnx = { version = "0.6.2", features = ["web"] }
+rustnx = { version = "0.10", features = ["web"] }
 ```
 
-Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `full`.
+Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `resilience`, `telemetry`, `http`, `full`.
 
 ## Start Here
 
@@ -39,6 +39,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 - [CORS](docs/cors.md): Origin/policy validation and preflight handling.
 - [Forwarded Headers](docs/forwarded-headers.md): Trusted proxy handling for scheme/host/client IP.
 - [Rate Limiting](docs/rate-limiting.md): Bounded rate limiting with IPv6 `/64` partitioning.
+- [HTTP Client](docs/http-client.md): Built-in HTTP/1.1 client with tracing, resilience pipelines, and TLS.
 
 ## Auth, Data & Operations
 
@@ -70,12 +71,15 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 - [`rustnx-data-build`](crates/data-build): Compile-time migration discovery and codegen for `build.rs`.
 - [`rustnx-openapi`](crates/openapi): OpenAPI 3.1 document generation, components, export, Scalar UI.
 - [`rustnx-health-checks`](crates/health-checks): Health check aggregation, tags, timeouts, endpoint mapping.
+- [`rustnx-resilience`](crates/resilience): Polly-modeled retry, rate limiter, circuit breaker, timeout, and fallback pipelines.
+- [`rustnx-telemetry`](crates/telemetry): W3C `traceparent`, Prometheus `/metrics`, and live SSE span streaming.
+- [`rustnx-http`](crates/http): Built-in HTTP/1 client with tracing, resilience pipelines, and optional TLS.
 - [`rustnx-core`](crates/core): Cargo workspace discovery, `petgraph` DAG, `Cargo.toml` helpers.
 - [`rustnx-cli`](apps/cli): `rustnx` CLI binary.
 
 ## For Coding Agents
 
-- Read [SKILL.md](SKILL.md) before changing application code; consult the specific doc in `docs/` before using an API.
+- Read [skills/rustnx/SKILL.md](skills/rustnx/SKILL.md) before changing application code; consult the specific doc in `docs/` before using an API.
 - Build with `cargo build --workspace`; test with `cargo test --workspace`; lint with `cargo clippy --workspace --all-targets -- -D warnings`; format with `cargo fmt --all`.
 - Rust edition is 2024 and the MSRV is 1.88. Prefer existing patterns and public APIs; do not invent methods or types.
 - When changing behavior, update the matching `docs/*.md` page and `CHANGELOG.md`.
