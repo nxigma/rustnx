@@ -5,12 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.9.2] - Unreleased
+## [0.9.2] - 2026-12-10
 
 ### Changed
 
 - **Performance (`rustnx-web`)**: Remove per-request rebuilds and cross-worker contention in the request path. Endpoint handlers and middleware chains are built once at registration; route metadata is shared instead of deep-cloned; `Next` indexes a shared middleware slice; `RequestContext` lives behind a single `Arc`, so clones no longer copy the `HeaderMap`; each connection gets its own child `CancellationToken`, so requests no longer lock the server-wide token. Paired CPU/request vs `0.9.1`: `-13%` (post_json) to `-20%` (middleware_5); dhat: `12 -> 7` allocations/request on `GET /plaintext`. Raw HTTP responses are byte-identical to `0.9.1` for success and error paths.
 - **Behavior (`rustnx-web`)**: Without a `request_timeout`, the `CancellationToken` a handler receives is now scoped to its connection instead of being a clone of the server-wide shutdown token. Cancelling it in a handler no longer cancels the whole server's shutdown token; server shutdown still cancels every connection's token.
+- Bumped the workspace and internal crate versions to `0.9.2`.
 
 ## [0.9.1] - 2026-12-09
 
