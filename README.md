@@ -83,7 +83,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.9", features = ["web"] }
+rustnx = { version = "0.10", features = ["web"] }
 ```
 
 ```rust

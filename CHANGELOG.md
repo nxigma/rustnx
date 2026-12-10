@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-11
 
 ### Added
 
@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking (`rustnx-openapi`)**: `ScalarOptions` builder methods (`with_title`, `with_theme`, `with_openapi_url`, `with_custom_css`, `with_cdn_url`, `with_configuration`) take `&mut self` and return `&mut Self`, like `OpenApiOptions` and `AntiforgeryOptions`, so they chain inside `map_scalar_with("/docs", |o| { o.with_title("API"); })`. Chains on an owned value (`ScalarOptions::new().with_title(..)`) no longer compile; bind it first (`let mut o = ScalarOptions::new(); o.with_title(..);`).
 - **Breaking (all crates)**: the minimum supported Rust version is now 1.88 (was declared as 1.85, but the code already used let chains and the `time` dependency already required 1.88). CI checks it with a 1.88 toolchain and now runs clippy and tests with `--all-features`, which also builds feature-gated tests.
 - **Behavior (`rustnx-data`)**: `DbContextOptions::default()` now has `max_connections = 10`, the value `DbContextOptions::new` already used for real databases (it was `1`). Options built from `Default`, including `add_db_context_from_configuration` without a `MaxConnections` key, now get a pool of 10. Unshared in-memory SQLite still uses a single connection.
+- Bumped the workspace and internal crate versions to `0.10.0`. Paired CPU/request vs `0.9.2` (8 interleaved blocks, c=256): unchanged within noise on GET scenarios (`-0.1%…+1.2%`), `-5.9%` on `post_json`; raw HTTP responses are identical to `0.9.2` (22/22).
 
 ## [0.9.2] - 2026-12-10
 

@@ -22,9 +22,9 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["client
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "aws-lc-rs", "tls12", "webpki-tokio"], optional = true }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 httpdate = "1.0.3"
-rustnx-hosting = { version = "0.9.2", path = "../hosting" }
-rustnx-resilience = { version = "0.9.2", path = "../resilience" }
-rustnx-telemetry = { version = "0.9.2", path = "../telemetry" }
+rustnx-hosting = { version = "0.10.0", path = "../hosting" }
+rustnx-resilience = { version = "0.10.0", path = "../resilience" }
+rustnx-telemetry = { version = "0.10.0", path = "../telemetry" }
 tokio = { version = "1.54.1", features = ["time"] }
 tracing = "0.1.44"
 
