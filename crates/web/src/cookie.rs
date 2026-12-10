@@ -24,6 +24,7 @@ impl SameSite {
 
 /// Attributes for formatting a `Set-Cookie` header.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CookieOptions {
     pub path: String,
     pub domain: Option<String>,

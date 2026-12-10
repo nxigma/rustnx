@@ -14,6 +14,7 @@ use crate::registry::{
 
 /// Configuration options for generating OpenAPI 3.1 documents.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct OpenApiOptions {
     pub info: OpenApiInfo,
     pub json_schema_dialect: Option<String>,

@@ -15,6 +15,7 @@ pub const DEFAULT_SCALAR_CDN_URL: &str = "https://cdn.jsdelivr.net/npm/@scalar/a
 
 /// Configuration options for serving the Scalar API Reference UI.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ScalarOptions {
     pub openapi_url: String,
     pub title: String,

@@ -84,12 +84,13 @@ impl Migration for CreateOrdersTable {
 }
 
 async fn setup_sqlite_pool() -> DbPool {
-    let opts = DbContextOptions {
-        connection_string: "sqlite::memory:".to_string(),
-        max_connections: 1,
-        min_connections: 1,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    let opts = {
+        let mut options = DbContextOptions::default();
+        options.connection_string = "sqlite::memory:".to_string();
+        options.max_connections = 1;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options
     };
     DbPool::connect(&opts).await.unwrap()
 }
@@ -205,12 +206,13 @@ async fn save_changes_rolls_back_transaction_on_error() {
 #[tokio::test]
 async fn web_application_resolves_scoped_db_context_and_health_check() {
     let mut builder = WebApplication::builder();
-    builder.services().add_db_context(DbContextOptions {
-        connection_string: "sqlite::memory:".to_string(),
-        max_connections: 1,
-        min_connections: 1,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    builder.services().add_db_context({
+        let mut options = DbContextOptions::default();
+        options.connection_string = "sqlite::memory:".to_string();
+        options.max_connections = 1;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options
     });
     builder
         .services()
@@ -418,12 +420,13 @@ async fn query_tracking_behavior_no_tracking_disables_default_tracking_and_as_tr
 async fn di_applies_db_context_options_query_tracking_behavior() {
     let mut builder = WebApplication::builder();
     builder.services().add_db_context(
-        DbContextOptions {
-            connection_string: "sqlite::memory:".to_string(),
-            max_connections: 1,
-            min_connections: 1,
-            acquire_timeout_secs: 5,
-            ..Default::default()
+        {
+            let mut options = DbContextOptions::default();
+            options.connection_string = "sqlite::memory:".to_string();
+            options.max_connections = 1;
+            options.min_connections = 1;
+            options.acquire_timeout_secs = 5;
+            options
         }
         .with_query_tracking_behavior(QueryTrackingBehavior::NoTracking),
     );
@@ -708,12 +711,13 @@ async fn unit_of_work_new_commits_independently_when_outer_rolls_back() {
     let db_path = dir.join("uow.db");
     let conn = format!("sqlite://{}?mode=rwc", db_path.display());
 
-    let pool = DbPool::connect(&DbContextOptions {
-        connection_string: conn,
-        max_connections: 4,
-        min_connections: 1,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    let pool = DbPool::connect(&{
+        let mut options = DbContextOptions::default();
+        options.connection_string = conn;
+        options.max_connections = 4;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options
     })
     .await
     .unwrap();
@@ -989,12 +993,13 @@ async fn migrator_serializes_concurrent_replicas_with_lock() {
     std::fs::create_dir_all(&dir).unwrap();
     let conn = format!("sqlite://{}?mode=rwc", dir.join("mig.db").display());
 
-    let opts = DbContextOptions {
-        connection_string: conn,
-        max_connections: 4,
-        min_connections: 1,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    let opts = {
+        let mut options = DbContextOptions::default();
+        options.connection_string = conn;
+        options.max_connections = 4;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options
     };
     let pool_a = DbPool::connect(&opts).await.unwrap();
     let pool_b = DbPool::connect(&opts).await.unwrap();
@@ -1040,12 +1045,13 @@ async fn migrator_returns_timeout_error_when_migration_lock_is_held() {
     std::fs::create_dir_all(&dir).unwrap();
     let conn = format!("sqlite://{}?mode=rwc", dir.join("lock.db").display());
 
-    let opts = DbContextOptions {
-        connection_string: conn,
-        max_connections: 1,
-        min_connections: 1,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    let opts = {
+        let mut options = DbContextOptions::default();
+        options.connection_string = conn;
+        options.max_connections = 1;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options
     };
     let pool1 = DbPool::connect(&opts).await.unwrap();
     let pool2 = DbPool::connect(&opts).await.unwrap();
@@ -1598,12 +1604,13 @@ async fn default_sqlite_memory_pool_shares_single_database_even_when_max_connect
 
     // Even when a caller explicitly sets max_connections: 10 / min_connections: 2 on unshared `sqlite::memory:`,
     // DbPool clamps to 1 persistent connection so concurrent queries see the same in-memory DB.
-    let multi_opts = DbContextOptions {
-        connection_string: "sqlite::memory:".to_string(),
-        max_connections: 10,
-        min_connections: 2,
-        acquire_timeout_secs: 5,
-        ..Default::default()
+    let multi_opts = {
+        let mut options = DbContextOptions::default();
+        options.connection_string = "sqlite::memory:".to_string();
+        options.max_connections = 10;
+        options.min_connections = 2;
+        options.acquire_timeout_secs = 5;
+        options
     };
     let pool_clamped = DbPool::connect(&multi_opts).await.unwrap();
     Migrator::new(pool_clamped.clone(), vec![Box::new(CreateOrdersTable)])

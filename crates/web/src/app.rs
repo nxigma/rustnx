@@ -58,6 +58,7 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 10_000;
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HttpServerOptions {
     pub max_body_size_bytes: usize,
     pub request_timeout: Option<Duration>,

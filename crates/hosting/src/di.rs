@@ -90,8 +90,18 @@ pub enum ServiceLifetime {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct ServiceProviderOptions {
     pub validate_on_build: bool,
+}
+
+impl ServiceProviderOptions {
+    /// Sets [`Self::validate_on_build`]: construct singletons and check the dependency graph
+    /// (including captive dependencies) when the provider is built.
+    pub fn with_validate_on_build(mut self, validate_on_build: bool) -> Self {
+        self.validate_on_build = validate_on_build;
+        self
+    }
 }
 
 /// Groups cohesive service registrations into a reusable module.

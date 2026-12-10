@@ -56,11 +56,12 @@ async fn web_application_integrates_configuration_environment_and_options() {
     )
     .unwrap();
 
-    let mut builder = WebApplication::builder_with_settings(HostApplicationBuilderSettings {
-        args: vec!["--Greeting:message=hello from cli".to_string()],
-        environment_name: Some("Development".to_string()),
-        content_root_path: Some(dir.path().to_path_buf()),
-        ..Default::default()
+    let mut builder = WebApplication::builder_with_settings({
+        let mut settings = HostApplicationBuilderSettings::default();
+        settings.args = vec!["--Greeting:message=hello from cli".to_string()];
+        settings.environment_name = Some("Development".to_string());
+        settings.content_root_path = Some(dir.path().to_path_buf());
+        settings
     });
 
     assert!(builder.environment().is_development());

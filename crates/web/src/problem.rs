@@ -137,6 +137,7 @@ impl ProblemDetailsOptions {
 }
 
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ExceptionHandlerOptions {
     pub include_details: bool,
 }

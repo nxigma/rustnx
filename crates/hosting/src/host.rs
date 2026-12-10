@@ -88,6 +88,7 @@ pub enum RestartExhaustedBehavior {
 
 /// Restart backoff and retry budget for a [`BackgroundService`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BackoffOptions {
     /// Delay before the first restart.
     pub initial: Duration,
@@ -121,6 +122,7 @@ impl Default for BackoffOptions {
 
 /// Supervision policy for a [`BackgroundService`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct BackgroundServiceOptions {
     /// Behavior for an `Err` or panic when a restart will not be attempted.
     pub on_error: BackgroundServiceExceptionBehavior,
@@ -172,6 +174,7 @@ impl BackgroundServiceOptions {
 
 /// Options controlling [`Host`] lifecycle behavior.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HostOptions {
     /// Maximum duration to wait for all hosted services to start (`None` disables the limit).
     ///
@@ -625,6 +628,7 @@ where
 
 /// Options for initializing [`HostApplicationBuilder`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct HostApplicationBuilderSettings {
     /// Command-line arguments to load into configuration.
     pub args: Vec<String>,

@@ -11,19 +11,15 @@ use rustnx::web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, Slidi
 let mut builder = WebApplication::builder();
 builder.add_rate_limiter(|rl| {
     rl.set_default_policy(
-        RateLimitPolicy::new(FixedWindowLimiter::new(FixedWindowOptions {
-            permit_limit: 100,
-            window: Duration::from_secs(60),
-        }))
+        RateLimitPolicy::new(FixedWindowLimiter::new(FixedWindowOptions::new(
+            100,
+            Duration::from_secs(60),
+        )))
         .with_partition_key(|ctx| ctx.header("x-api-key").unwrap_or("anon").to_string()),
     );
     rl.add_sliding_window_limiter(
         "Strict",
-        SlidingWindowOptions {
-            permit_limit: 10,
-            window: Duration::from_secs(60),
-            segments_per_window: 6,
-        },
+        SlidingWindowOptions::new(10, Duration::from_secs(60), 6),
     );
 });
 

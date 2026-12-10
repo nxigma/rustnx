@@ -11,9 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Experimental per-core serving (`rustnx-web`)**: `HttpServerOptions::per_core_workers` (default `None`) serves connections on N dedicated threads, each with its own single-threaded runtime and `SO_REUSEPORT` listener; a connection never moves between threads. Unix only. Under uniform load with many connections it lowers p99 latency markedly (c=1024: `2.3–4.2x` lower); with CPU spikes inside handlers, a few heavy connections, or few upstream connections (e.g. behind a reverse proxy) the default work-stealing runtime is more predictable. While the server runs, other processes of the same user can bind the same port.
 
+- Constructors for options types that have no `Default`: `FixedWindowOptions::new`, `SlidingWindowOptions::new`, `TokenBucketOptions::new`, `ConcurrencyOptions::new` (`rustnx-web`), `CreateProjectOptions::new` / `with_workspace_root` (`rustnx-core`), and `JwtBearerOptions::new(decoding_key, algorithm)` (`rustnx-auth`) for keys other than an HS256 secret. `ServiceProviderOptions::with_validate_on_build` (`rustnx-hosting`).
+
 ### Changed
 
-- **Breaking (`rustnx-web`)**: `HttpServerOptions` has a new public field, `per_core_workers`; code that builds it with a struct literal must add the field or use `..Default::default()`.
+- **Breaking (all crates)**: the public options and settings structs are now `#[non_exhaustive]`, so new fields can be added in minor releases without breaking code. Code outside RustNX can no longer build them with a struct literal, including `..Default::default()`. Start from `Default::default()` or the type's constructor and assign the fields:
+
+  ```rust
+  // before
+  let settings = HostApplicationBuilderSettings { args, ..Default::default() };
+  let limiter = FixedWindowOptions { permit_limit: 100, window: Duration::from_secs(60) };
+  // after
+  let mut settings = HostApplicationBuilderSettings::default();
+  settings.args = args;
+  let limiter = FixedWindowOptions::new(100, Duration::from_secs(60));
+  ```
+
+  Fields stay public and readable. Affected: `HttpServerOptions`, `AntiforgeryOptions`, `AntiforgeryTokenOptions`, `CookieOptions`, `ForwardedHeadersOptions`, `HttpLoggingOptions`, `ExceptionHandlerOptions`, `FixedWindowOptions`, `SlidingWindowOptions`, `TokenBucketOptions`, `ConcurrencyOptions` (`rustnx-web`); `HostApplicationBuilderSettings`, `HostOptions`, `BackgroundServiceOptions`, `BackoffOptions`, `ServiceProviderOptions`, `LoggingOptions` (`rustnx-hosting`); `JwtBearerOptions` (`rustnx-auth`); `DbContextOptions` (`rustnx-data`); `OpenApiOptions`, `ScalarOptions` (`rustnx-openapi`); `HealthCheckOptions` (`rustnx-health-checks`); `CircuitBreakerOptions` (`rustnx-resilience`); `TelemetryOptions` (`rustnx-telemetry`); `CreateProjectOptions` (`rustnx-core`). This also covers the new `HttpServerOptions::per_core_workers` field.
 
 ## [0.9.2] - 2026-12-10
 

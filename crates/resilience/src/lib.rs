@@ -272,6 +272,7 @@ pub struct CircuitBreakerMetrics {
 
 /// Configuration for the circuit breaker strategy.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CircuitBreakerOptions {
     /// Failure ratio in `0.0..=1.0` required to trip the circuit.
     pub failure_threshold: f64,

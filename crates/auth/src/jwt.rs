@@ -16,6 +16,7 @@ pub const MIN_HS256_SECRET_BYTES: usize = 32;
 
 /// Configuration for [`JwtBearerHandler`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct JwtBearerOptions {
     pub scheme_name: String,
     pub decoding_key: DecodingKey,
@@ -29,6 +30,22 @@ pub struct JwtBearerOptions {
 }
 
 impl JwtBearerOptions {
+    /// Creates options validating tokens with `decoding_key` and `algorithm`, for keys other
+    /// than an HS256 secret (for example RS256 or ES256 public keys).
+    pub fn new(decoding_key: DecodingKey, algorithm: Algorithm) -> Self {
+        Self {
+            scheme_name: JWT_BEARER_SCHEME.to_string(),
+            decoding_key,
+            algorithm,
+            issuer: None,
+            audience: None,
+            validate_exp: true,
+            validate_nbf: true,
+            leeway_secs: 0,
+            role_claim: "role".to_string(),
+        }
+    }
+
     /// Creates options validating HS256 tokens signed with `secret` (at least
     /// [`MIN_HS256_SECRET_BYTES`] bytes).
     ///
@@ -46,17 +63,10 @@ impl JwtBearerOptions {
         if secret.len() < MIN_HS256_SECRET_BYTES {
             return Err("HS256 signing secret must be at least 32 bytes (256 bits)");
         }
-        Ok(Self {
-            scheme_name: JWT_BEARER_SCHEME.to_string(),
-            decoding_key: DecodingKey::from_secret(secret),
-            algorithm: Algorithm::HS256,
-            issuer: None,
-            audience: None,
-            validate_exp: true,
-            validate_nbf: true,
-            leeway_secs: 0,
-            role_claim: "role".to_string(),
-        })
+        Ok(Self::new(
+            DecodingKey::from_secret(secret),
+            Algorithm::HS256,
+        ))
     }
 
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {

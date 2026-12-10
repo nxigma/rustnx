@@ -387,9 +387,9 @@ fn validate_on_build_detects_captive_dependency_eagerly() {
         Ok(Singleton { value: 1 })
     });
 
-    let err = match services.build_with_options(ServiceProviderOptions {
-        validate_on_build: true,
-    }) {
+    let err = match services
+        .build_with_options(ServiceProviderOptions::default().with_validate_on_build(true))
+    {
         Ok(_) => panic!("validate_on_build should fail on captive dependency"),
         Err(err) => err,
     };
@@ -568,9 +568,7 @@ async fn validate_on_build_and_dispose_follow_registration_order() {
     });
 
     let provider = services
-        .build_with_options(ServiceProviderOptions {
-            validate_on_build: true,
-        })
+        .build_with_options(ServiceProviderOptions::default().with_validate_on_build(true))
         .unwrap();
     provider.dispose().await.unwrap();
 

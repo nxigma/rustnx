@@ -53,6 +53,7 @@ pub fn endpoint_antiforgery_requirement(
 
 /// Configuration for ASP.NET Core-style stateless HMAC antiforgery protection.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AntiforgeryOptions {
     pub key: Vec<u8>,
     pub cookie_name: String,
@@ -191,6 +192,7 @@ impl AntiforgeryOptions {
 
 /// Options for [`Antiforgery::get_and_store_tokens_with`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct AntiforgeryTokenOptions {
     /// Forces a fresh random cookie token even if a valid cookie is already present.
     pub rotate: bool,

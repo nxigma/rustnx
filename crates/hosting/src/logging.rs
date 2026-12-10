@@ -37,6 +37,7 @@ impl LoggingServiceCollectionExt for ServiceCollection {
 
 /// Configuration options for structured logging (`tracing`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoggingOptions {
     /// Default log level (e.g. `"info"`, `"debug"`, `"warn"`).
     pub default_level: String,

@@ -34,6 +34,7 @@ static NEXT_SPAN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Configuration options for RustNX telemetry.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TelemetryOptions {
     pub service_name: String,
     pub service_version: String,

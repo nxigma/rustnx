@@ -46,11 +46,35 @@ impl FromStr for ProjectTemplate {
 }
 
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CreateProjectOptions {
     pub name: String,
     pub template: ProjectTemplate,
     pub target_dir: PathBuf,
     pub workspace_root: Option<PathBuf>,
+}
+
+impl CreateProjectOptions {
+    /// Options for creating project `name` from `template` in `target_dir`, outside any
+    /// workspace. Set [`Self::workspace_root`] to register it with a workspace.
+    pub fn new(
+        name: impl Into<String>,
+        template: ProjectTemplate,
+        target_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            template,
+            target_dir: target_dir.into(),
+            workspace_root: None,
+        }
+    }
+
+    /// Registers the new project with the workspace at `workspace_root`.
+    pub fn with_workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = Some(workspace_root.into());
+        self
+    }
 }
 
 pub fn create_project(options: CreateProjectOptions) -> Result<PathBuf> {

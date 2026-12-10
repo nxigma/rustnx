@@ -6,6 +6,7 @@ use crate::middleware::{Middleware, Next, boxed_middleware};
 
 /// Options controlling HTTP request logging middleware.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct HttpLoggingOptions {
     /// Include query string in logged request target when `true`.
     pub include_query: bool,

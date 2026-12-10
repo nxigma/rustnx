@@ -487,9 +487,10 @@ async fn internal_error_details_are_hidden_in_production_and_shown_in_developmen
         "An unexpected internal error occurred."
     );
 
-    let mut dev_app = WebApplication::builder_with_settings(HostApplicationBuilderSettings {
-        environment_name: Some("Development".to_string()),
-        ..Default::default()
+    let mut dev_app = WebApplication::builder_with_settings({
+        let mut settings = HostApplicationBuilderSettings::default();
+        settings.environment_name = Some("Development".to_string());
+        settings
     })
     .build();
     dev_app
@@ -594,11 +595,8 @@ async fn forwarded_headers_use_rightmost_values_and_require_allowed_hosts() {
 
 #[tokio::test]
 async fn rate_limiters_evict_expired_entries_and_enforce_max_entries() {
-    let fixed = FixedWindowLimiter::new(FixedWindowOptions {
-        permit_limit: 5,
-        window: Duration::from_millis(25),
-    })
-    .with_max_entries(2);
+    let fixed = FixedWindowLimiter::new(FixedWindowOptions::new(5, Duration::from_millis(25)))
+        .with_max_entries(2);
     assert!(fixed.acquire("k1").is_acquired());
     assert!(fixed.acquire("k2").is_acquired());
     assert!(fixed.acquire("k3").is_acquired());
@@ -608,12 +606,9 @@ async fn rate_limiters_evict_expired_entries_and_enforce_max_entries() {
     assert!(fixed.acquire("fresh").is_acquired());
     assert_eq!(fixed.len(), 1);
 
-    let sliding = SlidingWindowLimiter::new(SlidingWindowOptions {
-        permit_limit: 5,
-        window: Duration::from_millis(25),
-        segments_per_window: 2,
-    })
-    .with_max_entries(2);
+    let sliding =
+        SlidingWindowLimiter::new(SlidingWindowOptions::new(5, Duration::from_millis(25), 2))
+            .with_max_entries(2);
     assert!(sliding.acquire("s1").is_acquired());
     assert!(sliding.acquire("s2").is_acquired());
     assert!(sliding.acquire("s3").is_acquired());
@@ -623,12 +618,8 @@ async fn rate_limiters_evict_expired_entries_and_enforce_max_entries() {
     assert!(sliding.acquire("fresh").is_acquired());
     assert_eq!(sliding.len(), 1);
 
-    let bucket = TokenBucketLimiter::new(TokenBucketOptions {
-        token_limit: 1,
-        tokens_per_period: 1,
-        replenishment_period: Duration::from_millis(20),
-    })
-    .with_max_entries(2);
+    let bucket = TokenBucketLimiter::new(TokenBucketOptions::new(1, 1, Duration::from_millis(20)))
+        .with_max_entries(2);
     assert!(bucket.acquire("b1").is_acquired());
     assert!(bucket.acquire("b2").is_acquired());
     assert!(bucket.acquire("b3").is_acquired());
@@ -644,10 +635,7 @@ async fn default_rate_limiter_partitions_ipv6_by_64_prefix() {
     let mut builder = WebApplication::builder();
     builder.add_rate_limiter(|rl| {
         rl.set_default_policy(RateLimitPolicy::new(FixedWindowLimiter::new(
-            FixedWindowOptions {
-                permit_limit: 1,
-                window: Duration::from_secs(30),
-            },
+            FixedWindowOptions::new(1, Duration::from_secs(30)),
         )));
     });
     let mut app = builder.build();

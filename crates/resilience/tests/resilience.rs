@@ -69,11 +69,13 @@ async fn timeout_cancels_attempt_token_and_triggers_fallback() {
 #[tokio::test]
 async fn circuit_breaker_trips_recovers_and_supports_manual_chaos_controls() {
     let pipeline: ResiliencePipeline<&'static str, &'static str> = ResiliencePipeline::builder()
-        .with_circuit_breaker(CircuitBreakerOptions {
-            failure_threshold: 0.5,
-            minimum_throughput: 4,
-            sampling_duration: Duration::from_secs(30),
-            break_duration: Duration::from_millis(25),
+        .with_circuit_breaker({
+            let mut options = CircuitBreakerOptions::default();
+            options.failure_threshold = 0.5;
+            options.minimum_throughput = 4;
+            options.sampling_duration = Duration::from_secs(30);
+            options.break_duration = Duration::from_millis(25);
+            options
         })
         .build();
 

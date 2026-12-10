@@ -41,7 +41,7 @@ app.map_get("/catalog", |FromServices(repo): FromServices<CatalogRepository>| as
 
 - Trait objects: `add_singleton_arc::<dyn Trait, _>(|_| Ok(Arc::new(Impl)))`, resolve with `get_arc::<dyn Trait>()` or `FromServicesArc<dyn Trait>`.
 - Disposal: `add_*_disposable` for `AsyncDispose`; disposed in reverse creation order by `scope.dispose().await` / `provider.dispose().await`.
-- Validation: `services.build_with_options(ServiceProviderOptions { validate_on_build: true })` eagerly constructs singletons and catches captive dependencies.
+- Validation: `services.build_with_options(ServiceProviderOptions::default().with_validate_on_build(true))` eagerly constructs singletons and catches captive dependencies.
 - Multi-registration: last registration wins for `get`; `get_all` returns every registration in order.
 - Independent bindings of the same type: `create_token::<T>("label")` with `add_token_singleton` / `add_token_scoped` / `add_token_transient`, resolve with `get_token`.
 - Group registrations: implement `ServiceInstaller::install(self, services: &mut ServiceCollection, config: Option<&Configuration>)` and call `builder.install((InstallerA, InstallerB))` (forwards `Configuration`) or `services.install(...)` / `services.install_all(...)`.
@@ -177,10 +177,10 @@ async fn main() -> Result<()> {
 use rustnx::web::{HttpLoggingOptions, WebApplication};
 
 let mut app = WebApplication::builder().build();
-app.use_http_logging_with(HttpLoggingOptions {
-    include_query: true,
-    skip_paths: vec!["/health".to_string()],
-});
+let mut logging = HttpLoggingOptions::default();
+logging.include_query = true;
+logging.skip_paths = vec!["/health".to_string()];
+app.use_http_logging_with(logging);
 ```
 
 Requests log method, path, status, and latency; `info` below 400, `warn` for 4xx, `error` for 5xx.

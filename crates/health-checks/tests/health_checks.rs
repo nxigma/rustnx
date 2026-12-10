@@ -90,13 +90,11 @@ async fn degraded_check_returns_configured_status_code() {
         });
 
     let mut app = builder.build();
-    app.map_health_checks_with(
-        "/health",
-        HealthCheckOptions {
-            degraded_status_code: StatusCode::TOO_MANY_REQUESTS,
-            ..Default::default()
-        },
-    )
+    app.map_health_checks_with("/health", {
+        let mut options = HealthCheckOptions::default();
+        options.degraded_status_code = StatusCode::TOO_MANY_REQUESTS;
+        options
+    })
     .unwrap();
 
     let res = app.handle(get_request("/health")).await;

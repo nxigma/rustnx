@@ -29,6 +29,7 @@ impl Default for ForwardedHeaders {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ForwardedHeadersOptions {
     pub forwarded_headers: ForwardedHeaders,
     pub known_proxies: Vec<IpAddr>,

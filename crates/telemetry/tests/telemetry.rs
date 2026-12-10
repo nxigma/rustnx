@@ -72,11 +72,13 @@ async fn use_telemetry_propagates_w3c_traceparent_and_records_metrics() {
 
 #[test]
 fn telemetry_layer_captures_parent_child_spans_and_streams_sse() {
-    let store = TelemetryStore::new(TelemetryOptions {
-        service_name: "orders-api".to_string(),
-        service_version: "0.8.0".to_string(),
-        ring_buffer_capacity: 2,
-        stream_capacity: 16,
+    let store = TelemetryStore::new({
+        let mut options = TelemetryOptions::default();
+        options.service_name = "orders-api".to_string();
+        options.service_version = "0.8.0".to_string();
+        options.ring_buffer_capacity = 2;
+        options.stream_capacity = 16;
+        options
     });
 
     let subscriber = tracing_subscriber::registry().with(store.layer());

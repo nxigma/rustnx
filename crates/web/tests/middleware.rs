@@ -142,9 +142,11 @@ async fn global_middleware_runs_for_not_found() {
 #[tokio::test]
 async fn http_logging_middleware_preserves_responses_and_skips_configured_paths() {
     let mut app = WebApplication::builder().build();
-    app.use_http_logging_with(rustnx_web::HttpLoggingOptions {
-        include_query: true,
-        skip_paths: vec!["/health".to_string()],
+    app.use_http_logging_with({
+        let mut options = rustnx_web::HttpLoggingOptions::default();
+        options.include_query = true;
+        options.skip_paths = vec!["/health".to_string()];
+        options
     });
 
     app.map_get("/ok", || async { Results::text(StatusCode::OK, "ok") })

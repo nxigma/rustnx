@@ -102,6 +102,7 @@ impl DbBackend {
 /// Configuration options for [`DbPool`] and `DbContext`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct DbContextOptions {
     pub connection_string: String,
     pub max_connections: u32,

@@ -376,12 +376,9 @@ fn run_new(args: NewArgs) -> Result<i32> {
 
     let workspace_root = find_enclosing_workspace_root(&cwd);
 
-    let created = create_project(CreateProjectOptions {
-        name: args.name.clone(),
-        template,
-        target_dir,
-        workspace_root: workspace_root.clone(),
-    })?;
+    let mut options = CreateProjectOptions::new(args.name.clone(), template, target_dir);
+    options.workspace_root = workspace_root.clone();
+    let created = create_project(options)?;
 
     println!("Created {template} project at {}", created.display());
 
@@ -1153,12 +1150,11 @@ fn resolve_connection_string(cwd: &Path, explicit: Option<String>) -> Result<Str
         return Ok(conn);
     }
 
-    let builder = rustnx_hosting::HostApplicationBuilder::with_settings(
-        rustnx_hosting::HostApplicationBuilderSettings {
-            content_root_path: Some(cwd.to_path_buf()),
-            ..Default::default()
-        },
-    );
+    let builder = rustnx_hosting::HostApplicationBuilder::with_settings({
+        let mut settings = rustnx_hosting::HostApplicationBuilderSettings::default();
+        settings.content_root_path = Some(cwd.to_path_buf());
+        settings
+    });
 
     builder
         .configuration

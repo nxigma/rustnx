@@ -160,9 +160,20 @@ pub trait RateLimiter: Send + Sync + 'static {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct FixedWindowOptions {
     pub permit_limit: usize,
     pub window: Duration,
+}
+
+impl FixedWindowOptions {
+    /// Allows `permit_limit` requests per partition in each fixed `window`.
+    pub fn new(permit_limit: usize, window: Duration) -> Self {
+        Self {
+            permit_limit,
+            window,
+        }
+    }
 }
 
 struct FixedWindowState {
@@ -249,10 +260,23 @@ impl RateLimiter for FixedWindowLimiter {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct SlidingWindowOptions {
     pub permit_limit: usize,
     pub window: Duration,
     pub segments_per_window: usize,
+}
+
+impl SlidingWindowOptions {
+    /// Allows `permit_limit` requests per partition in any `window`, tracked in
+    /// `segments_per_window` segments.
+    pub fn new(permit_limit: usize, window: Duration, segments_per_window: usize) -> Self {
+        Self {
+            permit_limit,
+            window,
+            segments_per_window,
+        }
+    }
 }
 
 struct Segment {
@@ -355,10 +379,27 @@ impl RateLimiter for SlidingWindowLimiter {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct TokenBucketOptions {
     pub token_limit: usize,
     pub tokens_per_period: usize,
     pub replenishment_period: Duration,
+}
+
+impl TokenBucketOptions {
+    /// A bucket holding up to `token_limit` tokens, refilled with `tokens_per_period`
+    /// tokens every `replenishment_period`.
+    pub fn new(
+        token_limit: usize,
+        tokens_per_period: usize,
+        replenishment_period: Duration,
+    ) -> Self {
+        Self {
+            token_limit,
+            tokens_per_period,
+            replenishment_period,
+        }
+    }
 }
 
 struct BucketState {
@@ -471,8 +512,16 @@ impl RateLimiter for TokenBucketLimiter {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ConcurrencyOptions {
     pub permit_limit: usize,
+}
+
+impl ConcurrencyOptions {
+    /// Allows at most `permit_limit` concurrent requests per partition.
+    pub fn new(permit_limit: usize) -> Self {
+        Self { permit_limit }
+    }
 }
 
 pub struct ConcurrencyLimiter {

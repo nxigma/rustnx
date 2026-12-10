@@ -28,10 +28,10 @@ Enable request logging on `WebApplication`:
 use rustnx::web::{HttpLoggingOptions, WebApplication};
 
 let mut app = WebApplication::builder().build();
-app.use_http_logging_with(HttpLoggingOptions {
-    include_query: true,
-    skip_paths: vec!["/health".to_string()],
-});
+let mut logging = HttpLoggingOptions::default();
+logging.include_query = true;
+logging.skip_paths = vec!["/health".to_string()];
+app.use_http_logging_with(logging);
 ```
 
 Requests are logged with method, path, status code, and latency (`elapsed_ms`), using `info` for `< 400`, `warn` for `4xx`, and `error` for `5xx` or unhandled errors.

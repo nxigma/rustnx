@@ -51,7 +51,7 @@ In `rustnx::web` handlers, concrete services are extracted via `FromServices<T>`
 
 ## Eager Validation & `AsyncDispose`
 
-- **Build-Time Validation**: `services.build_with_options(ServiceProviderOptions { validate_on_build: true })` eagerly constructs singletons and validates dependency graphs (including captive dependencies) at build time.
+- **Build-Time Validation**: `services.build_with_options(ServiceProviderOptions::default().with_validate_on_build(true))` eagerly constructs singletons and validates dependency graphs (including captive dependencies) at build time.
 - **Reverse-Order Disposal**: Services registered with `add_singleton_disposable`, `add_scoped_disposable`, or `add_transient_disposable` (implementing `AsyncDispose`) are disposed in reverse creation order when `scope.dispose().await` or `provider.dispose().await` is called.
 
 ## Architectural Guards

@@ -30,19 +30,15 @@ async fn fixed_window_and_route_group_overrides_enforce_429_and_retry_after() {
     let mut builder = WebApplication::builder();
     builder.add_rate_limiter(|rl| {
         rl.set_default_policy(
-            RateLimitPolicy::new(FixedWindowLimiter::new(FixedWindowOptions {
-                permit_limit: 2,
-                window: Duration::from_secs(30),
-            }))
+            RateLimitPolicy::new(FixedWindowLimiter::new(FixedWindowOptions::new(
+                2,
+                Duration::from_secs(30),
+            )))
             .with_partition_key(|ctx| ctx.header("x-api-key").unwrap_or("anon").to_string()),
         );
         rl.add_sliding_window_limiter(
             "Strict",
-            SlidingWindowOptions {
-                permit_limit: 1,
-                window: Duration::from_secs(30),
-                segments_per_window: 3,
-            },
+            SlidingWindowOptions::new(1, Duration::from_secs(30), 3),
         );
     });
 
@@ -114,11 +110,7 @@ async fn token_bucket_and_custom_on_rejected_handler() {
     let mut builder = WebApplication::builder();
     builder.add_rate_limiter(|rl| {
         rl.set_default_policy(RateLimitPolicy::new(TokenBucketLimiter::new(
-            TokenBucketOptions {
-                token_limit: 1,
-                tokens_per_period: 1,
-                replenishment_period: Duration::from_secs(60),
-            },
+            TokenBucketOptions::new(1, 1, Duration::from_secs(60)),
         )));
         rl.on_rejected(|_ctx, retry_after| async move {
             Results::json(
@@ -149,7 +141,7 @@ async fn concurrency_limiter_releases_permit_when_request_completes() {
     let mut builder = WebApplication::builder();
     builder.add_rate_limiter(|rl| {
         rl.set_default_policy(RateLimitPolicy::new(ConcurrencyLimiter::new(
-            ConcurrencyOptions { permit_limit: 1 },
+            ConcurrencyOptions::new(1),
         )));
     });
 

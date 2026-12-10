@@ -12,12 +12,11 @@ fn creates_console_project() {
     let temp = tempdir().unwrap();
     let target = temp.path().join("hello");
 
-    let created = create_project(CreateProjectOptions {
-        name: "hello".to_string(),
-        template: ProjectTemplate::Console,
-        target_dir: target.clone(),
-        workspace_root: None,
-    })
+    let created = create_project(CreateProjectOptions::new(
+        "hello",
+        ProjectTemplate::Console,
+        target.clone(),
+    ))
     .unwrap();
 
     assert_eq!(created, target);
@@ -35,12 +34,11 @@ fn creates_library_project() {
     let temp = tempdir().unwrap();
     let target = temp.path().join("domain");
 
-    create_project(CreateProjectOptions {
-        name: "domain".to_string(),
-        template: ProjectTemplate::Library,
-        target_dir: target.clone(),
-        workspace_root: None,
-    })
+    create_project(CreateProjectOptions::new(
+        "domain",
+        ProjectTemplate::Library,
+        target.clone(),
+    ))
     .unwrap();
 
     assert!(target.join("Cargo.toml").is_file());
@@ -57,12 +55,11 @@ fn creates_webapi_project() {
     let temp = tempdir().unwrap();
     let target = temp.path().join("orders-api");
 
-    create_project(CreateProjectOptions {
-        name: "orders-api".to_string(),
-        template: ProjectTemplate::WebApi,
-        target_dir: target.clone(),
-        workspace_root: None,
-    })
+    create_project(CreateProjectOptions::new(
+        "orders-api",
+        ProjectTemplate::WebApi,
+        target.clone(),
+    ))
     .unwrap();
 
     let manifest = fs::read_to_string(target.join("Cargo.toml")).unwrap();
@@ -83,12 +80,11 @@ fn rejects_non_empty_target() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("file.txt"), "hello").unwrap();
 
-    let error = create_project(CreateProjectOptions {
-        name: "existing".to_string(),
-        template: ProjectTemplate::Console,
-        target_dir: target,
-        workspace_root: None,
-    })
+    let error = create_project(CreateProjectOptions::new(
+        "existing",
+        ProjectTemplate::Console,
+        target,
+    ))
     .unwrap_err();
 
     assert!(error.to_string().contains("already exists"));
@@ -220,19 +216,17 @@ fn add_remove_and_cycle_check_references() {
     let root = temp.path();
     init_workspace(root, &["crates/domain".to_string(), "apps/api".to_string()]).unwrap();
 
-    create_project(CreateProjectOptions {
-        name: "domain".to_string(),
-        template: ProjectTemplate::Library,
-        target_dir: root.join("crates/domain"),
-        workspace_root: None,
-    })
+    create_project(CreateProjectOptions::new(
+        "domain",
+        ProjectTemplate::Library,
+        root.join("crates/domain"),
+    ))
     .unwrap();
-    create_project(CreateProjectOptions {
-        name: "api".to_string(),
-        template: ProjectTemplate::Console,
-        target_dir: root.join("apps/api"),
-        workspace_root: None,
-    })
+    create_project(CreateProjectOptions::new(
+        "api",
+        ProjectTemplate::Console,
+        root.join("apps/api"),
+    ))
     .unwrap();
 
     let workspace = Workspace::discover(root).unwrap();

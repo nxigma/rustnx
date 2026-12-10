@@ -286,11 +286,12 @@ async fn builder_loads_appsettings_and_cli_args() {
     )
     .unwrap();
 
-    let builder = HostApplicationBuilder::with_settings(HostApplicationBuilderSettings {
-        args: vec!["--App:Port=7000".to_string()],
-        environment_name: Some("Staging".to_string()),
-        content_root_path: Some(dir.path().to_path_buf()),
-        ..Default::default()
+    let builder = HostApplicationBuilder::with_settings({
+        let mut settings = HostApplicationBuilderSettings::default();
+        settings.args = vec!["--App:Port=7000".to_string()];
+        settings.environment_name = Some("Staging".to_string());
+        settings.content_root_path = Some(dir.path().to_path_buf());
+        settings
     });
 
     assert!(builder.environment.is_staging());
@@ -612,11 +613,9 @@ impl BackgroundService for PanicThenStopWorker {
 }
 
 fn fast_restart_options(max_restarts: Option<usize>) -> BackgroundServiceOptions {
-    let mut options = BackgroundServiceOptions {
-        on_error: BackgroundServiceExceptionBehavior::Ignore,
-        restart: RestartPolicy::OnFailure,
-        ..Default::default()
-    };
+    let mut options = BackgroundServiceOptions::default();
+    options.on_error = BackgroundServiceExceptionBehavior::Ignore;
+    options.restart = RestartPolicy::OnFailure;
     options.backoff.initial = Duration::from_millis(1);
     options.backoff.max = Duration::from_millis(2);
     options.backoff.multiplier = 1.0;
@@ -675,11 +674,9 @@ async fn background_service_panic_restarts_on_failure() {
 
 #[tokio::test]
 async fn background_service_stop_host_on_completion_takes_priority_over_restart() {
-    let options = BackgroundServiceOptions {
-        stop_host_on_completion: true,
-        restart: RestartPolicy::Always,
-        ..Default::default()
-    };
+    let mut options = BackgroundServiceOptions::default();
+    options.stop_host_on_completion = true;
+    options.restart = RestartPolicy::Always;
 
     let mut builder = HostApplicationBuilder::new();
     builder
@@ -813,10 +810,8 @@ async fn background_service_backoff_is_cancelled_by_stop() {
 
 #[tokio::test]
 async fn builder_rejects_stop_host_with_on_failure_restart() {
-    let options = BackgroundServiceOptions {
-        restart: RestartPolicy::OnFailure,
-        ..Default::default()
-    };
+    let mut options = BackgroundServiceOptions::default();
+    options.restart = RestartPolicy::OnFailure;
 
     let mut builder = HostApplicationBuilder::new();
     builder

@@ -354,6 +354,7 @@ type PredicateFn = Arc<dyn Fn(&HealthCheckRegistration) -> bool + Send + Sync>;
 
 /// Options controlling a mapped health check HTTP endpoint.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct HealthCheckOptions {
     /// Optional predicate to filter which checks run (e.g. by tag).
     pub predicate: Option<PredicateFn>,

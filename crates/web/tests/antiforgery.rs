@@ -193,13 +193,12 @@ async fn session_binding_and_rotation_invalidate_stale_tokens() {
         "/login",
         |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
             let tokens = af
-                .get_and_store_tokens_with(
-                    &ctx,
-                    AntiforgeryTokenOptions {
-                        rotate: true,
-                        session_token: Some(Some("sess-user-1".to_string())),
-                    },
-                )
+                .get_and_store_tokens_with(&ctx, {
+                    let mut options = AntiforgeryTokenOptions::default();
+                    options.rotate = true;
+                    options.session_token = Some(Some("sess-user-1".to_string()));
+                    options
+                })
                 .unwrap();
             Results::json(StatusCode::OK, &tokens)
         },
