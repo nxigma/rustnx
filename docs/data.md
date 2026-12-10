@@ -25,6 +25,34 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 
 `DbPool` is registered as `Singleton` and `DbContext` is registered as `Scoped` (one unit-of-work + `ChangeTracker` per HTTP request).
 
+### SQLite pragmas
+
+`options.sqlite` sets `PRAGMA journal_mode`, `synchronous` and `busy_timeout` on every new pool connection. Unset values keep the SQLite/sqlx defaults (`delete`, `full`, 5 s). For a file database written by concurrent requests, WAL with `synchronous = normal` lets readers run alongside a writer:
+
+```rust
+use rustnx::data::{SqliteJournalMode, SqliteSynchronous};
+
+builder.services().add_db_context(|options| {
+    options.connection_string = "sqlite://app.db?mode=rwc".to_string();
+    options.sqlite.journal_mode = Some(SqliteJournalMode::Wal);
+    options.sqlite.synchronous = Some(SqliteSynchronous::Normal);
+    options.sqlite.busy_timeout_ms = Some(5_000);
+});
+```
+
+From configuration (`add_db_context_from_configuration("Database")`):
+
+```json
+{
+  "Database": {
+    "connection_string": "sqlite://app.db?mode=rwc",
+    "sqlite": { "journal_mode": "wal", "synchronous": "normal", "busy_timeout_ms": 5000 }
+  }
+}
+```
+
+`journal_mode` persists in the database file; an in-memory database stays in `memory` mode. The `sqlite` options are ignored for PostgreSQL and MySQL.
+
 ## Querying & Change Tracking
 
 - **Querying**: `db.set::<E>().find(id).await?`, `db.set::<E>().to_list().await?`, or fluent `db.set::<E>().query().filter(...).order_by(...).skip(...).take(...).as_no_tracking().to_list().await?`. Both `order_by` and `try_order_by` validate columns against `E::columns()` and reject unmapped columns with `DataError::InvalidEntity`.

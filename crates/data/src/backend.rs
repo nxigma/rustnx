@@ -109,6 +109,90 @@ pub struct DbContextOptions {
     pub min_connections: u32,
     pub acquire_timeout_secs: u64,
     pub query_tracking_behavior: QueryTrackingBehavior,
+    /// SQLite connection pragmas; ignored for other backends.
+    pub sqlite: SqliteOptions,
+}
+
+/// SQLite pragmas applied to every new pool connection. `None` keeps the
+/// SQLite/sqlx default (`journal_mode = delete`, `synchronous = full`, a 5 s
+/// busy timeout). For a file database shared by concurrent requests,
+/// `journal_mode = wal` with `synchronous = normal` is the usual choice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SqliteOptions {
+    /// `PRAGMA journal_mode`. Persists in the database file once set; an
+    /// in-memory database keeps `memory` whatever is requested.
+    pub journal_mode: Option<SqliteJournalMode>,
+    /// `PRAGMA synchronous` (per connection).
+    pub synchronous: Option<SqliteSynchronous>,
+    /// `PRAGMA busy_timeout` in milliseconds (per connection): how long a
+    /// statement waits for a lock held by another connection.
+    pub busy_timeout_ms: Option<u64>,
+}
+
+/// SQLite `journal_mode` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteJournalMode {
+    Delete,
+    Truncate,
+    Persist,
+    Memory,
+    Wal,
+    Off,
+}
+
+/// SQLite `synchronous` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteSynchronous {
+    Off,
+    Normal,
+    Full,
+    Extra,
+}
+
+impl SqliteJournalMode {
+    fn as_sql(self) -> &'static str {
+        match self {
+            Self::Delete => "DELETE",
+            Self::Truncate => "TRUNCATE",
+            Self::Persist => "PERSIST",
+            Self::Memory => "MEMORY",
+            Self::Wal => "WAL",
+            Self::Off => "OFF",
+        }
+    }
+}
+
+impl SqliteSynchronous {
+    fn as_sql(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Normal => "NORMAL",
+            Self::Full => "FULL",
+            Self::Extra => "EXTRA",
+        }
+    }
+}
+
+impl SqliteOptions {
+    /// The `PRAGMA` statements to run on a new connection, busy timeout first
+    /// so a journal mode change waits for locks instead of failing.
+    fn pragmas(&self) -> Vec<String> {
+        let mut pragmas = Vec::new();
+        if let Some(ms) = self.busy_timeout_ms {
+            pragmas.push(format!("PRAGMA busy_timeout = {ms}"));
+        }
+        if let Some(mode) = self.journal_mode {
+            pragmas.push(format!("PRAGMA journal_mode = {}", mode.as_sql()));
+        }
+        if let Some(sync) = self.synchronous {
+            pragmas.push(format!("PRAGMA synchronous = {}", sync.as_sql()));
+        }
+        pragmas
+    }
 }
 
 fn is_unshared_sqlite_memory(url: &str) -> bool {
@@ -125,19 +209,45 @@ fn is_unshared_sqlite_memory(url: &str) -> bool {
 }
 
 fn build_pool_options(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOptions {
-    let pool_opts =
-        if backend == DbBackend::Sqlite && is_unshared_sqlite_memory(&options.connection_string) {
-            AnyPoolOptions::new()
-                .max_connections(1)
-                .min_connections(1)
-                .idle_timeout(None)
-                .max_lifetime(None)
-        } else {
-            AnyPoolOptions::new()
-                .max_connections(options.max_connections)
-                .min_connections(options.min_connections)
-        };
+    let pool_opts = with_sqlite_pragmas(build_pool_size(options, backend), options, backend);
     pool_opts.acquire_timeout(Duration::from_secs(options.acquire_timeout_secs))
+}
+
+fn with_sqlite_pragmas(
+    pool_opts: AnyPoolOptions,
+    options: &DbContextOptions,
+    backend: DbBackend,
+) -> AnyPoolOptions {
+    if backend != DbBackend::Sqlite {
+        return pool_opts;
+    }
+    let pragmas: std::sync::Arc<[String]> = options.sqlite.pragmas().into();
+    if pragmas.is_empty() {
+        return pool_opts;
+    }
+    pool_opts.after_connect(move |conn, _meta| {
+        let pragmas = std::sync::Arc::clone(&pragmas);
+        Box::pin(async move {
+            for pragma in pragmas.iter() {
+                conn.execute(pragma.as_str()).await?;
+            }
+            Ok(())
+        })
+    })
+}
+
+fn build_pool_size(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOptions {
+    if backend == DbBackend::Sqlite && is_unshared_sqlite_memory(&options.connection_string) {
+        AnyPoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+    } else {
+        AnyPoolOptions::new()
+            .max_connections(options.max_connections)
+            .min_connections(options.min_connections)
+    }
 }
 
 impl Default for DbContextOptions {
@@ -150,6 +260,7 @@ impl Default for DbContextOptions {
             min_connections: 1,
             acquire_timeout_secs: 30,
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
+            sqlite: SqliteOptions::default(),
         }
     }
 }

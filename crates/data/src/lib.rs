@@ -7,7 +7,9 @@ pub mod migration;
 pub mod query;
 pub mod tracker;
 
-pub use backend::{DbBackend, DbContextOptions, DbPool};
+pub use backend::{
+    DbBackend, DbContextOptions, DbPool, SqliteJournalMode, SqliteOptions, SqliteSynchronous,
+};
 pub use context::{DataServiceCollectionExt, DbContext, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};

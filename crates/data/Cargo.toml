@@ -29,6 +29,7 @@ rustnx-health-checks = { version = "0.9.2", path = "../health-checks" }
 rustnx-hosting = { version = "0.9.2", path = "../hosting" }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 bytes = "1.12.2"
 http = "1.6.0"
 http-body-util = "0.1.5"

@@ -24,6 +24,7 @@ let mut app = builder.build();
 - Bind from configuration with `add_db_context_from_configuration("Database")`.
 - Unshared in-memory SQLite pools clamp to one persistent connection so queries and transactions share the database.
 - `add_db_context(|options| ...)` configures `DbContextOptions` on top of the defaults (pool of 10; unshared in-memory SQLite always uses one connection); set `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` to change the default tracking.
+- SQLite pragmas: `options.sqlite.journal_mode = Some(SqliteJournalMode::Wal)`, `options.sqlite.synchronous = Some(SqliteSynchronous::Normal)`, `options.sqlite.busy_timeout_ms = Some(5_000)` run on every new connection (config keys `sqlite.journal_mode` / `synchronous` / `busy_timeout_ms`); unset keeps SQLite defaults.
 
 ## Entity
 
