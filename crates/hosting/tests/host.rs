@@ -5,9 +5,8 @@ use std::time::Duration;
 use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, BackgroundServiceExceptionBehavior,
     BackgroundServiceOptions, CancellationToken, DiError, DisposeFuture, HostApplicationBuilder,
-    HostApplicationBuilderSettings, HostApplicationLifetime, HostFuture, HostOptions,
-    HostServiceCollectionExt, HostedService, OptionsServiceCollectionExt, RestartExhaustedBehavior,
-    RestartPolicy,
+    HostApplicationLifetime, HostFuture, HostOptions, HostServiceCollectionExt, HostedService,
+    OptionsServiceCollectionExt, RestartExhaustedBehavior, RestartPolicy,
 };
 use serde::Deserialize;
 
@@ -286,12 +285,10 @@ async fn builder_loads_appsettings_and_cli_args() {
     )
     .unwrap();
 
-    let builder = HostApplicationBuilder::with_settings({
-        let mut settings = HostApplicationBuilderSettings::default();
+    let builder = HostApplicationBuilder::with_settings(|settings| {
         settings.args = vec!["--App:Port=7000".to_string()];
         settings.environment_name = Some("Staging".to_string());
         settings.content_root_path = Some(dir.path().to_path_buf());
-        settings
     });
 
     assert!(builder.environment.is_staging());
@@ -612,8 +609,7 @@ impl BackgroundService for PanicThenStopWorker {
     }
 }
 
-fn fast_restart_options(max_restarts: Option<usize>) -> BackgroundServiceOptions {
-    let mut options = BackgroundServiceOptions::default();
+fn fast_restart(options: &mut BackgroundServiceOptions, max_restarts: Option<usize>) {
     options.on_error = BackgroundServiceExceptionBehavior::Ignore;
     options.restart = RestartPolicy::OnFailure;
     options.backoff.initial = Duration::from_millis(1);
@@ -622,7 +618,6 @@ fn fast_restart_options(max_restarts: Option<usize>) -> BackgroundServiceOptions
     options.backoff.jitter = false;
     options.backoff.max_restarts = max_restarts;
     options.backoff.reset_after = None;
-    options
 }
 
 #[tokio::test]
@@ -631,7 +626,7 @@ async fn background_service_restarts_after_failure() {
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
     builder.services.add_background_service_with_options(
-        fast_restart_options(Some(5)),
+        |options| fast_restart(options, Some(5)),
         move |ctx| {
             Ok(FlakyWorker {
                 attempts: Arc::clone(&worker_attempts),
@@ -655,7 +650,7 @@ async fn background_service_panic_restarts_on_failure() {
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
     builder.services.add_background_service_with_options(
-        fast_restart_options(Some(5)),
+        |options| fast_restart(options, Some(5)),
         move |ctx| {
             Ok(PanicThenStopWorker {
                 attempts: Arc::clone(&worker_attempts),
@@ -674,14 +669,14 @@ async fn background_service_panic_restarts_on_failure() {
 
 #[tokio::test]
 async fn background_service_stop_host_on_completion_takes_priority_over_restart() {
-    let mut options = BackgroundServiceOptions::default();
-    options.stop_host_on_completion = true;
-    options.restart = RestartPolicy::Always;
-
     let mut builder = HostApplicationBuilder::new();
-    builder
-        .services
-        .add_background_service_with_options(options, |_| Ok(CompletingWorker));
+    builder.services.add_background_service_with_options(
+        |options| {
+            options.stop_host_on_completion = true;
+            options.restart = RestartPolicy::Always;
+        },
+        |_| Ok(CompletingWorker),
+    );
 
     let mut host = builder.build().unwrap();
     let err = tokio::time::timeout(Duration::from_secs(2), host.run())
@@ -694,20 +689,22 @@ async fn background_service_stop_host_on_completion_takes_priority_over_restart(
 #[tokio::test]
 async fn background_service_always_restarts_after_completion() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let mut options = fast_restart_options(Some(5));
-    options.restart = RestartPolicy::Always;
 
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
-    builder
-        .services
-        .add_background_service_with_options(options, move |ctx| {
+    builder.services.add_background_service_with_options(
+        |options| {
+            fast_restart(options, Some(5));
+            options.restart = RestartPolicy::Always;
+        },
+        move |ctx| {
             Ok(FlakyWorker {
                 attempts: Arc::clone(&worker_attempts),
                 succeed_on: 3,
                 lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
             })
-        });
+        },
+    );
 
     let mut host = builder.build().unwrap();
     tokio::time::timeout(Duration::from_secs(2), host.run())
@@ -720,18 +717,20 @@ async fn background_service_always_restarts_after_completion() {
 #[tokio::test]
 async fn background_service_exhaustion_stops_host() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let mut options = fast_restart_options(Some(1));
-    options.on_exhausted = RestartExhaustedBehavior::StopHost;
 
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
-    builder
-        .services
-        .add_background_service_with_options(options, move |_| {
+    builder.services.add_background_service_with_options(
+        |options| {
+            fast_restart(options, Some(1));
+            options.on_exhausted = RestartExhaustedBehavior::StopHost;
+        },
+        move |_| {
             Ok(AlwaysFailingWorker {
                 attempts: Arc::clone(&worker_attempts),
             })
-        });
+        },
+    );
 
     let mut host = builder.build().unwrap();
     let err = tokio::time::timeout(Duration::from_secs(2), host.run())
@@ -745,18 +744,20 @@ async fn background_service_exhaustion_stops_host() {
 #[tokio::test]
 async fn background_service_exhaustion_can_log_and_continue() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let mut options = fast_restart_options(Some(1));
-    options.on_exhausted = RestartExhaustedBehavior::LogOnly;
 
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
-    builder
-        .services
-        .add_background_service_with_options(options, move |_| {
+    builder.services.add_background_service_with_options(
+        |options| {
+            fast_restart(options, Some(1));
+            options.on_exhausted = RestartExhaustedBehavior::LogOnly;
+        },
+        move |_| {
             Ok(AlwaysFailingWorker {
                 attempts: Arc::clone(&worker_attempts),
             })
-        });
+        },
+    );
 
     let mut host = builder.build().unwrap();
     let lifetime = host.lifetime().clone();
@@ -778,19 +779,21 @@ async fn background_service_exhaustion_can_log_and_continue() {
 #[tokio::test]
 async fn background_service_backoff_is_cancelled_by_stop() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let mut options = fast_restart_options(None);
-    options.backoff.initial = Duration::from_secs(10);
-    options.backoff.max = Duration::from_secs(10);
 
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
-    builder
-        .services
-        .add_background_service_with_options(options, move |_| {
+    builder.services.add_background_service_with_options(
+        |options| {
+            fast_restart(options, None);
+            options.backoff.initial = Duration::from_secs(10);
+            options.backoff.max = Duration::from_secs(10);
+        },
+        move |_| {
             Ok(AlwaysFailingWorker {
                 attempts: Arc::clone(&worker_attempts),
             })
-        });
+        },
+    );
 
     let mut host = builder.build().unwrap();
     host.start().await.unwrap();
@@ -810,13 +813,13 @@ async fn background_service_backoff_is_cancelled_by_stop() {
 
 #[tokio::test]
 async fn builder_rejects_stop_host_with_on_failure_restart() {
-    let mut options = BackgroundServiceOptions::default();
-    options.restart = RestartPolicy::OnFailure;
-
     let mut builder = HostApplicationBuilder::new();
-    builder
-        .services
-        .add_background_service_with_options(options, |_| Ok(FailingWorker));
+    builder.services.add_background_service_with_options(
+        |options| {
+            options.restart = RestartPolicy::OnFailure;
+        },
+        |_| Ok(FailingWorker),
+    );
 
     let err = match builder.build() {
         Ok(_) => panic!("contradictory background service options were accepted"),
@@ -852,20 +855,22 @@ impl BackgroundService for SlowFlakyWorker {
 #[tokio::test]
 async fn background_service_reset_after_restores_restart_budget() {
     let attempts = Arc::new(AtomicUsize::new(0));
-    let mut options = fast_restart_options(Some(1));
-    options.backoff.reset_after = Some(Duration::from_millis(10));
 
     let mut builder = HostApplicationBuilder::new();
     let worker_attempts = Arc::clone(&attempts);
-    builder
-        .services
-        .add_background_service_with_options(options, move |ctx| {
+    builder.services.add_background_service_with_options(
+        |options| {
+            fast_restart(options, Some(1));
+            options.backoff.reset_after = Some(Duration::from_millis(10));
+        },
+        move |ctx| {
             Ok(SlowFlakyWorker {
                 attempts: Arc::clone(&worker_attempts),
                 fail_until: 2,
                 lifetime: (*ctx.get::<HostApplicationLifetime>()?).clone(),
             })
-        });
+        },
+    );
 
     let mut host = builder.build().unwrap();
     tokio::time::timeout(Duration::from_secs(2), host.run())

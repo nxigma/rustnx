@@ -144,7 +144,9 @@ impl Default for DbContextOptions {
     fn default() -> Self {
         Self {
             connection_string: "sqlite::memory:".to_string(),
-            max_connections: 1,
+            // Unshared in-memory SQLite always gets a single connection (see
+            // `build_pool_options`), so this only applies to real databases.
+            max_connections: 10,
             min_connections: 1,
             acquire_timeout_secs: 30,
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
@@ -154,15 +156,8 @@ impl Default for DbContextOptions {
 
 impl DbContextOptions {
     pub fn new(connection_string: impl Into<String>) -> Self {
-        let conn = connection_string.into();
-        let max_connections = if is_unshared_sqlite_memory(&conn) {
-            1
-        } else {
-            10
-        };
         Self {
-            connection_string: conn,
-            max_connections,
+            connection_string: connection_string.into(),
             ..Default::default()
         }
     }
@@ -299,12 +294,24 @@ mod tests {
         assert!(!is_unshared_sqlite_memory("sqlite://app.db"));
         assert!(!is_unshared_sqlite_memory("postgres://localhost/app"));
 
-        assert_eq!(DbContextOptions::default().max_connections, 1);
-        assert_eq!(DbContextOptions::new("sqlite::memory:").max_connections, 1);
-        assert_eq!(DbContextOptions::new("sqlite://app.db").max_connections, 10);
+        // The default pool size applies to real databases; unshared in-memory SQLite is
+        // always served by a single connection, whatever `max_connections` says.
+        let effective = |options: &DbContextOptions| {
+            let backend = DbBackend::from_connection_string(&options.connection_string);
+            build_pool_options(options, backend).get_max_connections()
+        };
+        assert_eq!(DbContextOptions::default().max_connections, 10);
+        assert_eq!(effective(&DbContextOptions::default()), 1);
+        assert_eq!(effective(&DbContextOptions::new("sqlite::memory:")), 1);
+        assert_eq!(effective(&DbContextOptions::new("sqlite://app.db")), 10);
         assert_eq!(
-            DbContextOptions::new("sqlite::memory:?cache=shared").max_connections,
+            effective(&DbContextOptions::new("sqlite::memory:?cache=shared")),
             10
         );
+        let configured = DbContextOptions {
+            connection_string: "postgres://localhost/app".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(effective(&configured), 10);
     }
 }

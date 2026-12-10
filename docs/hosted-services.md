@@ -51,20 +51,21 @@ Use `add_background_service_with_options` for per-service supervision:
 ```rust
 use std::time::Duration;
 use rustnx::hosting::{
-    BackgroundServiceExceptionBehavior, BackgroundServiceOptions, RestartPolicy,
-    RestartExhaustedBehavior,
+    BackgroundServiceExceptionBehavior, RestartPolicy, RestartExhaustedBehavior,
 };
 
-let mut options = BackgroundServiceOptions::default();
-options.on_error = BackgroundServiceExceptionBehavior::Ignore;
-options.restart = RestartPolicy::OnFailure;
-options.backoff.initial = Duration::from_millis(500);
-options.backoff.max = Duration::from_secs(30);
-options.backoff.max_restarts = Some(5);
-options.backoff.reset_after = Some(Duration::from_secs(60));
-options.on_exhausted = RestartExhaustedBehavior::StopHost;
-
-builder.services.add_background_service_with_options(options, |ctx| Ok(Worker));
+builder.services.add_background_service_with_options(
+    |options| {
+        options.on_error = BackgroundServiceExceptionBehavior::Ignore;
+        options.restart = RestartPolicy::OnFailure;
+        options.backoff.initial = Duration::from_millis(500);
+        options.backoff.max = Duration::from_secs(30);
+        options.backoff.max_restarts = Some(5);
+        options.backoff.reset_after = Some(Duration::from_secs(60));
+        options.on_exhausted = RestartExhaustedBehavior::StopHost;
+    },
+    |ctx| Ok(Worker),
+);
 ```
 
 `RestartPolicy::Never` is the default; `OnFailure` restarts `Err`/panic, and `Always` also restarts early `Ok(())` completion. `stop_host_on_completion` turns early completion into a fatal error and takes priority over restart. `on_error = StopHost` also prevents restart; `OnFailure` with `StopHost` is rejected at build time. Backoff uses exponential delay (1s initial, 30s max, 2x multiplier) with jitter by default; `max_restarts` counts consecutive restarts and `reset_after` resets both the count and backoff after a stable run. `None` means unlimited restarts and makes `on_exhausted` unreachable.

@@ -124,10 +124,11 @@ pub fn render_scalar_page(options: &ScalarOptions) -> String {
 pub trait ScalarWebApplicationExt {
     fn map_scalar(&mut self, path: &str) -> WebResult<RouteHandlerBuilder<'_>>;
 
+    /// Mounts the Scalar UI at `path`, configuring [`ScalarOptions`] on top of the defaults.
     fn map_scalar_with(
         &mut self,
         path: &str,
-        options: ScalarOptions,
+        configure: impl FnOnce(&mut ScalarOptions),
     ) -> WebResult<RouteHandlerBuilder<'_>>;
 
     fn map_scalar_api_reference(&mut self) -> WebResult<RouteHandlerBuilder<'_>>;
@@ -141,8 +142,10 @@ impl ScalarWebApplicationExt for WebApplication {
     fn map_scalar_with(
         &mut self,
         path: &str,
-        options: ScalarOptions,
+        configure: impl FnOnce(&mut ScalarOptions),
     ) -> WebResult<RouteHandlerBuilder<'_>> {
+        let mut options = ScalarOptions::default();
+        configure(&mut options);
         register_scalar_route(self, path, options)
     }
 

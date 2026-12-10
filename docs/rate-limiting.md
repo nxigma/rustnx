@@ -6,7 +6,7 @@
 
 ```rust
 use std::time::Duration;
-use rustnx::web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy, SlidingWindowOptions};
+use rustnx::web::{FixedWindowLimiter, FixedWindowOptions, RateLimitPolicy};
 
 let mut builder = WebApplication::builder();
 builder.add_rate_limiter(|rl| {
@@ -17,10 +17,11 @@ builder.add_rate_limiter(|rl| {
         )))
         .with_partition_key(|ctx| ctx.header("x-api-key").unwrap_or("anon").to_string()),
     );
-    rl.add_sliding_window_limiter(
-        "Strict",
-        SlidingWindowOptions::new(10, Duration::from_secs(60), 6),
-    );
+    rl.add_sliding_window_limiter("Strict", |options| {
+        options.permit_limit = 10;
+        options.window = Duration::from_secs(60);
+        options.segments_per_window = 6;
+    });
 });
 
 let mut app = builder.build();

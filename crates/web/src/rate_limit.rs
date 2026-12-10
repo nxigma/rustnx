@@ -159,7 +159,7 @@ pub trait RateLimiter: Send + Sync + 'static {
     fn acquire(&self, key: &str) -> RateLimitLease;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct FixedWindowOptions {
     pub permit_limit: usize,
@@ -259,7 +259,7 @@ impl RateLimiter for FixedWindowLimiter {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct SlidingWindowOptions {
     pub permit_limit: usize,
@@ -378,7 +378,7 @@ impl RateLimiter for SlidingWindowLimiter {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct TokenBucketOptions {
     pub token_limit: usize,
@@ -511,7 +511,7 @@ impl RateLimiter for TokenBucketLimiter {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ConcurrencyOptions {
     pub permit_limit: usize,
@@ -645,38 +645,91 @@ impl RateLimiterOptions {
         Self::default()
     }
 
+    /// Adds a fixed-window policy named `name`, configured on top of the
+    /// [`FixedWindowOptions`] defaults.
+    ///
+    /// # Panics
+    ///
+    /// If `permit_limit` or `window` is left at zero.
     pub fn add_fixed_window_limiter(
         &mut self,
         name: impl Into<String>,
-        options: FixedWindowOptions,
+        configure: impl FnOnce(&mut FixedWindowOptions),
     ) -> &mut Self {
+        let name = name.into();
+        let mut options = FixedWindowOptions::default();
+        configure(&mut options);
+        require(&name, "permit_limit", options.permit_limit > 0);
+        require(&name, "window", !options.window.is_zero());
         self.add_policy(name, RateLimitPolicy::new(FixedWindowLimiter::new(options)))
     }
 
+    /// Adds a sliding-window policy named `name`, configured on top of the
+    /// [`SlidingWindowOptions`] defaults.
+    ///
+    /// # Panics
+    ///
+    /// If `permit_limit`, `window` or `segments_per_window` is left at zero.
     pub fn add_sliding_window_limiter(
         &mut self,
         name: impl Into<String>,
-        options: SlidingWindowOptions,
+        configure: impl FnOnce(&mut SlidingWindowOptions),
     ) -> &mut Self {
+        let name = name.into();
+        let mut options = SlidingWindowOptions::default();
+        configure(&mut options);
+        require(&name, "permit_limit", options.permit_limit > 0);
+        require(&name, "window", !options.window.is_zero());
+        require(
+            &name,
+            "segments_per_window",
+            options.segments_per_window > 0,
+        );
         self.add_policy(
             name,
             RateLimitPolicy::new(SlidingWindowLimiter::new(options)),
         )
     }
 
+    /// Adds a token-bucket policy named `name`, configured on top of the
+    /// [`TokenBucketOptions`] defaults.
+    ///
+    /// # Panics
+    ///
+    /// If `token_limit`, `tokens_per_period` or `replenishment_period` is left at zero.
     pub fn add_token_bucket_limiter(
         &mut self,
         name: impl Into<String>,
-        options: TokenBucketOptions,
+        configure: impl FnOnce(&mut TokenBucketOptions),
     ) -> &mut Self {
+        let name = name.into();
+        let mut options = TokenBucketOptions::default();
+        configure(&mut options);
+        require(&name, "token_limit", options.token_limit > 0);
+        require(&name, "tokens_per_period", options.tokens_per_period > 0);
+        require(
+            &name,
+            "replenishment_period",
+            !options.replenishment_period.is_zero(),
+        );
         self.add_policy(name, RateLimitPolicy::new(TokenBucketLimiter::new(options)))
     }
 
+    /// Adds a concurrency policy named `name`, configured on top of the
+    /// [`ConcurrencyOptions`] defaults.
+    ///
+    /// # Panics
+    ///
+    /// If `permit_limit` is left at zero.
     pub fn add_concurrency_limiter(
         &mut self,
         name: impl Into<String>,
-        options: ConcurrencyOptions,
+        configure: impl FnOnce(&mut ConcurrencyOptions),
     ) -> &mut Self {
+        let name = name.into();
+        let mut options = ConcurrencyOptions::default();
+        configure(&mut options);
+        require(&name, "permit_limit", options.permit_limit > 0);
         self.add_policy(name, RateLimitPolicy::new(ConcurrencyLimiter::new(options)))
     }
 
@@ -707,6 +760,14 @@ impl RateLimiterOptions {
             None => self.default_policy.as_ref(),
         }
     }
+}
+
+/// Panics with the policy name and field when a rate-limit option was left unset.
+fn require(policy: &str, field: &str, valid: bool) {
+    assert!(
+        valid,
+        "rate limit policy `{policy}`: `{field}` must be greater than zero"
+    );
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -317,7 +317,9 @@ async fn supports_ignore_and_require_metadata_and_endpoint_filter() {
     let mut builder2 = WebApplication::builder();
     builder2
         .services()
-        .add_antiforgery(AntiforgeryOptions::new(test_secret(5)))
+        .add_antiforgery(|options| {
+            options.with_secret(test_secret(5));
+        })
         .unwrap();
     let mut app2 = builder2.build();
 

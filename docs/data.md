@@ -5,13 +5,13 @@
 ## Registering `DbContext`
 
 ```rust
-use rustnx::data::{DataServiceCollectionExt, DbContext, DbContextOptions};
+use rustnx::data::{DataServiceCollectionExt, DbContext};
 use rustnx::web::{FromServices, Results, WebApplication};
 
 let mut builder = WebApplication::builder();
 builder
     .services()
-    .add_db_context(DbContextOptions::new("sqlite::memory:"));
+    .add_db_context(|options| options.connection_string = "sqlite::memory:".to_string());
 // Or bind from Configuration ("Database"):
 // builder.services().add_db_context_from_configuration("Database");
 
@@ -28,7 +28,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 ## Querying & Change Tracking
 
 - **Querying**: `db.set::<E>().find(id).await?`, `db.set::<E>().to_list().await?`, or fluent `db.set::<E>().query().filter(...).order_by(...).skip(...).take(...).as_no_tracking().to_list().await?`. Both `order_by` and `try_order_by` validate columns against `E::columns()` and reject unmapped columns with `DataError::InvalidEntity`.
-- **No-Tracking Shortcuts & Context Default**: Call `db.set::<E>().as_no_tracking()`, `db.set::<E>().find_no_tracking(id)`, or configure `DbContextOptions::with_query_tracking_behavior(QueryTrackingBehavior::NoTracking)` (or `DbContext::with_query_tracking_behavior`) for read-heavy contexts, overriding per query with `.as_tracking()`.
+- **No-Tracking Shortcuts & Context Default**: Call `db.set::<E>().as_no_tracking()`, `db.set::<E>().find_no_tracking(id)`, or set `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` in `add_db_context` (or call `DbContext::with_query_tracking_behavior`) for read-heavy contexts, overriding per query with `.as_tracking()`.
 - **Unit of Work**: `add`, `update`, `remove`, and `remove_by_key` record `Added`, `Modified`, and `Deleted` states in `ChangeTracker` (`add` followed by `update` on the same key preserves `Added` so `INSERT` still executes with updated values). `db.save_changes().await?` executes all pending statements inside a single SQL transaction, rolling back automatically on error and returning `DataError::ConcurrencyConflict` if an update/delete affects 0 rows. Note: unshared in-memory SQLite (`sqlite::memory:`) pools automatically clamp to 1 persistent connection so queries and transactions share the same in-memory database.
 
 ## Explicit Transactions, Savepoints & Nested Unit of Work

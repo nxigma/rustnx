@@ -1,6 +1,6 @@
 use http::StatusCode;
 use rustnx::data::{
-    DataServiceCollectionExt, DbContext, DbContextOptions, Entity, Result as DataResult, Row,
+    DataServiceCollectionExt, DbContext, Entity, Result as DataResult, Row,
 };
 use rustnx::web::{FromServices, Results, WebApplication};
 use serde::Serialize;
@@ -51,7 +51,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut builder = WebApplication::builder();
     builder
         .services()
-        .add_db_context(DbContextOptions::new("sqlite::memory:"));
+        .add_db_context(|options| options.connection_string = "sqlite::memory:".to_string());
 
     let mut app = builder.build();
 

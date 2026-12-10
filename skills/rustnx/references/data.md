@@ -9,13 +9,13 @@ The layer is built on `sqlx` (`AnyPool`) and `sea-query`: `Entity`, `DbSet<E>`, 
 ## Register the Context
 
 ```rust
-use rustnx::data::{DataServiceCollectionExt, DbContext, DbContextOptions};
+use rustnx::data::{DataServiceCollectionExt, DbContext};
 use rustnx::web::WebApplication;
 
 let mut builder = WebApplication::builder();
 builder
     .services()
-    .add_db_context(DbContextOptions::new("sqlite::memory:"));
+    .add_db_context(|options| options.connection_string = "sqlite::memory:".to_string());
 
 let mut app = builder.build();
 ```
@@ -23,7 +23,7 @@ let mut app = builder.build();
 - `DbPool` is a singleton; `DbContext` is scoped to one HTTP request (one unit of work + `ChangeTracker`).
 - Bind from configuration with `add_db_context_from_configuration("Database")`.
 - Unshared in-memory SQLite pools clamp to one persistent connection so queries and transactions share the database.
-- `DbContextOptions::new(url)` sets pool size; `.with_query_tracking_behavior(QueryTrackingBehavior::NoTracking)` changes the default.
+- `add_db_context(|options| ...)` configures `DbContextOptions` on top of the defaults (pool of 10; unshared in-memory SQLite always uses one connection); set `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` to change the default tracking.
 
 ## Entity
 

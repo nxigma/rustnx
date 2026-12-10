@@ -544,10 +544,11 @@ pub trait HostServiceCollectionExt {
         T: BackgroundService,
         F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static;
 
-    /// Registers a [`BackgroundService`] factory with an explicit supervision policy.
+    /// Registers a [`BackgroundService`] factory with a supervision policy configured on top
+    /// of the [`BackgroundServiceOptions`] defaults.
     fn add_background_service_with_options<T, F>(
         &mut self,
-        options: BackgroundServiceOptions,
+        configure: impl FnOnce(&mut BackgroundServiceOptions),
         factory: F,
     ) -> &mut Self
     where
@@ -590,13 +591,15 @@ impl HostServiceCollectionExt for ServiceCollection {
 
     fn add_background_service_with_options<T, F>(
         &mut self,
-        options: BackgroundServiceOptions,
+        configure: impl FnOnce(&mut BackgroundServiceOptions),
         factory: F,
     ) -> &mut Self
     where
         T: BackgroundService,
         F: Fn(&mut ResolveContext<'_>) -> Result<T> + Send + Sync + 'static,
     {
+        let mut options = BackgroundServiceOptions::default();
+        configure(&mut options);
         self.add_singleton_arc::<dyn HostedService, _>(move |ctx| {
             build_background_service(ctx, options.clone(), &factory)
         })
@@ -661,7 +664,7 @@ impl Default for HostApplicationBuilder {
 impl HostApplicationBuilder {
     /// Creates a new [`HostApplicationBuilder`] with default settings.
     pub fn new() -> Self {
-        Self::with_settings(HostApplicationBuilderSettings::default())
+        Self::from_settings(HostApplicationBuilderSettings::default())
     }
 
     /// Creates a new [`HostApplicationBuilder`] with command-line arguments.
@@ -670,14 +673,26 @@ impl HostApplicationBuilder {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self::with_settings(HostApplicationBuilderSettings {
-            args: args.into_iter().map(Into::into).collect(),
-            ..Default::default()
-        })
+        let args = args.into_iter().map(Into::into).collect();
+        Self::with_settings(|settings| settings.args = args)
     }
 
-    /// Creates a new [`HostApplicationBuilder`] with explicit settings.
-    pub fn with_settings(settings: HostApplicationBuilderSettings) -> Self {
+    /// Creates a new [`HostApplicationBuilder`], configuring its settings on top of the
+    /// defaults:
+    ///
+    /// ```no_run
+    /// # use rustnx_hosting::HostApplicationBuilder;
+    /// let builder = HostApplicationBuilder::with_settings(|settings| {
+    ///     settings.environment_name = Some("Staging".to_string());
+    /// });
+    /// ```
+    pub fn with_settings(configure: impl FnOnce(&mut HostApplicationBuilderSettings)) -> Self {
+        let mut settings = HostApplicationBuilderSettings::default();
+        configure(&mut settings);
+        Self::from_settings(settings)
+    }
+
+    fn from_settings(settings: HostApplicationBuilderSettings) -> Self {
         let content_root_path = settings
             .content_root_path
             .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));

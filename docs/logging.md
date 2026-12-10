@@ -25,13 +25,13 @@ In `appsettings.json`:
 Enable request logging on `WebApplication`:
 
 ```rust
-use rustnx::web::{HttpLoggingOptions, WebApplication};
+use rustnx::web::WebApplication;
 
 let mut app = WebApplication::builder().build();
-let mut logging = HttpLoggingOptions::default();
-logging.include_query = true;
-logging.skip_paths = vec!["/health".to_string()];
-app.use_http_logging_with(logging);
+app.use_http_logging_with(|options| {
+    options.include_query = true;
+    options.skip_paths = vec!["/health".to_string()];
+});
 ```
 
 Requests are logged with method, path, status code, and latency (`elapsed_ms`), using `info` for `< 400`, `warn` for `4xx`, and `error` for `5xx` or unhandled errors.

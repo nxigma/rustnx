@@ -1150,10 +1150,8 @@ fn resolve_connection_string(cwd: &Path, explicit: Option<String>) -> Result<Str
         return Ok(conn);
     }
 
-    let builder = rustnx_hosting::HostApplicationBuilder::with_settings({
-        let mut settings = rustnx_hosting::HostApplicationBuilderSettings::default();
+    let builder = rustnx_hosting::HostApplicationBuilder::with_settings(|settings| {
         settings.content_root_path = Some(cwd.to_path_buf());
-        settings
     });
 
     builder

@@ -206,13 +206,11 @@ async fn save_changes_rolls_back_transaction_on_error() {
 #[tokio::test]
 async fn web_application_resolves_scoped_db_context_and_health_check() {
     let mut builder = WebApplication::builder();
-    builder.services().add_db_context({
-        let mut options = DbContextOptions::default();
+    builder.services().add_db_context(|options| {
         options.connection_string = "sqlite::memory:".to_string();
         options.max_connections = 1;
         options.min_connections = 1;
         options.acquire_timeout_secs = 5;
-        options
     });
     builder
         .services()
@@ -419,17 +417,13 @@ async fn query_tracking_behavior_no_tracking_disables_default_tracking_and_as_tr
 #[tokio::test]
 async fn di_applies_db_context_options_query_tracking_behavior() {
     let mut builder = WebApplication::builder();
-    builder.services().add_db_context(
-        {
-            let mut options = DbContextOptions::default();
-            options.connection_string = "sqlite::memory:".to_string();
-            options.max_connections = 1;
-            options.min_connections = 1;
-            options.acquire_timeout_secs = 5;
-            options
-        }
-        .with_query_tracking_behavior(QueryTrackingBehavior::NoTracking),
-    );
+    builder.services().add_db_context(|options| {
+        options.connection_string = "sqlite::memory:".to_string();
+        options.max_connections = 1;
+        options.min_connections = 1;
+        options.acquire_timeout_secs = 5;
+        options.query_tracking_behavior = QueryTrackingBehavior::NoTracking;
+    });
 
     let mut app = builder.build();
     {

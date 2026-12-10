@@ -418,11 +418,21 @@ impl EndpointFilter for AntiforgeryFilter {
 
 /// Extension trait to register [`Antiforgery`] and [`AntiforgeryFilter`] in a [`ServiceCollection`].
 pub trait AntiforgeryServiceCollectionExt {
-    fn add_antiforgery(&mut self, options: AntiforgeryOptions) -> WebResult<&mut Self>;
+    /// Registers [`Antiforgery`] and [`AntiforgeryFilter`] with [`AntiforgeryOptions`]
+    /// configured on top of the defaults. Fails if the resulting options are invalid.
+    fn add_antiforgery(
+        &mut self,
+        configure: impl FnOnce(&mut AntiforgeryOptions),
+    ) -> WebResult<&mut Self>;
 }
 
 impl AntiforgeryServiceCollectionExt for ServiceCollection {
-    fn add_antiforgery(&mut self, options: AntiforgeryOptions) -> WebResult<&mut Self> {
+    fn add_antiforgery(
+        &mut self,
+        configure: impl FnOnce(&mut AntiforgeryOptions),
+    ) -> WebResult<&mut Self> {
+        let mut options = AntiforgeryOptions::default();
+        configure(&mut options);
         let service = Antiforgery::new(options)?;
         let filter = AntiforgeryFilter::new(Arc::new(service.clone()));
         self.add_singleton_instance(service);

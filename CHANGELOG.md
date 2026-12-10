@@ -11,23 +11,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Experimental per-core serving (`rustnx-web`)**: `HttpServerOptions::per_core_workers` (default `None`) serves connections on N dedicated threads, each with its own single-threaded runtime and `SO_REUSEPORT` listener; a connection never moves between threads. Unix only. Under uniform load with many connections it lowers p99 latency markedly (c=1024: `2.3–4.2x` lower); with CPU spikes inside handlers, a few heavy connections, or few upstream connections (e.g. behind a reverse proxy) the default work-stealing runtime is more predictable. While the server runs, other processes of the same user can bind the same port.
 
-- Constructors for options types that have no `Default`: `FixedWindowOptions::new`, `SlidingWindowOptions::new`, `TokenBucketOptions::new`, `ConcurrencyOptions::new` (`rustnx-web`), `CreateProjectOptions::new` / `with_workspace_root` (`rustnx-core`), and `JwtBearerOptions::new(decoding_key, algorithm)` (`rustnx-auth`) for keys other than an HS256 secret. `ServiceProviderOptions::with_validate_on_build` (`rustnx-hosting`).
+- Constructors for options types that need required values: `FixedWindowOptions::new`, `SlidingWindowOptions::new`, `TokenBucketOptions::new`, `ConcurrencyOptions::new` (`rustnx-web`), `CreateProjectOptions::new` / `with_workspace_root` (`rustnx-core`), and `JwtBearerOptions::new(decoding_key, algorithm)` (`rustnx-auth`) for keys other than an HS256 secret. `ServiceProviderOptions::with_validate_on_build` (`rustnx-hosting`).
 
 ### Changed
 
-- **Breaking (all crates)**: the public options and settings structs are now `#[non_exhaustive]`, so new fields can be added in minor releases without breaking code. Code outside RustNX can no longer build them with a struct literal, including `..Default::default()`. Start from `Default::default()` or the type's constructor and assign the fields:
+- **Breaking (all crates)**: the public options and settings structs are now `#[non_exhaustive]`, so new fields can be added in minor releases without breaking code. Code outside RustNX can no longer build them with a struct literal, including `..Default::default()`; start from `Default::default()` or the type's constructor and assign the fields. Fields stay public and readable. Affected: `HttpServerOptions`, `AntiforgeryOptions`, `AntiforgeryTokenOptions`, `CookieOptions`, `ForwardedHeadersOptions`, `HttpLoggingOptions`, `ExceptionHandlerOptions`, `FixedWindowOptions`, `SlidingWindowOptions`, `TokenBucketOptions`, `ConcurrencyOptions` (`rustnx-web`); `HostApplicationBuilderSettings`, `HostOptions`, `BackgroundServiceOptions`, `BackoffOptions`, `ServiceProviderOptions`, `LoggingOptions` (`rustnx-hosting`); `JwtBearerOptions` (`rustnx-auth`); `DbContextOptions` (`rustnx-data`); `OpenApiOptions`, `ScalarOptions` (`rustnx-openapi`); `HealthCheckOptions` (`rustnx-health-checks`); `CircuitBreakerOptions` (`rustnx-resilience`); `TelemetryOptions` (`rustnx-telemetry`); `CreateProjectOptions` (`rustnx-core`). This also covers the new `HttpServerOptions::per_core_workers` field.
+- **Breaking (all crates)**: registration APIs that took an options value now take a closure that configures the defaults, as `configure_server`, `add_cors` and `add_rate_limiter` already did (the ASP.NET Core `AddX(o => ...)` shape): `WebApplication::builder_with_settings`, `WebApplicationBuilder::with_settings`, `HostApplicationBuilder::with_settings`, `WebApplication::use_http_logging_with`, `RateLimiterOptions::add_fixed_window_limiter` / `add_sliding_window_limiter` / `add_token_bucket_limiter` / `add_concurrency_limiter`, `HostServiceCollectionExt::add_background_service_with_options`, `ScalarWebApplicationExt::map_scalar_with`, `DataServiceCollectionExt::add_db_context`, and `AntiforgeryServiceCollectionExt::add_antiforgery`. To pass an existing value, assign it: `|o| *o = options`.
 
   ```rust
   // before
-  let settings = HostApplicationBuilderSettings { args, ..Default::default() };
-  let limiter = FixedWindowOptions { permit_limit: 100, window: Duration::from_secs(60) };
+  let builder = WebApplication::builder_with_settings(HostApplicationBuilderSettings {
+      environment_name: Some("Staging".into()),
+      ..Default::default()
+  });
+  rl.add_fixed_window_limiter("api", FixedWindowOptions { permit_limit: 100, window: Duration::from_secs(60) });
+  services.add_db_context(DbContextOptions::new("postgres://localhost/app"));
   // after
-  let mut settings = HostApplicationBuilderSettings::default();
-  settings.args = args;
-  let limiter = FixedWindowOptions::new(100, Duration::from_secs(60));
+  let builder = WebApplication::builder_with_settings(|s| s.environment_name = Some("Staging".into()));
+  rl.add_fixed_window_limiter("api", |o| {
+      o.permit_limit = 100;
+      o.window = Duration::from_secs(60);
+  });
+  services.add_db_context(|o| o.connection_string = "postgres://localhost/app".into());
   ```
 
-  Fields stay public and readable. Affected: `HttpServerOptions`, `AntiforgeryOptions`, `AntiforgeryTokenOptions`, `CookieOptions`, `ForwardedHeadersOptions`, `HttpLoggingOptions`, `ExceptionHandlerOptions`, `FixedWindowOptions`, `SlidingWindowOptions`, `TokenBucketOptions`, `ConcurrencyOptions` (`rustnx-web`); `HostApplicationBuilderSettings`, `HostOptions`, `BackgroundServiceOptions`, `BackoffOptions`, `ServiceProviderOptions`, `LoggingOptions` (`rustnx-hosting`); `JwtBearerOptions` (`rustnx-auth`); `DbContextOptions` (`rustnx-data`); `OpenApiOptions`, `ScalarOptions` (`rustnx-openapi`); `HealthCheckOptions` (`rustnx-health-checks`); `CircuitBreakerOptions` (`rustnx-resilience`); `TelemetryOptions` (`rustnx-telemetry`); `CreateProjectOptions` (`rustnx-core`). This also covers the new `HttpServerOptions::per_core_workers` field.
+  `map_health_checks_with`, `build_with_options`, `with_circuit_breaker` and `add_jwt_bearer` still take a value, as their ASP.NET Core and Polly counterparts do.
+- **Breaking (`rustnx-web`)**: the closure-based `add_*_limiter` methods panic at registration when a required limit (`permit_limit`, `window`, `segments_per_window`, `token_limit`, `tokens_per_period`, `replenishment_period`) is left at zero, instead of building a limiter that never limits. The limiter types' `new` constructors are unchanged.
+- **Behavior (`rustnx-data`)**: `DbContextOptions::default()` now has `max_connections = 10`, the value `DbContextOptions::new` already used for real databases (it was `1`). Options built from `Default`, including `add_db_context_from_configuration` without a `MaxConnections` key, now get a pool of 10. Unshared in-memory SQLite still uses a single connection.
 
 ## [0.9.2] - 2026-12-10
 

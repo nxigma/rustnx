@@ -6,8 +6,7 @@ use http::{Request, StatusCode};
 use http_body_util::Full;
 use rustnx_web::{
     ConcurrencyLimiter, ConcurrencyOptions, FixedWindowLimiter, FixedWindowOptions,
-    RateLimitPolicy, Results, SlidingWindowOptions, TokenBucketLimiter, TokenBucketOptions,
-    WebApplication, WebResponse,
+    RateLimitPolicy, Results, TokenBucketLimiter, TokenBucketOptions, WebApplication, WebResponse,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -36,10 +35,11 @@ async fn fixed_window_and_route_group_overrides_enforce_429_and_retry_after() {
             )))
             .with_partition_key(|ctx| ctx.header("x-api-key").unwrap_or("anon").to_string()),
         );
-        rl.add_sliding_window_limiter(
-            "Strict",
-            SlidingWindowOptions::new(1, Duration::from_secs(30), 3),
-        );
+        rl.add_sliding_window_limiter("Strict", |options| {
+            options.permit_limit = 1;
+            options.window = Duration::from_secs(30);
+            options.segments_per_window = 3;
+        });
     });
 
     let mut app = builder.build();
@@ -188,4 +188,25 @@ async fn concurrency_limiter_releases_permit_when_request_completes() {
     .await
     .unwrap();
     assert_eq!(third.status(), StatusCode::OK);
+}
+
+#[test]
+#[should_panic(expected = "rate limit policy `api`: `window` must be greater than zero")]
+fn fixed_window_limiter_rejects_unset_window() {
+    let mut builder = WebApplication::builder();
+    builder.add_rate_limiter(|rl| {
+        rl.add_fixed_window_limiter("api", |options| options.permit_limit = 10);
+    });
+}
+
+#[test]
+#[should_panic(expected = "rate limit policy `api`: `tokens_per_period` must be greater than zero")]
+fn token_bucket_limiter_rejects_unset_refill() {
+    let mut builder = WebApplication::builder();
+    builder.add_rate_limiter(|rl| {
+        rl.add_token_bucket_limiter("api", |options| {
+            options.token_limit = 10;
+            options.replenishment_period = Duration::from_secs(1);
+        });
+    });
 }

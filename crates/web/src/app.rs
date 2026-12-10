@@ -127,8 +127,9 @@ impl WebApplicationBuilder {
         Self::with_host_builder(HostApplicationBuilder::with_args(args))
     }
 
-    pub fn with_settings(settings: HostApplicationBuilderSettings) -> Self {
-        Self::with_host_builder(HostApplicationBuilder::with_settings(settings))
+    /// Creates a builder, configuring the host settings on top of the defaults.
+    pub fn with_settings(configure: impl FnOnce(&mut HostApplicationBuilderSettings)) -> Self {
+        Self::with_host_builder(HostApplicationBuilder::with_settings(configure))
     }
 
     fn with_host_builder(host_builder: HostApplicationBuilder) -> Self {
@@ -281,7 +282,7 @@ impl WebApplicationBuilder {
         if let Some(antiforgery_options) = self.antiforgery_options.take() {
             self.host_builder
                 .services
-                .add_antiforgery(antiforgery_options)?;
+                .add_antiforgery(|o| *o = antiforgery_options)?;
         }
         let host = self.host_builder.build()?;
         let services = host.services().clone();
@@ -356,10 +357,18 @@ impl WebApplication {
         WebApplicationBuilder::with_args(args)
     }
 
+    /// Creates a builder, configuring the host settings on top of the defaults:
+    ///
+    /// ```no_run
+    /// # use rustnx_web::WebApplication;
+    /// let builder = WebApplication::builder_with_settings(|settings| {
+    ///     settings.environment_name = Some("Development".to_string());
+    /// });
+    /// ```
     pub fn builder_with_settings(
-        settings: HostApplicationBuilderSettings,
+        configure: impl FnOnce(&mut HostApplicationBuilderSettings),
     ) -> WebApplicationBuilder {
-        WebApplicationBuilder::with_settings(settings)
+        WebApplicationBuilder::with_settings(configure)
     }
 
     pub fn services(&self) -> &ServiceProvider {
@@ -487,10 +496,16 @@ impl WebApplication {
     }
 
     pub fn use_http_logging(&mut self) -> &mut Self {
-        self.use_http_logging_with(HttpLoggingOptions::default())
+        self.use_http_logging_with(|_| {})
     }
 
-    pub fn use_http_logging_with(&mut self, options: HttpLoggingOptions) -> &mut Self {
+    /// Adds request logging, configuring [`HttpLoggingOptions`] on top of the defaults.
+    pub fn use_http_logging_with(
+        &mut self,
+        configure: impl FnOnce(&mut HttpLoggingOptions),
+    ) -> &mut Self {
+        let mut options = HttpLoggingOptions::default();
+        configure(&mut options);
         self.push_middleware(http_logging_middleware(options));
         self
     }

@@ -810,8 +810,20 @@ pub(crate) async fn fetch_optional_bound(
 
 /// Extension methods on [`ServiceCollection`] for registering [`DbPool`] and [`DbContext`].
 pub trait DataServiceCollectionExt {
-    /// Registers [`DbContextOptions`], a singleton [`DbPool`], and a scoped [`DbContext`].
-    fn add_db_context(&mut self, options: DbContextOptions) -> &mut Self;
+    /// Registers [`DbContextOptions`] configured by `configure`, a singleton [`DbPool`], and
+    /// a scoped [`DbContext`]:
+    ///
+    /// ```no_run
+    /// # use rustnx_data::DataServiceCollectionExt;
+    /// # use rustnx_hosting::ServiceCollection;
+    /// # let mut services = ServiceCollection::new();
+    /// services.add_db_context(|options| {
+    ///     options.connection_string = "postgres://localhost/app".to_string();
+    /// });
+    /// ```
+    fn add_db_context<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: Fn(&mut DbContextOptions) + Send + Sync + 'static;
 
     /// Binds [`DbContextOptions`] from `Configuration` section `section`,
     /// registering a singleton [`DbPool`] and a scoped [`DbContext`].
@@ -819,10 +831,11 @@ pub trait DataServiceCollectionExt {
 }
 
 impl DataServiceCollectionExt for ServiceCollection {
-    fn add_db_context(&mut self, options: DbContextOptions) -> &mut Self {
-        self.add_options::<DbContextOptions>().configure(move |o| {
-            *o = options.clone();
-        });
+    fn add_db_context<F>(&mut self, configure: F) -> &mut Self
+    where
+        F: Fn(&mut DbContextOptions) + Send + Sync + 'static,
+    {
+        self.add_options::<DbContextOptions>().configure(configure);
         register_pool_and_context(self);
         self
     }

@@ -174,13 +174,13 @@ async fn main() -> Result<()> {
 ```
 
 ```rust
-use rustnx::web::{HttpLoggingOptions, WebApplication};
+use rustnx::web::WebApplication;
 
 let mut app = WebApplication::builder().build();
-let mut logging = HttpLoggingOptions::default();
-logging.include_query = true;
-logging.skip_paths = vec!["/health".to_string()];
-app.use_http_logging_with(logging);
+app.use_http_logging_with(|options| {
+    options.include_query = true;
+    options.skip_paths = vec!["/health".to_string()];
+});
 ```
 
 Requests log method, path, status, and latency; `info` below 400, `warn` for 4xx, `error` for 5xx.

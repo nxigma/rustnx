@@ -104,19 +104,17 @@ app.export_openapi_strict("openapi.json")?;
 With `openapi-scalar`:
 
 ```rust
-use rustnx::openapi::{OpenApiWebApplicationExt, ScalarOptions, ScalarWebApplicationExt};
+use rustnx::openapi::{OpenApiWebApplicationExt, ScalarWebApplicationExt};
 
 if app.environment().is_development() {
     app.map_openapi("/openapi/v1.json")?;
     app.map_scalar("/docs")?;
 
-    app.map_scalar_with(
-        "/reference",
-        ScalarOptions::new()
-            .with_title("Catalog API Docs")
-            .with_theme("moon")
-            .with_openapi_url("/openapi/v1.json"),
-    )?;
+    app.map_scalar_with("/reference", |options| {
+        options.title = "Catalog API Docs".to_string();
+        options.theme = "moon".to_string();
+        options.openapi_url = "/openapi/v1.json".to_string();
+    })?;
 }
 ```
 

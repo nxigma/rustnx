@@ -18,7 +18,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body::{Body, Frame};
 use http_body_util::Full;
-use rustnx_hosting::{AsyncDispose, DisposeFuture, HostApplicationBuilderSettings};
+use rustnx_hosting::{AsyncDispose, DisposeFuture};
 use rustnx_web::{
     CancellationToken, CorsPolicy, DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT,
     DEFAULT_MAX_CONNECTIONS, ExceptionHandlerOptions, FixedWindowLimiter, FixedWindowOptions,
@@ -487,10 +487,8 @@ async fn internal_error_details_are_hidden_in_production_and_shown_in_developmen
         "An unexpected internal error occurred."
     );
 
-    let mut dev_app = WebApplication::builder_with_settings({
-        let mut settings = HostApplicationBuilderSettings::default();
+    let mut dev_app = WebApplication::builder_with_settings(|settings| {
         settings.environment_name = Some("Development".to_string());
-        settings
     })
     .build();
     dev_app

@@ -5,8 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use http::StatusCode;
 use rustnx_hosting::{
     AsyncDispose, BackgroundFuture, BackgroundService, CancellationToken, DiError, DisposeFuture,
-    HostApplicationBuilderSettings, HostFuture, HostServiceCollectionExt, HostedService, Options,
-    OptionsServiceCollectionExt,
+    HostFuture, HostServiceCollectionExt, HostedService, Options, OptionsServiceCollectionExt,
 };
 use rustnx_web::{FromServices, Results, WebApplication, WebError};
 use serde::Deserialize;
@@ -56,12 +55,10 @@ async fn web_application_integrates_configuration_environment_and_options() {
     )
     .unwrap();
 
-    let mut builder = WebApplication::builder_with_settings({
-        let mut settings = HostApplicationBuilderSettings::default();
+    let mut builder = WebApplication::builder_with_settings(|settings| {
         settings.args = vec!["--Greeting:message=hello from cli".to_string()];
         settings.environment_name = Some("Development".to_string());
         settings.content_root_path = Some(dir.path().to_path_buf());
-        settings
     });
 
     assert!(builder.environment().is_development());
