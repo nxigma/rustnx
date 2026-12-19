@@ -31,6 +31,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 - [Routing & Endpoints](docs/routing.md): `map_*`, path parameters, wildcard routes, `Endpoint` trait, metadata.
 - [Route Groups](docs/route-groups.md): Prefixes, nested groups, inherited middleware/filters/metadata.
 - [Declarative Binding (`From*`)](docs/declarative-binding.md): `FromRoute`, `FromQuery`, `FromBody`, `FromHeader`, `FromServices`, `CancellationToken`.
+- [Static Files & Assets](docs/static-files.md): `map_static`, `map_assets`, SPA fallback, ETags/`304`, content fingerprints, immutable caching, `rust-embed`/`include-dir`.
 - [HTTP Context & Lifecycle](docs/http-context.md): `RequestContext`, request items, cancellation, request-scoped state.
 - [Middleware](docs/middleware.md): Closure middleware, DI-resolved `MiddlewareService`, group-scoped pipelines.
 - [Responses](docs/responses.md): `Results` helpers, JSON/text/stream responses, `ProblemDetails`.

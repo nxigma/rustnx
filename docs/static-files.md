@@ -27,6 +27,12 @@ directory index.
   body.
 - Requests containing `..`, backslashes, absolute paths, or symlinks that
   resolve outside the root return `404 Not Found`.
+- `GET`/`HEAD` responses carry a weak `ETag` derived from the file size and
+  modification time (nanoseconds) plus `Last-Modified`. Matching `If-None-Match`
+  or `If-Modified-Since` requests return `304 Not Modified` without opening the
+  body stream. No default `Cache-Control` is added, and `map_static` does not
+  serve content-fingerprinted URLs; use an `AssetProvider` when you need
+  immutable fingerprinting.
 
 Group prefixes apply normally:
 
@@ -67,6 +73,29 @@ Use `Asset::from_vec(...)` for owned bytes, `Asset::from_cow(...)` for borrowed
 or owned bytes, `.with_content_type("application/wasm")` to override
 extension-based detection, and `.with_cache_control("public, max-age=3600")`
 to set a cache policy for that asset.
+
+### Caching, ETags, and fingerprints
+
+- Asset responses carry a strong `ETag` derived from the SHA-256 content digest
+  and default to `Cache-Control: no-cache`, so caches may store the response but
+  must revalidate it with `If-None-Match`. `If-Modified-Since` is evaluated when
+  the asset has a `Last-Modified` value (`.with_last_modified(...)`).
+- Conditional `GET`/`HEAD` requests that match return `304 Not Modified` with
+  the validators and no body or `Content-Type`. `If-None-Match` takes precedence
+  over `If-Modified-Since`, and entity-tag comparison is weak.
+- A `.with_cache_control(...)` policy overrides the default for that asset,
+  including on fingerprinted URLs.
+- `Asset::fingerprint()` returns the first 16 hex characters of the SHA-256
+  digest, and `Asset::fingerprinted_path("js/app.js")` inserts it before the
+  extension (`js/app.<fingerprint>.js`). Requests for a matching fingerprinted
+  path are served with `Cache-Control: public, max-age=31536000, immutable`
+  (`IMMUTABLE_CACHE_CONTROL`) unless the asset sets its own policy. A stale or
+  unknown fingerprint returns `404 Not Found`; canonical URLs keep using the
+  normal revalidation policy.
+- Precomputed digests avoid hashing on each request: `.with_sha256(digest)`
+  supplies a SHA-256 digest (it must match the data) and `.with_last_modified`
+  supplies the `Last-Modified` time. Custom providers should return assets with
+  these set where possible.
 
 ### `rust-embed`
 
@@ -110,9 +139,9 @@ let mut app = WebApplication::builder().build();
 app.map_assets("/assets", IncludeDirAssets::new(&ASSETS))?;
 ```
 
-The `include_dir` adapter copies file bytes into each response. Prefer
-`rust-embed` or a custom `AssetProvider` for large assets until zero-copy
-serving lands.
+The `include_dir` adapter borrows the embedded static bytes (no per-response
+copy) and caches each file's SHA-256 digest on first use, so ETags and
+fingerprinted URLs work with no repeated hashing.
 
 ## SPA Fallback
 
@@ -129,6 +158,9 @@ app.map_fallback_to_file("index.html", Assets)?;
   registration error.
 - An exact `GET` route at the group root is preserved. For example, if `/` is
   already registered, the fallback only covers other paths.
+- The fallback asset carries the same `ETag` / `Last-Modified` validators and
+  conditional request handling as other assets; its digest is computed once at
+  registration.
 - Do not combine `map_fallback_to_file` with `map_assets("/", ...)`: both claim
   the root and wildcard routes.
 
@@ -140,11 +172,18 @@ app_group.map_fallback_to_file("index.html", Assets)?;
 
 ## Limitations
 
-Neither helper implements range requests, conditional requests, precompressed
-variants, content fingerprints, ETags, or an automatic cache policy yet.
-`Asset::with_cache_control` lets a provider set a policy per asset. Keep static
-roots limited to files that are safe to expose publicly.
+- Neither helper implements range requests or precompressed (Brotli/Gzip)
+  variants yet.
+- `map_static` uses a weak ETag based on size and modification time rather than
+  hashing file contents, because files are streamed. It also has no
+  content-fingerprinted URL form; only `AssetProvider` assets support
+  fingerprinted paths and immutable caching.
+- The `rust-embed` adapter takes its digest and modification time from
+  build-time metadata. The `include_dir` adapter has no modification time and
+  computes each digest on first request. Large dynamically generated assets
+  should be returned with `.with_sha256(...)` to avoid hashing per request.
+- Keep static roots limited to files that are safe to expose publicly.
 
 Remaining work in the [roadmap](../README.md#roadmap) covers a build-time asset
-manifest, Brotli/Gzip precompression, SHA-256 fingerprints, ETag/`304` handling,
-immutable caching, zero-copy serving, and an optional built-in embedding macro.
+manifest with direct route registration, Brotli/Gzip precompression, and an
+optional built-in embedding macro.

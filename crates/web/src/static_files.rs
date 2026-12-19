@@ -1,10 +1,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use http::{HeaderMap, HeaderValue, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
+use crate::caching::{self, Validators};
 use crate::context::RequestContext;
 use crate::error::{WebError, WebResult};
 use crate::response::{Results, WebResponse};
@@ -62,12 +63,17 @@ pub(crate) fn handler(
                 ""
             };
 
-            serve(&root, request_path).await
+            serve(&root, request_path, context.method(), context.headers()).await
         })
     }
 }
 
-async fn serve(root: &Path, request_path: &str) -> WebResult<WebResponse> {
+async fn serve(
+    root: &Path,
+    request_path: &str,
+    method: &Method,
+    request_headers: &HeaderMap,
+) -> WebResult<WebResponse> {
     let relative = sanitize(request_path)?;
     let candidate = root.join(relative);
     let path = resolve_file(root, &candidate).await?;
@@ -78,7 +84,19 @@ async fn serve(root: &Path, request_path: &str) -> WebResult<WebResponse> {
         return Err(not_found());
     }
 
+    let last_modified = metadata.modified().ok();
+    let etag = file_etag(metadata.len(), last_modified);
+    let validators = Validators {
+        etag: Some(&etag),
+        last_modified,
+        cache_control: None,
+    };
+    if validators.is_not_modified(method, request_headers) {
+        return validators.not_modified();
+    }
+
     let mut headers = HeaderMap::new();
+    validators.apply(&mut headers)?;
     headers.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&metadata.len().to_string())
@@ -151,6 +169,18 @@ fn sanitize(request_path: &str) -> WebResult<PathBuf> {
     }
 
     Ok(relative)
+}
+
+/// Weak validator from file size and modification time; the contents are not
+/// hashed so serving large files stays streaming-only.
+fn file_etag(len: u64, modified: Option<std::time::SystemTime>) -> String {
+    let nanos = modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    let mut bytes = [0u8; 24];
+    bytes[..8].copy_from_slice(&len.to_be_bytes());
+    bytes[8..].copy_from_slice(&nanos.to_be_bytes());
+    format!("W/\"{}\"", caching::hex(&bytes))
 }
 
 fn not_found() -> WebError {

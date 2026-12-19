@@ -156,6 +156,15 @@ app.map_fallback_to_file("index.html", Assets)?;
 - Responses include inferred `Content-Type` and `Content-Length`; use
   `Asset::with_content_type(...)` to override and `Asset::with_cache_control(...)`
   for a per-asset policy. `HEAD` returns headers without a body.
+- Asset responses send an `ETag` from SHA-256 and default to
+  `Cache-Control: no-cache`; `map_static` sends a weak size/mtime `ETag` plus
+  `Last-Modified`. `If-None-Match` / `If-Modified-Since` return `304 Not
+  Modified` for `GET`/`HEAD`.
+- Use `Asset::fingerprint()` / `fingerprinted_path("js/app.js")` to build
+  content-fingerprinted URLs; matching paths are served immutable
+  (`IMMUTABLE_CACHE_CONTROL`) unless the asset sets its own cache policy.
+  `with_sha256` / `with_last_modified` avoid per-request hashing and add
+  `Last-Modified`. `map_static` does not support fingerprinted URLs.
 - `map_static` canonicalizes the root at registration and rejects traversal or
   symlink escapes. `map_fallback_to_file` resolves the fallback asset at
   registration.
@@ -163,8 +172,9 @@ app.map_fallback_to_file("index.html", Assets)?;
   route at the group root; do not combine it with `map_assets("/", ...)`.
 - Optional adapters: enable facade features `rust-embed` / `include-dir` and use
   `Assets` directly or `rustnx::web::assets::IncludeDirAssets::new(&ASSETS)`.
-- No range requests, conditional requests, precompressed variants, fingerprints,
-  ETags, or automatic cache policy yet.
+  `rust-embed` uses build-time digest/mtime; `include_dir` borrows static bytes
+  and caches digests on first use.
+- No range requests or precompressed variants yet.
 
 ## Endpoint Metadata
 
