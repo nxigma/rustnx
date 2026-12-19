@@ -125,7 +125,10 @@ ctx.sign_in(principal, AuthenticationProperties::new().with_persistent(true)).aw
 - Requires `add_data_protection`; use a persistent, shared key store in production or cookies die on restart.
 - Defaults: `HttpOnly`, `Secure`, `SameSite=Lax`, 14-day lifetime with sliding renewal. `__Host-` names need `Secure`, `Path=/`, no `Domain` (checked at build).
 - `ctx.sign_in` / `ctx.sign_out` (`AuthenticationContextExt`) add `Set-Cookie` to whatever response the endpoint returns.
-- Keep ticket claims small: cookies over 4096 bytes fail `sign_in`.
+- Large tickets are chunked (`<name>C1`, `<name>C2`, …); keep claims small anyway, every chunk rides on every request.
+- `sign_in` / `sign_out` only redirect to local URLs (`is_local_url`); `ReturnUrl` is read on `login_path` / `logout_path`.
+- AJAX requests (`X-Requested-With: XMLHttpRequest`) get `401` / `403` with `Location` instead of `302`.
+- Re-validate users per request with `o.events.on_validate_principal(...)` (`reject_principal()` deletes the cookie).
 
 ## Claims
 
