@@ -133,20 +133,31 @@ Authentication grows from token validation into the full ASP.NET Core-style life
 - **Security regression coverage**: cookie tampering and rotation, `state`/`nonce`/PKCE mismatches, JWKS rotation races, and challenge/return-URL handling; mapped threat by threat in [docs/auth-security.md](./docs/auth-security.md).
 - **Static asset caching (`rustnx-web`)**: build-time `ETag` / `Last-Modified` metadata with `304 Not Modified`, SHA-256 content fingerprints, and immutable cache headers for fingerprinted URLs.
 
-### Later (0.12.0+)
+### 0.12.0 — EF Core-style data model + typed queries (`rustnx-data`)
+
+The data layer gains EF Core's model and query vocabulary. Design and LINQ mapping: [ADR 0002](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md).
+
+- **Model metadata**:
+  - `#[derive(Entity)]` with `#[key]`, `#[column(...)]`, `#[concurrency_token]`, and `#[navigation]` attributes, generating typed column handles (`Order::TOTAL_AMOUNT`) instead of column-name strings.
+  - `EntityTypeConfiguration` / `EntityTypeBuilder` (EF `IEntityTypeConfiguration<T>`): precision, max length, indexes, composite keys, and relations (`has_one` / `with_many` / `has_foreign_key` / `on_delete`).
+- **Application contexts**: `#[derive(DbContext)]` with typed `DbSet` fields, `OnModelCreating` / `ModelBuilder`, and `add_db_context::<T>` with options per context type, so one application can use several databases. The untyped `add_db_context` stays.
+- **Typed queries** (LINQ equivalents without expression trees): typed `filter` / `order_by`, projection to tuples or `#[derive(FromRow)]` DTOs, `group_by` with aggregates, and `.stream()` (EF `AsAsyncEnumerable`). `DbQuery` stays the `IQueryable` and `Vec` / `Iterator` the `IEnumerable`; materializing is always explicit.
+- **Writes**: `DbSet::upsert` / `upsert_many` (`ON CONFLICT`), set-based `execute_update` / `execute_delete`, dirty-field tracking with partial `UPDATE`, and optimistic `#[concurrency_token]` checks.
+- **Pipeline hooks**: `SaveChangesInterceptor` and global query filters (soft delete, multi-tenancy) with `.ignore_query_filters()`.
+
+### 0.13.0 — Native database types, relations, and migrations (`rustnx-data`)
+
+- **Driver-specific `DbPool` dispatch** beyond `sqlx::AnyPool` primitive bindings, and `ValueConverter` for native types such as PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, and custom domain types. Requires PostgreSQL (and MySQL) services in CI.
+- **Relations in queries**: `include` with batched split queries (no lazy-loading proxies) and navigations inside projections (`Order::CUSTOMER.then(Customer::NAME)`, `Order::ITEMS.sum(...)`).
+- **Migrations from the model**: model snapshots and schema diffing that generate migrations.
+
+### Later
 
 - **Static asset pipeline (`rustnx-web`)**: the dependency-free `AssetProvider` core, `map_assets`, SPA `map_fallback_to_file`, and optional `rust-embed` / `include-dir` adapters are implemented. Remaining work:
   - Build-time asset manifest and direct route registration instead of per-request filesystem probes.
   - Build-time Brotli/Gzip precompression with `Accept-Encoding` negotiation.
   - Zero-copy serving for small assets and an optional built-in embedding macro.
 - **Typed responses & unified OpenAPI routing (`rustnx-web`, `rustnx-openapi`)**: introduce `TypedResults` concrete response types (`Ok<T>`, `Created<T>`, `NoContent`, `NotFound`, `SseResponse`, and union/branching helpers) that emit OpenAPI status/payload metadata directly from handler return types, and unify `map_*` / `api_*` into a single registration path.
-- **Data access & EF Core-style ORM ergonomics (`rustnx-data`)**:
-  - Driver-specific `DbPool` dispatch (moving beyond `sqlx::AnyPool` primitive bindings) and `ValueConverter` support for native backend types such as PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, and custom domain types.
-  - `#[derive(Entity)]` proc-macro with column/key/converter attributes and model snapshot schema diffing for automated migration generation.
-  - Dirty-field change tracking (partial `UPDATE` via `original_values` diffing) and optimistic `#[concurrency_token]` checks.
-  - `DbSet::upsert` / `upsert_many` (`ON CONFLICT`) and set-based `execute_update` / `execute_delete` query operations.
-  - Explicit batched eager-loading relations (`Include`) without lazy-loading proxies.
-  - `SaveChangesInterceptor` lifecycle hooks and global query filters (e.g., soft delete, multi-tenancy) with `.ignore_query_filters()`.
 - **Auth polish (`rustnx-auth`, `rustnx-web`)**: `IClaimsTransformation`, `AddPolicyScheme` (cookie vs bearer per request), `CookieSecurePolicy` + HTTPS redirection, and certificate/Negotiate schemes if needed.
 - Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
@@ -180,6 +191,7 @@ Authentication grows from token validation into the full ASP.NET Core-style life
 - [Antiforgery (CSRF)](./docs/antiforgery.md)
 - [Data Protection](./docs/data-protection.md)
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
+- [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (proposed)
 
 ## Trademark Notice
 
