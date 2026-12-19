@@ -130,7 +130,7 @@ Authentication grows from token validation into the full ASP.NET Core-style life
   - `RemoteAuthenticationHandler` with correlation cookies, `state`, `nonce`, and PKCE.
   - `add_openid_connect`: discovery, redirect to the authorization endpoint, `/signin-oidc` callback, code exchange, ID-token validation, federated sign-out, and `SaveTokens` / `GetTokenAsync`.
   - Generic `add_oauth` plus built-in provider adapters (Google, Microsoft, GitHub).
-- **Security regression coverage**: cookie tampering and rotation, `state`/`nonce`/PKCE mismatches, JWKS rotation races, and challenge/return-URL handling.
+- **Security regression coverage**: cookie tampering and rotation, `state`/`nonce`/PKCE mismatches, JWKS rotation races, and challenge/return-URL handling; mapped threat by threat in [docs/auth-security.md](./docs/auth-security.md).
 - **Static asset caching (`rustnx-web`)**: build-time `ETag` / `Last-Modified` metadata with `304 Not Modified`, SHA-256 content fingerprints, and immutable cache headers for fingerprinted URLs.
 
 ### Later (0.12.0+)
@@ -176,6 +176,7 @@ Authentication grows from token validation into the full ASP.NET Core-style life
 - [OpenAPI 3.1](./docs/openapi.md)
 - [Data Access](./docs/data.md)
 - [Authentication & Authorization](./docs/auth.md)
+- [Authentication security model](./docs/auth-security.md)
 - [Antiforgery (CSRF)](./docs/antiforgery.md)
 - [Data Protection](./docs/data-protection.md)
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)

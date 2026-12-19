@@ -1,6 +1,6 @@
 # Authentication & Authorization (`rustnx::auth`)
 
-`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, cookies, OpenID Connect sign-in, JWT Bearer (static keys or OpenID Connect discovery with rotating JWKS), and API Key support.
+`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, cookies, OpenID Connect and OAuth sign-in (Google, Microsoft, GitHub), JWT Bearer (static keys or OpenID Connect discovery with rotating JWKS), and API Key support. [auth-security.md](./auth-security.md) lists the threats these defend against and the regression test for each.
 
 ## Setup
 

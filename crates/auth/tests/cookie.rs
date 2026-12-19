@@ -13,8 +13,8 @@ use rustnx_auth::{
     CookieAuthenticationOptions, FromUser,
 };
 use rustnx_web::{
-    DataProtectionServiceCollectionExt, InMemoryKeyStore, KeyStore, RequestContext, Results,
-    SameSite, WebApplication, WebResponse,
+    DataProtectionProvider, DataProtectionServiceCollectionExt, InMemoryKeyStore, KeyStore,
+    RequestContext, Results, SameSite, WebApplication, WebResponse,
 };
 
 const HOUR: u64 = 3600;
@@ -84,10 +84,12 @@ impl Setup {
     fn build(&self) -> WebApplication {
         let mut builder = WebApplication::builder();
         let store = Arc::clone(&self.store);
+        let key_clock = self.clock.clone();
         builder
             .services()
             .add_data_protection(move |o| {
-                o.with_shared_key_store(store);
+                o.with_shared_key_store(store)
+                    .with_clock(move || key_clock.now());
             })
             .unwrap();
         let clock = self.clock.clone();
@@ -251,6 +253,41 @@ async fn expired_tickets_are_rejected() {
     let response = app.handle(get("/me", Some(&cookie))).await;
     assert_eq!(response.status(), StatusCode::FOUND);
     assert!(set_cookies(&response).is_empty());
+}
+
+#[tokio::test]
+async fn key_rotation_keeps_sessions_and_revocation_ends_them() {
+    let setup = Setup::new();
+    let app = setup.build();
+    let provider = app.services().get::<DataProtectionProvider>().unwrap();
+    let me = |cookie: String| {
+        let app = &app;
+        async move { app.handle(get("/me", Some(&cookie))).await.status() }
+    };
+
+    let old_cookie = cookie_pair(&app.handle(get("/login", None)).await);
+    let old_key = provider.default_key().unwrap();
+
+    // A new key becomes the default: new cookies use it, existing ones keep working. (Keys
+    // activated in the same second tie-break on their random id, so let a second pass.)
+    setup.clock.advance(1);
+    let new_key = provider.create_key(setup.clock.now()).unwrap();
+    assert_eq!(provider.default_key().unwrap().id(), new_key.id());
+    let new_cookie = cookie_pair(&app.handle(get("/login", None)).await);
+    assert_ne!(new_cookie, old_cookie);
+    assert_eq!(me(old_cookie.clone()).await, StatusCode::OK);
+    assert_eq!(me(new_cookie.clone()).await, StatusCode::OK);
+
+    // Revoking the old key (for example after a leak) signs its sessions out, and only those.
+    provider.revoke_key(&old_key.id()).unwrap();
+    assert_eq!(me(old_cookie).await, StatusCode::FOUND);
+    assert_eq!(me(new_cookie.clone()).await, StatusCode::OK);
+
+    // Revoking everything signs everyone out; signing in again works with a fresh key.
+    provider.revoke_all_keys().unwrap();
+    assert_eq!(me(new_cookie).await, StatusCode::FOUND);
+    let fresh = cookie_pair(&app.handle(get("/login", None)).await);
+    assert_eq!(me(fresh).await, StatusCode::OK);
 }
 
 #[tokio::test]
