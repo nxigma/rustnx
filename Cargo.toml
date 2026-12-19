@@ -13,3 +13,7 @@ keywords = ["web", "framework", "workspace", "dependency-injection"]
 categories = ["web-programming", "development-tools"]
 
 [workspace.dependencies]
+
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
