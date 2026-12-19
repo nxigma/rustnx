@@ -108,6 +108,25 @@ builder
 - The validator returns `Option<ClaimsPrincipal>`; `None` rejects the request.
 - Only the default scheme runs in `use_authentication()`. When JWT is the default, accept API keys on a route through its policy: `.add_authentication_schemes(["Bearer", "ApiKey"])`.
 
+## Cookies
+
+```rust
+builder.services().add_data_protection(|o| {
+    o.with_key_store(FileSystemKeyStore::new("/var/lib/myapp/keys"));
+})?;
+builder.services().add_authentication().add_cookie_authentication(|o| {
+    o.with_cookie_name("__Host-myapp").with_login_path("/account/login");
+});
+
+// In the login endpoint, after verifying credentials:
+ctx.sign_in(principal, AuthenticationProperties::new().with_persistent(true)).await?;
+```
+
+- Requires `add_data_protection`; use a persistent, shared key store in production or cookies die on restart.
+- Defaults: `HttpOnly`, `Secure`, `SameSite=Lax`, 14-day lifetime with sliding renewal. `__Host-` names need `Secure`, `Path=/`, no `Domain` (checked at build).
+- `ctx.sign_in` / `ctx.sign_out` (`AuthenticationContextExt`) add `Set-Cookie` to whatever response the endpoint returns.
+- Keep ticket claims small: cookies over 4096 bytes fail `sign_in`.
+
 ## Claims
 
 - `ClaimsPrincipal` exposes `is_authenticated`, `subject()`, and typed claim access used by `FromUser`.

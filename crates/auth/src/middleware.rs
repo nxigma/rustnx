@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rustnx_hosting::{DiError, ServiceCollection};
-use rustnx_web::{RequestContext, WebApplication, WebError, WebResponse, WebResult};
+use rustnx_hosting::{DiError, ResolveContext, ServiceCollection};
+use rustnx_web::{
+    DataProtectionProvider, RequestContext, WebApplication, WebError, WebResponse, WebResult,
+};
 
 use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};
+use crate::cookie::{CookieAuthenticationHandler, CookieAuthenticationOptions};
 use crate::jwt::{JwtBearerHandler, JwtBearerOptions};
 use crate::policy::{
     AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationMiddlewareMarker,
@@ -22,8 +25,14 @@ pub struct AuthenticationBuilder<'a> {
     services: &'a mut ServiceCollection,
 }
 
+type SchemeFactory = Arc<
+    dyn Fn(&mut ResolveContext<'_>) -> Result<Arc<dyn AuthenticationHandler>, DiError>
+        + Send
+        + Sync,
+>;
+
 struct RegisteredScheme {
-    handler: Arc<dyn AuthenticationHandler>,
+    factory: SchemeFactory,
     is_default: bool,
 }
 
@@ -41,8 +50,29 @@ impl<'a> AuthenticationBuilder<'a> {
     where
         H: AuthenticationHandler + 'static,
     {
+        let handler: Arc<dyn AuthenticationHandler> = Arc::new(handler);
+        self.add_scheme_factory_arc(Arc::new(move |_| Ok(Arc::clone(&handler))), make_default)
+    }
+
+    /// Registers a scheme whose handler is built from DI when the
+    /// [`AuthenticationService`] is first resolved (at `build()`), so it can depend on other
+    /// services. An error fails the build.
+    pub fn add_scheme_factory<H, F>(self, factory: F, make_default: bool) -> Self
+    where
+        H: AuthenticationHandler + 'static,
+        F: Fn(&mut ResolveContext<'_>) -> Result<H, DiError> + Send + Sync + 'static,
+    {
+        self.add_scheme_factory_arc(
+            Arc::new(move |ctx| {
+                factory(ctx).map(|handler| Arc::new(handler) as Arc<dyn AuthenticationHandler>)
+            }),
+            make_default,
+        )
+    }
+
+    fn add_scheme_factory_arc(self, factory: SchemeFactory, make_default: bool) -> Self {
         self.services.add_instance(RegisteredScheme {
-            handler: Arc::new(handler),
+            factory,
             is_default: make_default,
         });
         self
@@ -51,6 +81,33 @@ impl<'a> AuthenticationBuilder<'a> {
     /// Registers [`JwtBearerHandler`] (`"Bearer"`).
     pub fn add_jwt_bearer(self, options: JwtBearerOptions) -> Self {
         self.add_scheme(JwtBearerHandler::new(options), true)
+    }
+
+    /// Registers [`CookieAuthenticationHandler`] (`"Cookies"` unless renamed), configured on top
+    /// of [`CookieAuthenticationOptions::default`]. Requires a `DataProtectionProvider`
+    /// (`add_data_protection`); invalid options or a missing provider fail the build.
+    pub fn add_cookie_authentication(
+        self,
+        configure: impl FnOnce(&mut CookieAuthenticationOptions),
+    ) -> Self {
+        let mut options = CookieAuthenticationOptions::default();
+        configure(&mut options);
+        self.add_scheme_factory(
+            move |ctx| {
+                let provider = ctx
+                    .get_optional::<DataProtectionProvider>()?
+                    .ok_or_else(|| {
+                        DiError::Configuration(
+                            "cookie authentication requires a DataProtectionProvider; \
+                         call services().add_data_protection(...) first"
+                                .to_string(),
+                        )
+                    })?;
+                CookieAuthenticationHandler::new(options.clone(), &provider)
+                    .map_err(DiError::Configuration)
+            },
+            false,
+        )
     }
 
     /// Registers [`ApiKeyHandler`] (`"ApiKey"`).
@@ -176,10 +233,11 @@ impl AuthServiceCollectionExt for ServiceCollection {
             let mut default_scheme = None;
             let mut handlers = Vec::with_capacity(schemes.len());
             for entry in schemes {
+                let handler = (entry.factory)(ctx)?;
                 if entry.is_default || default_scheme.is_none() {
-                    default_scheme = Some(entry.handler.name().to_string());
+                    default_scheme = Some(handler.name().to_string());
                 }
-                handlers.push(Arc::clone(&entry.handler));
+                handlers.push(handler);
             }
 
             let mut overrides: [Option<String>; 5] = Default::default();

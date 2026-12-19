@@ -48,8 +48,8 @@ pub mod prelude {
     #[cfg(feature = "auth")]
     pub use crate::auth::{
         AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
-        AuthWebApplicationExt, AuthenticationProperties, AuthenticationService,
-        AuthenticationTicket, ClaimsPrincipal, FromUser,
+        AuthWebApplicationExt, AuthenticationContextExt, AuthenticationProperties,
+        AuthenticationService, AuthenticationTicket, ClaimsPrincipal, FromUser,
     };
 
     #[cfg(feature = "health-checks")]

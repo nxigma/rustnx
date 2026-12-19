@@ -67,3 +67,43 @@ The authentication core follows ASP.NET Core's `IAuthenticationService`:
 - **Challenge and forbid.** Non-browser schemes return `401` Problem Details with `WWW-Authenticate`, or `403` Problem Details. Browser schemes (`is_browser_scheme`) redirect to `login_path()` on challenge and `access_denied_path()` on forbid (defaults `/login`, `/access-denied`), with the return URL (`redirect_uri`, or the current path and query) escaped into `?ReturnUrl=`.
 - **Sign-in.** `sign_in` rejects unauthenticated principals unless `set_require_authenticated_sign_in(false)`, and schemes that do not implement `sign_in` / `sign_out` (such as JWT bearer and API keys) return an error.
 - **Request handlers.** A scheme that returns `true` from `handles_requests()` gets `handle_request` on every request before authentication and may answer it (used by remote schemes for their callback path).
+
+## Cookie Authentication
+
+`add_cookie_authentication` (ASP.NET Core's `AddCookie`) stores the authentication ticket in a cookie, encrypted and authenticated with [Data Protection](./data-protection.md). Register a `DataProtectionProvider` first; with a persistent, shared key store, cookies survive restarts and work across instances.
+
+```rust
+use rustnx::auth::{AuthenticationContextExt, AuthenticationProperties, Claim, ClaimsPrincipal};
+use rustnx::web::{DataProtectionServiceCollectionExt, FileSystemKeyStore, RequestContext};
+
+builder.services().add_data_protection(|o| {
+    o.with_key_store(FileSystemKeyStore::new("/var/lib/myapp/keys"));
+})?;
+builder
+    .services()
+    .add_authentication()
+    .add_cookie_authentication(|o| {
+        o.with_cookie_name("__Host-myapp").with_login_path("/account/login");
+    });
+
+app.map_post("/account/login", |ctx: RequestContext| async move {
+    // ...verify the user's credentials first...
+    let user = ClaimsPrincipal::authenticated("Cookies", vec![Claim::new("sub", "u1")]);
+    ctx.sign_in(user, AuthenticationProperties::new().with_persistent(true)).await?;
+    Ok::<_, rustnx::web::WebError>(rustnx::web::Results::no_content())
+})?;
+
+app.map_post("/account/logout", |ctx: RequestContext| async move {
+    ctx.sign_out(&AuthenticationProperties::new().with_redirect_uri("/")).await
+})?;
+```
+
+- **Cookie.** Defaults: name `.RustNX.Cookies`, `Path=/`, `HttpOnly`, `Secure`, `SameSite=Lax`. A `__Host-` name requires `Secure`, `Path=/` and no `Domain`; `__Secure-` requires `Secure`; `SameSite=None` requires `Secure`. Invalid options or a missing `DataProtectionProvider` fail at `build()`.
+- **Ticket.** Claims and properties are serialized and protected under a purpose chain bound to the scheme name, so a cookie from one scheme or one key ring is rejected by another. Tampered, unreadable, and expired cookies authenticate as anonymous.
+- **Lifetime.** `sign_in` sets `issued_utc` (now) and `expires_utc` (now + `expire_time_span`, default 14 days) unless the properties already have them. Persistent tickets get `Max-Age` up to their expiry; others are session cookies.
+- **Sliding expiration** (default on): once more than half of the lifetime has passed, an authenticated request re-issues the cookie with a fresh lifetime. `allow_refresh(false)` on a ticket or `with_sliding_expiration(false)` turns it off.
+- **Writing cookies.** `sign_in` / `sign_out` add their `Set-Cookie` to whatever response the endpoint returns (one write per cookie, so a sign-out replaces a pending renewal). They return `302` to `redirect_uri` when one is set, otherwise `200`; an endpoint may return that response or its own.
+- **Redirects.** Unauthenticated requests to protected endpoints redirect to `login_path` (default `/login`) and forbidden ones to `access_denied_path` (default `/access-denied`), with `?ReturnUrl=`. Both paths must be local.
+- **Size.** A cookie over 4096 bytes fails `sign_in` instead of being silently dropped by the browser; keep the ticket's claims small.
+- `AuthenticationContextExt` adds `ctx.sign_in`, `sign_out`, `challenge`, `forbid`, and `authenticate_with_scheme` (plus `*_with_scheme`) on `RequestContext`.
+- `AuthenticationBuilder::add_scheme_factory` registers a custom scheme built from DI at `build()`, for handlers that need other services.

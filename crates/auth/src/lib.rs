@@ -1,5 +1,7 @@
 pub mod api_key;
 pub mod claims;
+pub mod context;
+pub mod cookie;
 pub mod jwt;
 pub mod middleware;
 pub mod policy;
@@ -8,6 +10,11 @@ pub mod ticket;
 
 pub use api_key::{API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, constant_time_eq};
 pub use claims::{AuthContextExt, Claim, ClaimsPrincipal, FromUser};
+pub use context::AuthenticationContextExt;
+pub use cookie::{
+    COOKIE_AUTHENTICATION_SCHEME, CookieAuthenticationHandler, CookieAuthenticationOptions,
+    DEFAULT_COOKIE_NAME, DEFAULT_EXPIRE_TIME_SPAN, MAX_COOKIE_SIZE,
+};
 pub use jwt::{
     JWT_BEARER_SCHEME, JwtBearerHandler, JwtBearerOptions, MIN_HS256_SECRET_BYTES,
     issue_hs256_token,
