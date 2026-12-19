@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking (`rustnx-data`)**: `add_db_context` and `add_db_context_from_configuration` take the context type, like ASP.NET Core's `AddDbContext<TContext>`: `add_db_context::<AppDbContext>(...)` for a `#[derive(DbContext)]` context, `add_db_context::<DbContext>(...)` for the plain context (configured by `DbContextOptions<DbContext>`), or `add_db_context::<()>(...)` to keep using the untyped `DbContextOptions`. Calls without a type no longer compile (the type cannot be inferred from the closure).
+
+  ```rust
+  // before
+  services.add_db_context(|o| o.connection_string = url.clone());
+  // after
+  services.add_db_context::<DbContext>(|o| o.connection_string = url.clone());
+  ```
+- **Breaking (`rustnx-data`)**: `DbSet` and `DbQuery` no longer have a lifetime parameter (`DbSet<'a, E>` → `DbSet<E>`); they own a handle to their context and are `Clone`. `DbContext` is now a cheap `Clone` handle whose clones share the pool, change tracker, and transaction.
+- **Breaking (`rustnx-data`)**: `DbQuery::order_by` takes a typed column (`order_by(Order::TOTAL)`, `order_by_desc`, `then_by`, `then_by_desc`) instead of a column name and `Order`; `try_order_by(name, order)` keeps the string form. Hand-written entities can use `Column::<E, T>::new("name")`.
+- **Breaking (`rustnx-data`)**: `#[derive(DbContext)]` adds inherent `new`, `core`, `pool`, `set`, and `model` methods to the context struct, so it cannot also define methods with those names.
+
 ## [0.11.0] - 2026-12-19
 
 ### Added

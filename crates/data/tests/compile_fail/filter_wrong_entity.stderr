@@ -1,0 +1,23 @@
+error[E0277]: the trait bound `ColumnExpr<Order>: From<ColumnExpr<Customer>>` is not satisfied
+  --> tests/compile_fail/filter_wrong_entity.rs:18:46
+   |
+18 |     let _ = db.set::<Order>().query().filter(Customer::ID.eq(1));
+   |                                       ------ ^^^^^^^^^^^^^^^^^^ the trait `From<ColumnExpr<Customer>>` is not implemented for `ColumnExpr<Order>`
+   |                                       |
+   |                                       required by a bound introduced by this call
+   |
+help: the trait `From<ColumnExpr<Customer>>` is not implemented for `ColumnExpr<Order>`
+      but trait `From<rustnx_data::__private::sea_query::SimpleExpr>` is implemented for it
+  --> src/column.rs
+   |
+   | impl<E: Entity> From<SimpleExpr> for ColumnExpr<E> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `rustnx_data::__private::sea_query::SimpleExpr`, found `ColumnExpr<Customer>`
+   = note: required for `ColumnExpr<Customer>` to implement `Into<ColumnExpr<Order>>`
+note: required by a bound in `DbQuery::<E>::filter`
+  --> src/query.rs
+   |
+   | impl<E: Entity> DbQuery<E> {
+   |     /// Adds a typed `WHERE` predicate (combined with `AND`).
+   |     pub fn filter(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
+   |                                        ^^^^^^^^^^^^^^^^^^^ required by this bound in `DbQuery::<E>::filter`

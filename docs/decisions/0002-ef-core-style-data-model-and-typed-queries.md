@@ -101,7 +101,7 @@ Type errors (comparing an `i64` column with a string, reading a `Decimal` sum in
 
   ```rust
   trait CustomerQueries { fn active(self) -> Self; }
-  impl CustomerQueries for DbQuery<'_, Customer> {
+  impl CustomerQueries for DbQuery<Customer> {
       fn active(self) -> Self { self.filter(Customer::IS_ACTIVE.eq(true)) }
   }
   ```

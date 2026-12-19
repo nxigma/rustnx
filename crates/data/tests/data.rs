@@ -1,9 +1,9 @@
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use rustnx_data::{
-    ColumnDef, DataError, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend, DbContext,
-    DbContextOptions, DbPool, Entity, EntityState, Expr, Migration, MigrationFuture, Migrator,
-    Order, QueryTrackingBehavior, Result, Row, SchemaManager, Table, col,
+    Column, ColumnDef, DataError, DataServiceCollectionExt, DatabaseHealthCheck, DbBackend,
+    DbContext, DbContextOptions, DbPool, Entity, EntityState, Expr, Migration, MigrationFuture,
+    Migrator, Order, QueryTrackingBehavior, Result, Row, SchemaManager, Table, col,
 };
 use rustnx_health_checks::{HealthChecksServiceCollectionExt, HealthChecksWebApplicationExt};
 use rustnx_web::{FromServices, Results, WebApplication};
@@ -143,7 +143,7 @@ async fn db_context_crud_query_and_save_changes_work_end_to_end() {
         .set::<OrderItem>()
         .query()
         .filter(Expr::col(col("total_cents")).gte(2000))
-        .order_by("total_cents", Order::Desc)
+        .order_by_desc(Column::<OrderItem, i64>::new("total_cents"))
         .take(1)
         .to_list()
         .await
@@ -206,7 +206,7 @@ async fn save_changes_rolls_back_transaction_on_error() {
 #[tokio::test]
 async fn web_application_resolves_scoped_db_context_and_health_check() {
     let mut builder = WebApplication::builder();
-    builder.services().add_db_context(|options| {
+    builder.services().add_db_context::<DbContext>(|options| {
         options.connection_string = "sqlite::memory:".to_string();
         options.max_connections = 1;
         options.min_connections = 1;
@@ -417,7 +417,7 @@ async fn query_tracking_behavior_no_tracking_disables_default_tracking_and_as_tr
 #[tokio::test]
 async fn di_applies_db_context_options_query_tracking_behavior() {
     let mut builder = WebApplication::builder();
-    builder.services().add_db_context(|options| {
+    builder.services().add_db_context::<()>(|options| {
         options.connection_string = "sqlite::memory:".to_string();
         options.max_connections = 1;
         options.min_connections = 1;
@@ -1669,7 +1669,7 @@ async fn query_order_by_rejects_unmapped_columns() {
     assert!(matches!(
         db.set::<OrderItem>()
             .query()
-            .order_by("password_hash", Order::Asc)
+            .order_by(Column::<OrderItem, String>::new("password_hash"))
             .to_list()
             .await,
         Err(DataError::InvalidEntity(_))
@@ -1677,7 +1677,7 @@ async fn query_order_by_rejects_unmapped_columns() {
     assert!(matches!(
         db.set::<OrderItem>()
             .query()
-            .order_by("password_hash", Order::Asc)
+            .order_by(Column::<OrderItem, String>::new("password_hash"))
             .first_or_default()
             .await,
         Err(DataError::InvalidEntity(_))
@@ -1685,7 +1685,7 @@ async fn query_order_by_rejects_unmapped_columns() {
     assert!(matches!(
         db.set::<OrderItem>()
             .query()
-            .order_by("password_hash", Order::Asc)
+            .order_by(Column::<OrderItem, String>::new("password_hash"))
             .count()
             .await,
         Err(DataError::InvalidEntity(_))

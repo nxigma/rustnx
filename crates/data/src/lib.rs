@@ -7,16 +7,18 @@ pub mod health;
 pub mod migration;
 pub mod model;
 pub mod model_builder;
+pub mod projection;
 pub mod query;
 pub mod tracker;
 
 extern crate self as rustnx_data;
 
 pub use backend::{
-    DbBackend, DbContextOptions, DbPool, SqliteJournalMode, SqliteOptions, SqliteSynchronous,
+    ContextPool, DbBackend, DbContextOptions, DbPool, SqliteJournalMode, SqliteOptions,
+    SqliteSynchronous,
 };
-pub use column::{Column, ColumnExpr};
-pub use context::{DataServiceCollectionExt, DbContext, DbTransaction};
+pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, count};
+pub use context::{DataServiceCollectionExt, DbContext, DbContextBase, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};
 pub use health::DatabaseHealthCheck;
@@ -32,16 +34,52 @@ pub use model_builder::{
     ColumnList, EntityTypeBuilder, EntityTypeConfiguration, ModelBuilder, ModelMetadata,
     OnModelCreating, PropertyBuilder, RelationBuilder, cached_model, cached_model_for,
 };
-pub use query::{DbQuery, DbSet};
-pub use rustnx_data_macros::Entity;
+pub use projection::{FromRow, Projection, SelectExpression};
+pub use query::{DbQuery, DbSelectQuery, DbSet};
+pub use rustnx_data_macros::{DbContext, Entity, FromRow};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;
 pub use tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
 
 #[doc(hidden)]
 pub mod __private {
+    pub use std::marker::PhantomData;
+
     pub use sea_query;
     pub use sqlx;
+
+    use crate::entity::Entity;
+    use crate::model_builder::{EntityTypeConfiguration, ModelBuilder, OnModelCreating};
+
+    pub trait __ApplyEntityConfiguration<E: Entity> {
+        fn __rustnx_apply_entity_configuration(self, model: &mut ModelBuilder);
+    }
+
+    impl<E: Entity> __ApplyEntityConfiguration<E> for &PhantomData<E> {
+        fn __rustnx_apply_entity_configuration(self, model: &mut ModelBuilder) {
+            model.add_entity::<E>();
+        }
+    }
+
+    impl<E: Entity + EntityTypeConfiguration> __ApplyEntityConfiguration<E> for PhantomData<E> {
+        fn __rustnx_apply_entity_configuration(self, model: &mut ModelBuilder) {
+            model.add_configured::<E>();
+        }
+    }
+
+    pub trait __ApplyOnModelCreating<C> {
+        fn __rustnx_apply_on_model_creating(self, model: &mut ModelBuilder);
+    }
+
+    impl<C> __ApplyOnModelCreating<C> for &PhantomData<C> {
+        fn __rustnx_apply_on_model_creating(self, _model: &mut ModelBuilder) {}
+    }
+
+    impl<C: OnModelCreating> __ApplyOnModelCreating<C> for PhantomData<C> {
+        fn __rustnx_apply_on_model_creating(self, model: &mut ModelBuilder) {
+            C::on_model_creating(model);
+        }
+    }
 }
 
 /// Includes the `migration_registry.rs` generated in `OUT_DIR` by `rustnx-data-build`.

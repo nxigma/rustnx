@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
 use sea_query::Values as SeaValues;
@@ -7,9 +7,10 @@ use sqlx::any::AnyRow;
 use sqlx::{Any, Executor, Transaction};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::backend::{DbContextOptions, DbPool, bind_any_query};
+use crate::backend::{ContextPool, DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
+use crate::model_builder::ModelMetadata;
 use crate::query::DbSet;
 use crate::tracker::{
     ChangeTracker, ChangeTrackerSnapshot, EntityState, PendingStatement, QueryTrackingBehavior,
@@ -118,23 +119,24 @@ impl Drop for UowDropGuard<'_> {
         }
         if let Some(snapshot) = self.snapshot.take() {
             self.context
+                .inner
                 .tracker
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .restore(snapshot);
         }
         if self.owns_transaction {
-            release_active_transaction(&self.context.active_tx);
+            release_active_transaction(&self.context.inner.active_tx);
         } else if let Some(name) = self.savepoint.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let active_tx = Arc::clone(&self.context.active_tx);
+                let active_tx = Arc::clone(&self.context.inner.active_tx);
                 handle.spawn(async move {
                     let mut guard = active_tx.lock().await;
                     if let Some(active) = guard.as_mut() {
                         rollback_savepoint_or_poison(active, &name).await;
                     }
                 });
-            } else if let Ok(mut guard) = self.context.active_tx.try_lock()
+            } else if let Ok(mut guard) = self.context.inner.active_tx.try_lock()
                 && let Some(active) = guard.as_mut()
             {
                 tracing::warn!(
@@ -179,11 +181,17 @@ async fn rollback_savepoint_on(tx: &mut Transaction<'static, Any>, name: &str) -
     Ok(())
 }
 
+pub(crate) struct ContextInner {
+    pub(crate) pool: DbPool,
+    pub(crate) tracker: Mutex<ChangeTracker>,
+    pub(crate) active_tx: SharedActiveTx,
+    model: OnceLock<Arc<ModelMetadata>>,
+}
+
 /// EF Core-like unit of work managing [`DbSet`] access, [`ChangeTracker`], explicit transactions/savepoints, and nested units of work.
+#[derive(Clone)]
 pub struct DbContext {
-    pool: DbPool,
-    tracker: Mutex<ChangeTracker>,
-    active_tx: SharedActiveTx,
+    pub(crate) inner: Arc<ContextInner>,
     query_tracking_behavior: QueryTrackingBehavior,
     auto_savepoints_enabled: bool,
 }
@@ -192,12 +200,31 @@ impl DbContext {
     /// Creates a new [`DbContext`] backed by `pool` with a fresh [`ChangeTracker`].
     pub fn new(pool: DbPool) -> Self {
         Self {
-            pool,
-            tracker: Mutex::new(ChangeTracker::new()),
-            active_tx: Arc::new(AsyncMutex::new(None)),
+            inner: Arc::new(ContextInner {
+                pool,
+                tracker: Mutex::new(ChangeTracker::new()),
+                active_tx: Arc::new(AsyncMutex::new(None)),
+                model: OnceLock::new(),
+            }),
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
             auto_savepoints_enabled: true,
         }
+    }
+
+    /// Attaches a built model to this context.
+    pub fn with_model(self, model: Arc<ModelMetadata>) -> Self {
+        let _ = self.inner.model.set(model);
+        self
+    }
+
+    /// Returns the context model, if one was built for this context.
+    pub fn model(&self) -> Option<&ModelMetadata> {
+        self.inner.model.get().map(Arc::as_ref)
+    }
+
+    /// Returns a clone of the context model handle, if present.
+    pub fn model_arc(&self) -> Option<Arc<ModelMetadata>> {
+        self.inner.model.get().cloned()
     }
 
     /// Sets the default [`QueryTrackingBehavior`] for queries started from this context.
@@ -234,7 +261,8 @@ impl DbContext {
 
     /// Returns `true` if a transaction is currently active on this context.
     pub fn has_active_transaction(&self) -> bool {
-        self.active_tx
+        self.inner
+            .active_tx
             .try_lock()
             .map(|guard| guard.is_some())
             .unwrap_or(true)
@@ -242,22 +270,21 @@ impl DbContext {
 
     /// Returns the underlying [`DbPool`].
     pub fn pool(&self) -> &DbPool {
-        &self.pool
+        &self.inner.pool
     }
 
-    /// Returns a [`DbSet`] for entity type `E`.
-    pub fn set<E: Entity>(&self) -> DbSet<'_, E> {
+    /// Returns an owned [`DbSet`] for entity type `E`.
+    pub fn set<E: Entity>(&self) -> DbSet<E> {
         DbSet::new(
-            &self.pool,
-            &self.tracker,
-            &self.active_tx,
+            self.clone(),
             self.query_tracking_behavior == QueryTrackingBehavior::TrackAll,
         )
     }
 
     /// Returns the total number of entities currently tracked in the [`ChangeTracker`].
     pub fn tracked_count(&self) -> usize {
-        self.tracker
+        self.inner
+            .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .tracked_count()
@@ -265,7 +292,8 @@ impl DbContext {
 
     /// Returns the tracked [`EntityState`] for entity `E` with primary key `key`, if tracked.
     pub fn state_of<E: Entity>(&self, key: &E::Key) -> Option<EntityState> {
-        self.tracker
+        self.inner
+            .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .state_of::<E>(key)
@@ -273,7 +301,8 @@ impl DbContext {
 
     /// Returns the number of tracked pending (`Added` / `Modified` / `Deleted`) changes.
     pub fn pending_changes(&self) -> usize {
-        self.tracker
+        self.inner
+            .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .pending_count()
@@ -281,7 +310,8 @@ impl DbContext {
 
     /// Clears all tracked entities from the [`ChangeTracker`].
     pub fn clear_tracker(&self) {
-        self.tracker
+        self.inner
+            .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
@@ -289,14 +319,14 @@ impl DbContext {
 
     /// Executes raw SQL against the active transaction (if one is open) or the underlying pool.
     pub async fn execute_raw(&self, sql: &str) -> Result<u64> {
-        let mut guard = self.active_tx.lock().await;
+        let mut guard = self.inner.active_tx.lock().await;
         if let Some(active) = guard.as_mut() {
             ensure_not_poisoned(active)?;
             let res = active.tx.execute(sql).await?;
             return Ok(res.rows_affected());
         }
         drop(guard);
-        self.pool.execute_raw(sql).await
+        self.inner.pool.execute_raw(sql).await
     }
 
     /// Opens an explicit database transaction on this [`DbContext`] (EF Core-style).
@@ -304,14 +334,14 @@ impl DbContext {
     /// Returns [`DataError::Transaction`] if a transaction is already active; use
     /// [`DbTransaction::create_savepoint`] or [`DbContext::unit_of_work`] for nested scopes.
     pub async fn begin_transaction(&self) -> Result<DbTransaction<'_>> {
-        let mut guard = self.active_tx.lock().await;
+        let mut guard = self.inner.active_tx.lock().await;
         if guard.is_some() {
             return Err(DataError::Transaction(
                 "a transaction is already active on this DbContext; use create_savepoint() or unit_of_work() for nested scopes".to_string(),
             ));
         }
 
-        let tx = self.pool.inner().begin().await?;
+        let tx = self.inner.pool.inner().begin().await?;
         *guard = Some(ActiveTransaction {
             tx,
             savepoint_seq: 0,
@@ -332,11 +362,11 @@ impl DbContext {
     /// transaction.
     pub async fn save_changes(&self) -> Result<usize> {
         let statements = {
-            let tracker = self.tracker.lock().unwrap_or_else(|p| p.into_inner());
-            tracker.pending_statements(self.pool.backend())
+            let tracker = self.inner.tracker.lock().unwrap_or_else(|p| p.into_inner());
+            tracker.pending_statements(self.inner.pool.backend())
         };
 
-        let mut active_guard = self.active_tx.lock().await;
+        let mut active_guard = self.inner.active_tx.lock().await;
         if let Some(active) = active_guard.as_mut() {
             ensure_not_poisoned(active)?;
             if statements.is_empty() {
@@ -394,7 +424,8 @@ impl DbContext {
             }
             drop(active_guard);
 
-            self.tracker
+            self.inner
+                .tracker
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .accept_all_changes();
@@ -407,7 +438,7 @@ impl DbContext {
             return Ok(0);
         }
 
-        let mut tx = self.pool.inner().begin().await?;
+        let mut tx = self.inner.pool.inner().begin().await?;
         let mut total_affected = 0usize;
 
         for stmt in statements {
@@ -428,7 +459,8 @@ impl DbContext {
 
         tx.commit().await?;
 
-        self.tracker
+        self.inner
+            .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .accept_all_changes();
@@ -451,12 +483,12 @@ impl DbContext {
         Fut: Future<Output = std::result::Result<T, E>>,
     {
         let snapshot = {
-            let tracker = self.tracker.lock().unwrap_or_else(|p| p.into_inner());
+            let tracker = self.inner.tracker.lock().unwrap_or_else(|p| p.into_inner());
             tracker.snapshot()
         };
 
         let (owns_transaction, savepoint_name) = {
-            let mut guard = self.active_tx.lock().await;
+            let mut guard = self.inner.active_tx.lock().await;
             if let Some(active) = guard.as_mut() {
                 ensure_not_poisoned(active).map_err(E::from)?;
                 active.savepoint_seq += 1;
@@ -469,6 +501,7 @@ impl DbContext {
                 (false, Some(name))
             } else {
                 let tx = self
+                    .inner
                     .pool
                     .inner()
                     .begin()
@@ -491,7 +524,7 @@ impl DbContext {
             Ok(value) => match self.save_changes().await {
                 Ok(_) => {
                     if owns_transaction {
-                        let taken = self.active_tx.lock().await.take();
+                        let taken = self.inner.active_tx.lock().await.take();
                         drop_guard.disarm();
                         if let Some(active) = taken {
                             if let Some(reason) = active.poisoned {
@@ -502,7 +535,8 @@ impl DbContext {
                                     );
                                 }
                                 if let Some(snap) = drop_guard.take_snapshot() {
-                                    self.tracker
+                                    self.inner
+                                        .tracker
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
@@ -513,7 +547,8 @@ impl DbContext {
                             }
                             if let Err(err) = active.tx.commit().await {
                                 if let Some(snap) = drop_guard.take_snapshot() {
-                                    self.tracker
+                                    self.inner
+                                        .tracker
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
@@ -522,13 +557,14 @@ impl DbContext {
                             }
                         }
                     } else if let Some(name) = savepoint_name {
-                        let mut guard = self.active_tx.lock().await;
+                        let mut guard = self.inner.active_tx.lock().await;
                         if let Some(active) = guard.as_mut() {
                             if let Err(err) = ensure_not_poisoned(active) {
                                 drop(guard);
                                 drop_guard.disarm();
                                 if let Some(snap) = drop_guard.take_snapshot() {
-                                    self.tracker
+                                    self.inner
+                                        .tracker
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
@@ -544,7 +580,8 @@ impl DbContext {
                                 drop(guard);
                                 drop_guard.disarm();
                                 if let Some(snap) = drop_guard.take_snapshot() {
-                                    self.tracker
+                                    self.inner
+                                        .tracker
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
@@ -577,21 +614,22 @@ impl DbContext {
         savepoint_name: Option<String>,
     ) {
         if owns_transaction {
-            let taken = self.active_tx.lock().await.take();
+            let taken = self.inner.active_tx.lock().await.take();
             if let Some(active) = taken
                 && let Err(err) = active.tx.rollback().await
             {
                 tracing::warn!(error = %err, "failed to roll back aborted unit_of_work transaction");
             }
         } else if let Some(name) = savepoint_name {
-            let mut guard = self.active_tx.lock().await;
+            let mut guard = self.inner.active_tx.lock().await;
             if let Some(active) = guard.as_mut() {
                 rollback_savepoint_or_poison(active, &name).await;
             }
         }
 
         if let Some(snap) = drop_guard.take_snapshot() {
-            self.tracker
+            self.inner
+                .tracker
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .restore(snap);
@@ -609,19 +647,22 @@ impl DbContext {
         F: FnOnce(Arc<DbContext>) -> Fut,
         Fut: Future<Output = std::result::Result<T, E>>,
     {
-        let isolated = Arc::new(
-            DbContext::new(self.pool.clone())
-                .with_query_tracking_behavior(self.query_tracking_behavior)
-                .with_auto_savepoints(self.auto_savepoints_enabled),
-        );
+        let mut isolated_context = DbContext::new(self.inner.pool.clone())
+            .with_query_tracking_behavior(self.query_tracking_behavior)
+            .with_auto_savepoints(self.auto_savepoints_enabled);
+        if let Some(model) = self.model_arc() {
+            isolated_context = isolated_context.with_model(model);
+        }
+        let isolated = Arc::new(isolated_context);
 
         let tx = isolated
+            .inner
             .pool
             .inner()
             .begin()
             .await
             .map_err(DataError::Database)?;
-        *isolated.active_tx.lock().await = Some(ActiveTransaction {
+        *isolated.inner.active_tx.lock().await = Some(ActiveTransaction {
             tx,
             savepoint_seq: 0,
             poisoned: None,
@@ -631,7 +672,7 @@ impl DbContext {
         match outcome {
             Ok(value) => match isolated.save_changes().await {
                 Ok(_) => {
-                    if let Some(active) = isolated.active_tx.lock().await.take() {
+                    if let Some(active) = isolated.inner.active_tx.lock().await.take() {
                         if let Some(reason) = active.poisoned {
                             let _ = active.tx.rollback().await;
                             return Err(E::from(DataError::Transaction(format!(
@@ -643,19 +684,43 @@ impl DbContext {
                     Ok(value)
                 }
                 Err(err) => {
-                    if let Some(active) = isolated.active_tx.lock().await.take() {
+                    if let Some(active) = isolated.inner.active_tx.lock().await.take() {
                         let _ = active.tx.rollback().await;
                     }
                     Err(E::from(err))
                 }
             },
             Err(err) => {
-                if let Some(active) = isolated.active_tx.lock().await.take() {
+                if let Some(active) = isolated.inner.active_tx.lock().await.take() {
                     let _ = active.tx.rollback().await;
                 }
                 Err(err)
             }
         }
+    }
+}
+
+/// Base trait implemented by `#[derive(DbContext)]` application contexts.
+pub trait DbContextBase: Sized {
+    /// Builds the derived context around `core`, applying model configuration once per type.
+    fn new(core: DbContext) -> Result<Self>;
+
+    /// Returns the underlying core context handle.
+    fn core(&self) -> &DbContext;
+
+    /// Returns the underlying database pool.
+    fn pool(&self) -> &DbPool {
+        self.core().pool()
+    }
+
+    /// Returns an owned [`DbSet`] for entity type `E`.
+    fn set<E: Entity>(&self) -> DbSet<E> {
+        self.core().set::<E>()
+    }
+
+    /// Returns the built model for this context, if available.
+    fn model(&self) -> Option<&ModelMetadata> {
+        self.core().model()
     }
 }
 
@@ -677,7 +742,7 @@ impl DbTransaction<'_> {
             ));
         }
         validate_savepoint_name(name)?;
-        let mut guard = self.context.active_tx.lock().await;
+        let mut guard = self.context.inner.active_tx.lock().await;
         let active = guard
             .as_mut()
             .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
@@ -697,7 +762,7 @@ impl DbTransaction<'_> {
             ));
         }
         validate_savepoint_name(name)?;
-        let mut guard = self.context.active_tx.lock().await;
+        let mut guard = self.context.inner.active_tx.lock().await;
         let active = guard
             .as_mut()
             .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
@@ -717,7 +782,7 @@ impl DbTransaction<'_> {
             ));
         }
         validate_savepoint_name(name)?;
-        let mut guard = self.context.active_tx.lock().await;
+        let mut guard = self.context.inner.active_tx.lock().await;
         let active = guard
             .as_mut()
             .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
@@ -734,6 +799,7 @@ impl DbTransaction<'_> {
         self.completed = true;
         let active = self
             .context
+            .inner
             .active_tx
             .lock()
             .await
@@ -754,6 +820,7 @@ impl DbTransaction<'_> {
         self.completed = true;
         let active = self
             .context
+            .inner
             .active_tx
             .lock()
             .await
@@ -767,7 +834,7 @@ impl DbTransaction<'_> {
 impl Drop for DbTransaction<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            release_active_transaction(&self.context.active_tx);
+            release_active_transaction(&self.context.inner.active_tx);
         }
     }
 }
@@ -808,59 +875,228 @@ pub(crate) async fn fetch_optional_bound(
     pool.fetch_optional_bound(sql, values).await
 }
 
+/// Rows buffered between the database reader task and a [`RowStream`] consumer.
+const STREAM_BUFFER: usize = 32;
+
+type ProducerFuture = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Stream of decoded rows read incrementally from the database.
+///
+/// Nothing runs until the stream is first polled. Rows are read by a background task and
+/// handed over through a bounded channel, so at most [`STREAM_BUFFER`] decoded rows are held
+/// in memory. Dropping the stream stops the reader and releases its connection. Inside an
+/// explicit transaction the stream holds the transaction until it is consumed or dropped.
+pub(crate) struct RowStream<T> {
+    producer: Option<ProducerFuture>,
+    rx: tokio::sync::mpsc::Receiver<Result<T>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl<T> futures_core::Stream for RowStream<T> {
+    type Item = Result<T>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if let Some(producer) = this.producer.take() {
+            this.task = Some(tokio::spawn(producer));
+        }
+        this.rx.poll_recv(cx)
+    }
+}
+
+impl<T> Drop for RowStream<T> {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Streams the rows of a bound query through `decode`, using the active transaction when
+/// one is open and the pool otherwise. Decoding stops at the first error, which is yielded.
+pub(crate) fn stream_bound<T, F>(
+    context: DbContext,
+    sql: String,
+    values: SeaValues,
+    mut decode: F,
+) -> RowStream<T>
+where
+    T: Send + 'static,
+    F: FnMut(&AnyRow) -> Result<T> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(STREAM_BUFFER);
+    let producer = async move {
+        let mut guard = context.inner.active_tx.lock().await;
+        if let Some(active) = guard.as_mut() {
+            if let Err(err) = ensure_not_poisoned(active) {
+                let _ = tx.send(Err(err)).await;
+                return;
+            }
+            let rows = bind_any_query(&sql, values).fetch(&mut *active.tx);
+            forward_rows(rows, &tx, &mut decode).await;
+            return;
+        }
+        drop(guard);
+        let rows = bind_any_query(&sql, values).fetch(context.inner.pool.inner());
+        forward_rows(rows, &tx, &mut decode).await;
+    };
+    RowStream {
+        producer: Some(Box::pin(producer)),
+        rx,
+        task: None,
+    }
+}
+
+async fn forward_rows<S, T, F>(
+    mut rows: S,
+    tx: &tokio::sync::mpsc::Sender<Result<T>>,
+    decode: &mut F,
+) where
+    S: futures_core::Stream<Item = std::result::Result<AnyRow, sqlx::Error>> + Unpin,
+    F: FnMut(&AnyRow) -> Result<T>,
+{
+    loop {
+        let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut rows).poll_next(cx)).await;
+        let item = match next {
+            None => return,
+            Some(Ok(row)) => decode(&row),
+            Some(Err(err)) => Err(err.into()),
+        };
+        let failed = item.is_err();
+        if tx.send(item).await.is_err() || failed {
+            return;
+        }
+    }
+}
+
 /// Extension methods on [`ServiceCollection`] for registering [`DbPool`] and [`DbContext`].
 pub trait DataServiceCollectionExt {
-    /// Registers [`DbContextOptions`] configured by `configure`, a singleton [`DbPool`], and
-    /// a scoped [`DbContext`]:
+    /// Registers `T`'s options, type-keyed [`ContextPool`], and a scoped context.
+    ///
+    /// `T` is a `#[derive(DbContext)]` application context, or the plain [`DbContext`]
+    /// (`()` is also accepted and uses the untyped [`DbContextOptions`]); a plain context gets
+    /// a singleton [`DbPool`] and a scoped [`DbContext`].
     ///
     /// ```no_run
-    /// # use rustnx_data::DataServiceCollectionExt;
+    /// # use rustnx_data::{DataServiceCollectionExt, DbContext};
     /// # use rustnx_hosting::ServiceCollection;
     /// # let mut services = ServiceCollection::new();
-    /// services.add_db_context(|options| {
+    /// services.add_db_context::<DbContext>(|options| {
     ///     options.connection_string = "postgres://localhost/app".to_string();
     /// });
     /// ```
-    fn add_db_context<F>(&mut self, configure: F) -> &mut Self
+    fn add_db_context<T>(
+        &mut self,
+        configure: impl Fn(&mut DbContextOptions<T>) + Send + Sync + 'static,
+    ) -> &mut Self
     where
-        F: Fn(&mut DbContextOptions) + Send + Sync + 'static;
+        T: DbContextRegistration;
 
-    /// Binds [`DbContextOptions`] from `Configuration` section `section`,
-    /// registering a singleton [`DbPool`] and a scoped [`DbContext`].
-    fn add_db_context_from_configuration(&mut self, section: impl Into<String>) -> &mut Self;
+    /// Binds `T`'s options from `Configuration` section `section`, registering a
+    /// type-keyed [`ContextPool`] and a scoped context.
+    fn add_db_context_from_configuration<T>(&mut self, section: impl Into<String>) -> &mut Self
+    where
+        T: DbContextRegistration;
 }
 
 impl DataServiceCollectionExt for ServiceCollection {
-    fn add_db_context<F>(&mut self, configure: F) -> &mut Self
+    fn add_db_context<T>(
+        &mut self,
+        configure: impl Fn(&mut DbContextOptions<T>) + Send + Sync + 'static,
+    ) -> &mut Self
     where
-        F: Fn(&mut DbContextOptions) + Send + Sync + 'static,
+        T: DbContextRegistration,
     {
-        self.add_options::<DbContextOptions>().configure(configure);
-        register_pool_and_context(self);
+        self.add_options::<DbContextOptions<T>>()
+            .configure(configure);
+        T::register(self);
         self
     }
 
-    fn add_db_context_from_configuration(&mut self, section: impl Into<String>) -> &mut Self {
-        self.add_options::<DbContextOptions>()
+    fn add_db_context_from_configuration<T>(&mut self, section: impl Into<String>) -> &mut Self
+    where
+        T: DbContextRegistration,
+    {
+        self.add_options::<DbContextOptions<T>>()
             .bind_configuration(section);
-        register_pool_and_context(self);
+        T::register(self);
         self
     }
 }
 
-fn register_pool_and_context(services: &mut ServiceCollection) {
+/// Context type registration hook used by [`DataServiceCollectionExt`].
+///
+/// Implemented for `()` (the untyped path) and for every [`DbContextBase`] context.
+#[doc(hidden)]
+pub trait DbContextRegistration: Sized + Send + Sync + 'static {
+    /// Registers the pool and scoped context for this type.
+    fn register(services: &mut ServiceCollection);
+}
+
+impl DbContextRegistration for () {
+    fn register(services: &mut ServiceCollection) {
+        register_untyped_context::<()>(services);
+    }
+}
+
+/// `add_db_context::<DbContext>(...)` registers the plain context, configured by
+/// `DbContextOptions<DbContext>` (ASP.NET Core `AddDbContext<DbContext>`).
+impl DbContextRegistration for DbContext {
+    fn register(services: &mut ServiceCollection) {
+        register_untyped_context::<DbContext>(services);
+    }
+}
+
+impl<T> DbContextRegistration for T
+where
+    T: DbContextBase + Send + Sync + 'static,
+{
+    fn register(services: &mut ServiceCollection) {
+        register_typed_context::<T>(services);
+    }
+}
+
+fn map_data_error(err: DataError) -> rustnx_hosting::DiError {
+    match err {
+        DataError::Di(di) => di,
+        other => rustnx_hosting::DiError::Host(other.to_string()),
+    }
+}
+
+/// Registers a singleton [`DbPool`] and a scoped plain [`DbContext`] configured by
+/// `DbContextOptions<M>` (`M` is `()` or [`DbContext`]).
+fn register_untyped_context<M: Send + Sync + 'static>(services: &mut ServiceCollection) {
     services.add_singleton(|ctx| {
-        let options = ctx.get::<Options<DbContextOptions>>()?;
-        DbPool::connect_lazy(options.value()).map_err(|err| match err {
-            DataError::Di(di) => di,
-            other => rustnx_hosting::DiError::Host(other.to_string()),
-        })
+        let options = ctx.get::<Options<DbContextOptions<M>>>()?;
+        DbPool::connect_lazy_typed(options.value()).map_err(map_data_error)
     });
 
     services.add_scoped(|ctx| {
         let pool = ctx.get::<DbPool>()?;
-        let options = ctx.get::<Options<DbContextOptions>>()?;
+        let options = ctx.get::<Options<DbContextOptions<M>>>()?;
         Ok(DbContext::new((*pool).clone())
             .with_query_tracking_behavior(options.query_tracking_behavior))
+    });
+}
+
+fn register_typed_context<T>(services: &mut ServiceCollection)
+where
+    T: DbContextBase + Send + Sync + 'static,
+{
+    services.add_singleton(|ctx| {
+        let options = ctx.get::<Options<DbContextOptions<T>>>()?;
+        let pool = DbPool::connect_lazy_typed(options.value()).map_err(map_data_error)?;
+        Ok(ContextPool::<T>::new(pool))
+    });
+
+    services.add_scoped(|ctx| {
+        let pool = ctx.get::<ContextPool<T>>()?;
+        let options = ctx.get::<Options<DbContextOptions<T>>>()?;
+        let core = DbContext::new(pool.pool().clone())
+            .with_query_tracking_behavior(options.query_tracking_behavior);
+        T::new(core).map_err(map_data_error)
     });
 }

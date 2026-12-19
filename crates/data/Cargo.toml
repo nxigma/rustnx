@@ -17,6 +17,7 @@ postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 
 [dependencies]
+futures-core = "0.3.32"
 sea-query = { version = "0.32", features = ["backend-sqlite", "backend-postgres", "backend-mysql", "thread-safe"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -30,6 +31,7 @@ rustnx-health-checks = { version = "0.11.0", path = "../health-checks" }
 rustnx-hosting = { version = "0.11.0", path = "../hosting" }
 
 [dev-dependencies]
+futures-util = "0.3.32"
 tempfile = "3.27.0"
 bytes = "1.12.2"
 http = "1.6.0"

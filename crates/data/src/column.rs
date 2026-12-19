@@ -1,7 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use sea_query::{Expr, LikeExpr, SimpleExpr, Value};
+use sea_query::{Expr, ExprTrait, Func, LikeExpr, SimpleExpr, Value};
 
 use crate::entity::{Entity, col};
 
@@ -51,6 +51,12 @@ impl<E: Entity, T> fmt::Debug for Column<E, T> {
 pub struct ColumnExpr<E: Entity> {
     expr: SimpleExpr,
     _marker: PhantomData<fn() -> E>,
+}
+
+impl<E: Entity> From<SimpleExpr> for ColumnExpr<E> {
+    fn from(expr: SimpleExpr) -> Self {
+        Self::new(expr)
+    }
 }
 
 impl<E: Entity> ColumnExpr<E> {
@@ -113,38 +119,70 @@ impl<E: Entity, T> Column<E, T> {
     }
 }
 
+impl<E: Entity, T> Column<E, T> {
+    /// Builds `COUNT(column)`.
+    pub fn count(self) -> AggregateExpr<E, i64> {
+        AggregateExpr::new(self.col_expr().count())
+    }
+
+    /// Builds `MIN(column)`.
+    pub fn min(self) -> AggregateExpr<E, T> {
+        AggregateExpr::new(self.col_expr().min())
+    }
+
+    /// Builds `MAX(column)`.
+    pub fn max(self) -> AggregateExpr<E, T> {
+        AggregateExpr::new(self.col_expr().max())
+    }
+}
+
+impl<E: Entity, T> Column<E, T>
+where
+    T: Numeric,
+{
+    /// Builds `SUM(column)`.
+    pub fn sum(self) -> AggregateExpr<E, T> {
+        AggregateExpr::new(self.col_expr().sum())
+    }
+
+    /// Builds `AVG(column)`.
+    pub fn avg(self) -> AggregateExpr<E, f64> {
+        AggregateExpr::new(Func::avg(self.col_expr()))
+    }
+}
+
 impl<E: Entity, T> Column<E, T>
 where
     T: Into<Value>,
 {
     /// Builds `column = value`.
-    pub fn eq(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().eq(value.into()))
+    pub fn eq(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().eq(value.into().into()))
     }
 
     /// Builds `column <> value`.
-    pub fn ne(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().ne(value.into()))
+    pub fn ne(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().ne(value.into().into()))
     }
 
     /// Builds `column > value`.
-    pub fn gt(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gt(value.into()))
+    pub fn gt(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().gt(value.into().into()))
     }
 
     /// Builds `column >= value`.
-    pub fn ge(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gte(value.into()))
+    pub fn ge(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().gte(value.into().into()))
     }
 
     /// Builds `column < value`.
-    pub fn lt(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lt(value.into()))
+    pub fn lt(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().lt(value.into().into()))
     }
 
     /// Builds `column <= value`.
-    pub fn le(self, value: T) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lte(value.into()))
+    pub fn le(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().lte(value.into().into()))
     }
 }
 
@@ -160,4 +198,77 @@ fn escape_like(value: &str) -> String {
         }
     }
     escaped
+}
+
+/// Numeric column types that support SQL `SUM` and `AVG`.
+pub trait Numeric {}
+impl Numeric for i16 {}
+impl Numeric for i32 {}
+impl Numeric for i64 {}
+impl Numeric for f32 {}
+impl Numeric for f64 {}
+
+/// Typed SQL aggregate expression over entity `E`.
+#[derive(Debug, Clone)]
+pub struct AggregateExpr<E: Entity, T> {
+    expr: SimpleExpr,
+    _marker: PhantomData<fn() -> (E, T)>,
+}
+
+impl<E: Entity, T> AggregateExpr<E, T> {
+    fn new(expr: impl Into<SimpleExpr>) -> Self {
+        Self {
+            expr: expr.into(),
+            _marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn simple_expr(&self) -> SimpleExpr {
+        self.expr.clone()
+    }
+
+    /// Returns the underlying `sea_query` expression.
+    pub fn into_simple_expr(self) -> SimpleExpr {
+        self.expr
+    }
+}
+
+impl<E: Entity, T> AggregateExpr<E, T>
+where
+    T: Into<Value>,
+{
+    /// Builds `aggregate = value`.
+    pub fn eq(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::eq(self.expr, value.into().into()))
+    }
+
+    /// Builds `aggregate <> value`.
+    pub fn ne(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::ne(self.expr, value.into().into()))
+    }
+
+    /// Builds `aggregate > value`.
+    pub fn gt(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::gt(self.expr, value.into().into()))
+    }
+
+    /// Builds `aggregate >= value`.
+    pub fn ge(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::gte(self.expr, value.into().into()))
+    }
+
+    /// Builds `aggregate < value`.
+    pub fn lt(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::lt(self.expr, value.into().into()))
+    }
+
+    /// Builds `aggregate <= value`.
+    pub fn le(self, value: impl Into<T>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::lte(self.expr, value.into().into()))
+    }
+}
+
+/// Builds a `COUNT(*)` aggregate expression for entity `E`.
+pub fn count<E: Entity>() -> AggregateExpr<E, i64> {
+    AggregateExpr::new(Expr::col(sea_query::Asterisk).count())
 }

@@ -11,9 +11,9 @@ use rustnx::web::{FromServices, Results, WebApplication};
 let mut builder = WebApplication::builder();
 builder
     .services()
-    .add_db_context(|options| options.connection_string = "sqlite::memory:".to_string());
+    .add_db_context::<DbContext>(|options| options.connection_string = "sqlite::memory:".to_string());
 // Or bind from Configuration ("Database"):
-// builder.services().add_db_context_from_configuration("Database");
+// builder.services().add_db_context_from_configuration::<DbContext>("Database");
 
 let mut app = builder.build();
 app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
@@ -32,7 +32,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 ```rust
 use rustnx::data::{SqliteJournalMode, SqliteSynchronous};
 
-builder.services().add_db_context(|options| {
+builder.services().add_db_context::<DbContext>(|options| {
     options.connection_string = "sqlite://app.db?mode=rwc".to_string();
     options.sqlite.journal_mode = Some(SqliteJournalMode::Wal);
     options.sqlite.synchronous = Some(SqliteSynchronous::Normal);
@@ -40,7 +40,7 @@ builder.services().add_db_context(|options| {
 });
 ```
 
-From configuration (`add_db_context_from_configuration("Database")`):
+From configuration (`add_db_context_from_configuration::<DbContext>("Database")`):
 
 ```json
 {

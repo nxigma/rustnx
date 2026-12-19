@@ -2114,6 +2114,8 @@ name = "rustnx-data"
 version = "0.11.0"
 dependencies = [
  "bytes",
+ "futures-core",
+ "futures-util",
  "http",
  "http-body-util",
  "rustnx-data-macros",
@@ -2143,6 +2145,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+ "toml 0.8.23",
 ]
 
 [[package]]

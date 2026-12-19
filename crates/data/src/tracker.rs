@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::backend::DbBackend;
 use crate::entity::{Entity, col};
 
-/// Default change-tracking behavior for queries executed against a [`crate::DbContext`].
+/// Default change-tracking behavior for queries executed against a [`DbContext`](struct@crate::DbContext).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueryTrackingBehavior {
@@ -160,7 +160,7 @@ pub(crate) struct ChangeTrackerSnapshot {
 }
 
 /// Tracks entity state transitions (`Added`, `Unchanged`, `Modified`, `Deleted`)
-/// within a [`crate::DbContext`] unit of work.
+/// within a [`DbContext`](struct@crate::DbContext) unit of work.
 #[derive(Default)]
 pub struct ChangeTracker {
     order: Vec<EntryKey>,
