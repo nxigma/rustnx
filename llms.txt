@@ -44,7 +44,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 
 ## Auth, Data & Operations
 
-- [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, cookie authentication, OpenID Connect sign-in (code + PKCE, federated sign-out), JWT Bearer (OpenID Connect discovery, rotating JWKS, events), API keys, authentication lifecycle (sign-in/out, challenge/forbid), policies, roles, fallback policies.
+- [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, cookie authentication, OpenID Connect sign-in (code + PKCE, federated sign-out), OAuth and social sign-in (Google, Microsoft, GitHub, claim actions), JWT Bearer (OpenID Connect discovery, rotating JWKS, events), API keys, authentication lifecycle (sign-in/out, challenge/forbid), policies, roles, fallback policies.
 - [Antiforgery (CSRF)](docs/antiforgery.md): Double-submit tokens (HMAC or Data Protection), header/urlencoded/multipart request tokens, endpoint opt-in/out, user binding and rotation with cookie authentication.
 - [Data Protection](docs/data-protection.md): AEAD payload protection, purpose chains, key rotation/revocation, and key stores.
 - [Data Access](docs/data.md): `DbContext`, `DbSet`, change tracking, transactions/savepoints, unit of work, migrations, health checks.
@@ -69,7 +69,7 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 - [`rustnx`](crates/rustnx): Facade crate with feature-gated re-exports and `prelude`.
 - [`rustnx-hosting`](crates/hosting): DI container, configuration, options, host lifecycle.
 - [`rustnx-web`](crates/web): HTTP server, routing, extractors, middleware, Problem Details.
-- [`rustnx-auth`](crates/auth): cookie authentication, OpenID Connect, JWT Bearer with JWKS discovery, API keys, policy/role authorization.
+- [`rustnx-auth`](crates/auth): cookie authentication, OpenID Connect, OAuth (Google, Microsoft, GitHub), JWT Bearer with JWKS discovery, API keys, policy/role authorization.
 - [`rustnx-data`](crates/data): `DbContext`, `DbSet`, change tracking, transactions, migrations.
 - [`rustnx-data-build`](crates/data-build): Compile-time migration discovery and codegen for `build.rs`.
 - [`rustnx-openapi`](crates/openapi): OpenAPI 3.1 document generation, components, export, Scalar UI.

@@ -10,6 +10,7 @@ use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};
 use crate::cookie::{CookieAuthenticationHandler, CookieAuthenticationOptions};
 use crate::jwt::{JwtBearerHandler, JwtBearerOptions};
+use crate::oauth::{OAuthHandler, OAuthOptions};
 use crate::oidc::{OpenIdConnectHandler, OpenIdConnectOptions};
 use crate::policy::{
     AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationMiddlewareMarker,
@@ -164,6 +165,55 @@ impl<'a> AuthenticationBuilder<'a> {
                     })?;
                 let client = ctx.get_optional::<HttpClient>()?;
                 OpenIdConnectHandler::new(options.clone(), &provider, client)
+                    .map_err(DiError::Configuration)
+            },
+            false,
+        )
+    }
+
+    /// Registers a generic OAuth 2.0 [`OAuthHandler`] (ASP.NET Core `AddOAuth`), configured on
+    /// top of [`OAuthOptions::default`]. Set the endpoints, client, callback path, and claim
+    /// actions. Requires a `DataProtectionProvider`; invalid options fail the build.
+    pub fn add_oauth(self, configure: impl FnOnce(&mut OAuthOptions)) -> Self {
+        self.add_oauth_with(OAuthOptions::default(), configure)
+    }
+
+    /// Registers Google sign-in (ASP.NET Core `AddGoogle`), configured on top of
+    /// [`OAuthOptions::google`]: set the client id and secret.
+    pub fn add_google(self, configure: impl FnOnce(&mut OAuthOptions)) -> Self {
+        self.add_oauth_with(OAuthOptions::google(), configure)
+    }
+
+    /// Registers Microsoft account / Entra ID sign-in (ASP.NET Core `AddMicrosoftAccount`),
+    /// configured on top of [`OAuthOptions::microsoft_account`].
+    pub fn add_microsoft_account(self, configure: impl FnOnce(&mut OAuthOptions)) -> Self {
+        self.add_oauth_with(OAuthOptions::microsoft_account(), configure)
+    }
+
+    /// Registers GitHub sign-in, configured on top of [`OAuthOptions::github`].
+    pub fn add_github(self, configure: impl FnOnce(&mut OAuthOptions)) -> Self {
+        self.add_oauth_with(OAuthOptions::github(), configure)
+    }
+
+    fn add_oauth_with(
+        self,
+        mut options: OAuthOptions,
+        configure: impl FnOnce(&mut OAuthOptions),
+    ) -> Self {
+        configure(&mut options);
+        self.add_scheme_factory(
+            move |ctx| {
+                let provider = ctx
+                    .get_optional::<DataProtectionProvider>()?
+                    .ok_or_else(|| {
+                        DiError::Configuration(format!(
+                            "{} requires a DataProtectionProvider; \
+                             call services().add_data_protection(...) first",
+                            options.scheme_name
+                        ))
+                    })?;
+                let client = ctx.get_optional::<HttpClient>()?;
+                OAuthHandler::new(options.clone(), &provider, client)
                     .map_err(DiError::Configuration)
             },
             false,

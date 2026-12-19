@@ -136,10 +136,34 @@ impl Browser {
         path: &str,
         form: Option<&str>,
     ) -> Reply {
+        self.send(app, method, path, form, None).await
+    }
+
+    /// `GET path` with one extra request header.
+    pub async fn get_with_header(
+        &mut self,
+        app: &WebApplication,
+        path: &str,
+        extra: (&str, &str),
+    ) -> Reply {
+        self.send(app, "GET", path, None, Some(extra)).await
+    }
+
+    async fn send(
+        &mut self,
+        app: &WebApplication,
+        method: &str,
+        path: &str,
+        form: Option<&str>,
+        extra: Option<(&str, &str)>,
+    ) -> Reply {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
             .header(header::HOST, "app.test");
+        if let Some((name, value)) = extra {
+            request = request.header(name, value);
+        }
         if !self.cookies.is_empty() {
             request = request.header(header::COOKIE, self.cookie_header());
         }

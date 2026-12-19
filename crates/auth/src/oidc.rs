@@ -8,17 +8,13 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use bytes::Bytes;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{Request, StatusCode};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header};
+use http::StatusCode;
+use jsonwebtoken::{Algorithm, DecodingKey};
 use rustnx_http::HttpClient;
 use rustnx_web::{
-    DataProtectionProvider, RequestContext, Results, SameSite, WebError, WebResponse, WebResult,
+    DataProtectionProvider, RequestContext, SameSite, WebError, WebResponse, WebResult,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -30,17 +26,22 @@ use crate::jwks::{
     Clock, ConfigurationManager, DEFAULT_ASYMMETRIC_ALGORITHMS, DEFAULT_AUTOMATIC_REFRESH_INTERVAL,
     DEFAULT_REFRESH_INTERVAL, OpenIdConfiguration, metadata_address_for,
 };
-use crate::jwt::{TokenValidator, claims_to_principal, is_hmac};
+use crate::jwt::{TokenValidator, claims_to_principal};
 use crate::remote::{
-    CallbackParameters, Correlation, StateProtector, absolute_url, form_body, pkce_challenge,
-    random_token, url_with_query,
+    CallbackParameters, ClientCredentials, Correlation, Failure, RedirectEvent, RemoteFailureEvent,
+    RemoteRedirectContext, StateProtector, absolute_url, begin_callback, default_redirect_uri,
+    expires_in, failure_response, get_json, local_or, pkce_challenge, random_token,
+    sign_in_and_redirect, token_items, token_request, url_with_query, validate_callback_path,
 };
+pub use crate::remote::{ClientAssertionKey, ClientAuthenticationMethod, RemoteFailureContext};
 use crate::scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
-    DEFAULT_RETURN_URL_PARAMETER, HandleRequestFuture, escape_data_string, is_local_url,
-    redirect_location, redirect_response,
+    HandleRequestFuture, redirect_response,
 };
-use crate::ticket::{AuthenticationProperties, AuthenticationTicket};
+use crate::ticket::AuthenticationProperties;
+
+/// Context for redirects to the identity provider (sign-in and sign-out).
+pub type OpenIdConnectRedirectContext = RemoteRedirectContext;
 
 /// Default scheme name for OpenID Connect.
 pub const OPENID_CONNECT_SCHEME: &str = "OpenIdConnect";
@@ -66,53 +67,6 @@ const PROTOCOL_CLAIMS: &[&str] = &[
     "nonce", "aud", "azp", "acr", "iss", "iat", "nbf", "exp", "at_hash", "c_hash", "ipaddr",
     "platf", "ver",
 ];
-
-/// How the client authenticates at the token endpoint (RFC 6749 §2.3.1, RFC 7523 §2.2,
-/// OpenID Connect Core §9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ClientAuthenticationMethod {
-    /// `private_key_jwt` when a client assertion key is set; otherwise `client_secret_post`
-    /// unless the discovery document's `token_endpoint_auth_methods_supported` lists only
-    /// `client_secret_basic`.
-    #[default]
-    Auto,
-    /// `client_id` and `client_secret` in the form body.
-    ClientSecretPost,
-    /// `Authorization: Basic` with the form-encoded `client_id` and `client_secret`.
-    ClientSecretBasic,
-    /// A JWT assertion signed with the client secret (HMAC); the secret is never sent.
-    ClientSecretJwt,
-    /// A JWT assertion signed with the client's private key
-    /// ([`OpenIdConnectOptions::with_client_assertion_key`]); no shared secret is needed.
-    PrivateKeyJwt,
-}
-
-/// The private key that signs `private_key_jwt` client assertions. Register its public key
-/// (or a JWKS URL serving it) with the identity provider.
-#[derive(Clone)]
-pub struct ClientAssertionKey {
-    key: EncodingKey,
-    algorithm: Algorithm,
-    kid: Option<String>,
-}
-
-impl ClientAssertionKey {
-    /// `key` signs with `algorithm` (RS*, PS*, ES256, ES384, or EdDSA); `kid` names it in the
-    /// provider's registration.
-    pub fn new(key: EncodingKey, algorithm: Algorithm, kid: Option<String>) -> Self {
-        Self {
-            key,
-            algorithm,
-            kid,
-        }
-    }
-}
-
-/// Lifetime of a client assertion.
-const CLIENT_ASSERTION_LIFETIME: Duration = Duration::from_secs(5 * 60);
-
-/// `client_assertion_type` for JWT client authentication (RFC 7523 §2.2).
-const JWT_BEARER_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /// How the identity provider returns the authorization response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -318,6 +272,14 @@ impl OpenIdConnectOptions {
             .or_else(|| self.authority.as_deref().map(metadata_address_for))
     }
 
+    fn credentials(&self) -> ClientCredentials<'_> {
+        ClientCredentials {
+            client_id: &self.client_id,
+            secret: self.client_secret.as_deref(),
+            key: self.client_assertion_key.as_ref(),
+        }
+    }
+
     /// Checks the options; `add_openid_connect` runs this when the application is built.
     pub fn validate(&self) -> Result<(), String> {
         let fail = |message: &str| Err(format!("OpenID Connect: {message}"));
@@ -333,16 +295,12 @@ impl OpenIdConnectOptions {
         if !self.scopes.iter().any(|scope| scope == "openid") {
             return fail("scopes must include \"openid\"");
         }
-        for (name, path) in [
-            ("callback_path", &self.callback_path),
-            ("signed_out_callback_path", &self.signed_out_callback_path),
-        ] {
-            if !path.starts_with('/') || !is_local_url(path) || path.contains('?') {
-                return Err(format!(
-                    "OpenID Connect: {name} must be a local path such as \"/signin-oidc\""
-                ));
-            }
-        }
+        validate_callback_path("OpenID Connect", "callback_path", &self.callback_path)?;
+        validate_callback_path(
+            "OpenID Connect",
+            "signed_out_callback_path",
+            &self.signed_out_callback_path,
+        )?;
         if self.callback_path == self.signed_out_callback_path {
             return fail("callback_path and signed_out_callback_path must differ");
         }
@@ -352,26 +310,9 @@ impl OpenIdConnectOptions {
         if !self.use_pkce && self.client_secret.is_none() && self.client_assertion_key.is_none() {
             return fail("a public client (no client_secret) must use PKCE");
         }
-        match self.client_authentication {
-            ClientAuthenticationMethod::ClientSecretPost
-            | ClientAuthenticationMethod::ClientSecretBasic
-            | ClientAuthenticationMethod::ClientSecretJwt
-                if self.client_secret.is_none() =>
-            {
-                return fail("this client authentication method needs client_secret");
-            }
-            ClientAuthenticationMethod::PrivateKeyJwt if self.client_assertion_key.is_none() => {
-                return fail("private_key_jwt needs with_client_assertion_key(...)");
-            }
-            _ => {}
-        }
-        if let Some(key) = &self.client_assertion_key
-            && is_hmac(key.algorithm)
-        {
-            return fail(
-                "the client assertion key must be asymmetric; use ClientSecretJwt for HMAC",
-            );
-        }
+        self.credentials()
+            .validate(self.client_authentication)
+            .or_else(&fail)?;
         if self.refresh_interval > self.automatic_refresh_interval {
             return fail("refresh_interval must not exceed automatic_refresh_interval");
         }
@@ -379,16 +320,11 @@ impl OpenIdConnectOptions {
     }
 }
 
-type RedirectEvent = Arc<
-    dyn Fn(OpenIdConnectRedirectContext) -> EventFuture<OpenIdConnectRedirectContext> + Send + Sync,
->;
 type TokenValidatedEvent = Arc<
     dyn Fn(OpenIdConnectTokenValidatedContext) -> EventFuture<OpenIdConnectTokenValidatedContext>
         + Send
         + Sync,
 >;
-type RemoteFailureEvent =
-    Arc<dyn Fn(RemoteFailureContext) -> EventFuture<RemoteFailureContext> + Send + Sync>;
 
 /// Hooks into OpenID Connect (ASP.NET Core's `OpenIdConnectEvents`).
 #[derive(Clone, Default)]
@@ -446,33 +382,6 @@ impl OpenIdConnectEvents {
     }
 }
 
-/// Context for redirects to the identity provider (sign-in and sign-out).
-pub struct OpenIdConnectRedirectContext {
-    pub request: RequestContext,
-    /// Round-trip properties; protected into `state` after the event runs.
-    pub properties: AuthenticationProperties,
-    /// Query parameters of the redirect (without `state`).
-    pub parameters: Vec<(String, String)>,
-    response: Option<WebResponse>,
-}
-
-impl OpenIdConnectRedirectContext {
-    /// Sets or replaces a query parameter.
-    pub fn set_parameter(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        let name = name.into();
-        let value = value.into();
-        match self.parameters.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, existing)) => *existing = value,
-            None => self.parameters.push((name, value)),
-        }
-    }
-
-    /// Answers with `response` instead of redirecting.
-    pub fn handle_response(&mut self, response: WebResponse) {
-        self.response = Some(response);
-    }
-}
-
 /// Tokens returned by the token endpoint.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
@@ -481,6 +390,8 @@ pub struct OpenIdConnectTokens {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub token_type: Option<String>,
+    /// Seconds; numeric strings are accepted too.
+    #[serde(skip)]
     pub expires_in: Option<u64>,
 }
 
@@ -498,49 +409,6 @@ impl OpenIdConnectTokenValidatedContext {
     pub fn fail(&mut self, message: impl Into<String>) {
         self.failure = Some(message.into());
     }
-}
-
-/// Context for [`OpenIdConnectEvents::on_remote_failure`].
-pub struct RemoteFailureContext {
-    pub request: RequestContext,
-    pub failure: String,
-    /// The round-trip properties, when `state` could be read.
-    pub properties: Option<AuthenticationProperties>,
-    response: Option<WebResponse>,
-}
-
-impl RemoteFailureContext {
-    /// Answers with `response` (for example a redirect to an error page).
-    pub fn handle_response(&mut self, response: WebResponse) {
-        self.response = Some(response);
-    }
-}
-
-struct Failure {
-    message: String,
-    properties: Option<Box<AuthenticationProperties>>,
-}
-
-impl Failure {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-            properties: None,
-        }
-    }
-
-    fn with(message: impl Into<String>, properties: &AuthenticationProperties) -> Self {
-        Self {
-            message: message.into(),
-            properties: Some(Box::new(properties.clone())),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct TokenError {
-    error: Option<String>,
-    error_description: Option<String>,
 }
 
 /// The OpenID Connect remote scheme. See the [module docs](self).
@@ -646,13 +514,7 @@ impl OpenIdConnectHandler {
             )
         })?;
         let mut properties = properties.clone();
-        if properties.redirect_uri.as_deref().is_none_or(str::is_empty) {
-            let current = context
-                .uri()
-                .path_and_query()
-                .map_or("/", |value| value.as_str());
-            properties.set_redirect_uri(current);
-        }
+        default_redirect_uri(context, &mut properties);
 
         let nonce = random_token(32);
         properties.set_item(NONCE_ITEM, nonce.clone());
@@ -677,12 +539,7 @@ impl OpenIdConnectHandler {
         }
         self.correlation.generate(context, &mut properties);
 
-        let mut redirect = OpenIdConnectRedirectContext {
-            request: context.clone(),
-            properties,
-            parameters,
-            response: None,
-        };
+        let mut redirect = RemoteRedirectContext::new(context, properties, parameters);
         if let Some(event) = &self.options.events.redirect_to_identity_provider {
             redirect = event(redirect).await;
             if let Some(response) = redirect.response {
@@ -697,59 +554,33 @@ impl OpenIdConnectHandler {
         Ok(redirect_response(StatusCode::FOUND, &location, "/"))
     }
 
-    async fn handle_callback(&self, context: &RequestContext) -> WebResult<WebResponse> {
+    async fn handle_callback(&self, context: &RequestContext) -> WebResponse {
         match self.process_callback(context).await {
-            Ok(response) => Ok(response),
+            Ok(response) => response,
             Err(failure) => {
-                tracing::info!(scheme = %self.options.scheme_name, failure = %failure.message, "remote sign-in failed");
-                let mut ctx = RemoteFailureContext {
-                    request: context.clone(),
-                    failure: failure.message,
-                    properties: failure.properties.map(|properties| *properties),
-                    response: None,
-                };
-                if let Some(event) = &self.options.events.remote_failure {
-                    ctx = event(ctx).await;
-                    if let Some(response) = ctx.response {
-                        return Ok(response);
-                    }
-                }
-                Ok(Results::problem(
-                    StatusCode::BAD_REQUEST,
-                    "Remote authentication failed",
-                    &ctx.failure,
-                ))
+                failure_response(
+                    &self.options.scheme_name,
+                    context,
+                    failure,
+                    self.options.events.remote_failure.as_ref(),
+                )
+                .await
             }
         }
     }
 
     async fn process_callback(&self, context: &RequestContext) -> Result<WebResponse, Failure> {
         let parameters = CallbackParameters::read(context);
-        let state = parameters
-            .get("state")
-            .ok_or_else(|| Failure::new("The state parameter is missing."))?;
-        let mut properties = self
-            .state
-            .unprotect(&state)
-            .ok_or_else(|| Failure::new("The state is invalid."))?;
-        if !self.correlation.validate(context, &mut properties) {
-            return Err(Failure::with("Correlation failed.", &properties));
-        }
-
-        if let Some(error) = parameters.get("error") {
-            if error == "access_denied"
-                && let Some(path) = &self.options.access_denied_path
-            {
-                let location =
-                    redirect_location(context, &properties, path, DEFAULT_RETURN_URL_PARAMETER);
-                return Ok(redirect_response(StatusCode::FOUND, &location, path));
-            }
-            let message = match parameters.get("error_description") {
-                Some(description) => format!("{error}: {description}"),
-                None => error,
-            };
-            return Err(Failure::with(message, &properties));
-        }
+        let mut properties = match begin_callback(
+            context,
+            &parameters,
+            &self.state,
+            &self.correlation,
+            self.options.access_denied_path.as_deref(),
+        )? {
+            Ok(properties) => properties,
+            Err(response) => return Ok(response),
+        };
         let code = parameters
             .get("code")
             .ok_or_else(|| Failure::with("The authorization code is missing.", &properties))?;
@@ -833,16 +664,13 @@ impl OpenIdConnectHandler {
             properties = validated.properties;
         }
 
-        let redirect = local_or(properties.redirect_uri.as_deref(), "/");
-        let service =
-            service(context).map_err(|error| Failure::with(error.to_string(), &properties))?;
-        let ticket =
-            AuthenticationTicket::with_principal(principal).with_properties(properties.clone());
-        service
-            .sign_in_with_scheme(context, self.options.sign_in_scheme.as_deref(), ticket)
-            .await
-            .map_err(|error| Failure::with(error.to_string(), &properties))?;
-        Ok(redirect_response(StatusCode::FOUND, &redirect, "/"))
+        sign_in_and_redirect(
+            context,
+            self.options.sign_in_scheme.as_deref(),
+            principal,
+            properties,
+        )
+        .await
     }
 
     /// The method actually used: `Auto` resolved against the options and discovery. `None`
@@ -857,6 +685,7 @@ impl OpenIdConnectHandler {
                     return Some(ClientAuthenticationMethod::PrivateKeyJwt);
                 }
                 self.options.client_secret.as_ref()?;
+                // OpenID Connect discovery may say the provider accepts only Basic.
                 let supported = &metadata.token_endpoint_auth_methods_supported;
                 let basic_only = !supported.is_empty()
                     && !supported.iter().any(|m| m == "client_secret_post")
@@ -871,29 +700,6 @@ impl OpenIdConnectHandler {
         }
     }
 
-    /// A client assertion JWT for `audience` (the token endpoint).
-    fn client_assertion(
-        &self,
-        audience: &str,
-        key: &EncodingKey,
-        header: Header,
-    ) -> Result<String, String> {
-        let now = (self.clock)()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let claims = serde_json::json!({
-            "iss": self.options.client_id,
-            "sub": self.options.client_id,
-            "aud": audience,
-            "jti": random_token(32),
-            "iat": now,
-            "exp": now + CLIENT_ASSERTION_LIFETIME.as_secs(),
-        });
-        jsonwebtoken::encode(&header, &claims, key)
-            .map_err(|error| format!("signing the client assertion failed: {error}"))
-    }
-
     /// Exchanges the authorization code at the token endpoint.
     async fn redeem(
         &self,
@@ -906,82 +712,30 @@ impl OpenIdConnectHandler {
             .token_endpoint
             .as_deref()
             .ok_or("the discovery document has no token_endpoint")?;
-        let redirect_uri = absolute_url(context, &self.options.callback_path);
         let mut form = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("client_id", self.options.client_id.as_str()),
+            ("grant_type", "authorization_code".to_string()),
+            ("code", code.to_string()),
+            (
+                "redirect_uri",
+                absolute_url(context, &self.options.callback_path),
+            ),
+            ("client_id", self.options.client_id.clone()),
         ];
-        let mut basic = None;
-        let assertion;
-        let secret = self.options.client_secret.as_deref().unwrap_or_default();
-        match self.client_authentication(metadata) {
-            None => {}
-            Some(ClientAuthenticationMethod::ClientSecretBasic) => {
-                // RFC 6749 §2.3.1: both parts are form-encoded before Base64.
-                let mut credentials = String::new();
-                escape_data_string(&mut credentials, &self.options.client_id);
-                credentials.push(':');
-                escape_data_string(&mut credentials, secret);
-                basic = Some(format!("Basic {}", STANDARD.encode(credentials)));
-            }
-            Some(ClientAuthenticationMethod::ClientSecretJwt) => {
-                assertion = self.client_assertion(
-                    endpoint,
-                    &EncodingKey::from_secret(secret.as_bytes()),
-                    Header::new(Algorithm::HS256),
-                )?;
-                form.push(("client_assertion_type", JWT_BEARER_ASSERTION_TYPE));
-                form.push(("client_assertion", &assertion));
-            }
-            Some(ClientAuthenticationMethod::PrivateKeyJwt) => {
-                let key = self
-                    .options
-                    .client_assertion_key
-                    .as_ref()
-                    .ok_or("private_key_jwt needs a client assertion key")?;
-                let mut header = Header::new(key.algorithm);
-                header.kid = key.kid.clone();
-                assertion = self.client_assertion(endpoint, &key.key, header)?;
-                form.push(("client_assertion_type", JWT_BEARER_ASSERTION_TYPE));
-                form.push(("client_assertion", &assertion));
-            }
-            Some(_) => form.push(("client_secret", secret)),
-        }
+        let authorization = self.options.credentials().apply(
+            self.client_authentication(metadata),
+            endpoint,
+            (self.clock)(),
+            &mut form,
+        )?;
         if let Some(verifier) = properties.item(CODE_VERIFIER_ITEM) {
-            form.push(("code_verifier", verifier));
+            form.push(("code_verifier", verifier.to_string()));
         }
-        let mut request = Request::builder()
-            .method("POST")
-            .uri(endpoint)
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(ACCEPT, "application/json");
-        if let Some(basic) = basic {
-            request = request.header(AUTHORIZATION, basic);
-        }
-        let request = request
-            .body(Bytes::from(form_body(&form)))
-            .map_err(|error| format!("invalid token endpoint: {error}"))?;
-        let response = self
-            .client
-            .send(request)
-            .await
-            .map_err(|error| format!("the token request failed: {error}"))?;
-        let status = response.status();
-        let body = response.into_body();
-        if !status.is_success() {
-            let detail = serde_json::from_slice::<TokenError>(&body)
-                .ok()
-                .and_then(|error| match (error.error, error.error_description) {
-                    (Some(error), Some(description)) => Some(format!("{error}: {description}")),
-                    (Some(error), None) => Some(error),
-                    _ => None,
-                })
-                .unwrap_or_else(|| status.to_string());
-            return Err(format!("the token endpoint rejected the code ({detail})"));
-        }
-        serde_json::from_slice(&body).map_err(|error| format!("invalid token response: {error}"))
+        let response = token_request(&self.client, endpoint, &form, authorization).await?;
+        let mut tokens: OpenIdConnectTokens =
+            serde_json::from_value(Value::Object(response.clone()))
+                .map_err(|error| format!("invalid token response: {error}"))?;
+        tokens.expires_in = expires_in(response.get("expires_in"));
+        Ok(tokens)
     }
 
     async fn user_info(
@@ -989,26 +743,10 @@ impl OpenIdConnectHandler {
         endpoint: &str,
         access_token: &str,
     ) -> Result<Map<String, Value>, String> {
-        let request = Request::builder()
-            .method("GET")
-            .uri(endpoint)
-            .header(AUTHORIZATION, format!("Bearer {access_token}"))
-            .header(ACCEPT, "application/json")
-            .body(Bytes::new())
-            .map_err(|error| format!("invalid userinfo endpoint: {error}"))?;
-        let response = self
-            .client
-            .send(request)
-            .await
-            .map_err(|error| format!("the userinfo request failed: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "the userinfo endpoint returned {}",
-                response.status()
-            ));
+        match get_json(&self.client, endpoint, access_token, "userinfo").await? {
+            Value::Object(map) => Ok(map),
+            _ => Err("invalid userinfo response: not a JSON object".to_string()),
         }
-        serde_json::from_slice(response.body())
-            .map_err(|error| format!("invalid userinfo response: {error}"))
     }
 
     fn store_tokens(
@@ -1016,24 +754,16 @@ impl OpenIdConnectHandler {
         properties: &mut AuthenticationProperties,
         tokens: &OpenIdConnectTokens,
     ) {
-        let mut stored: Vec<(&str, String)> = Vec::new();
-        for (name, value) in [
-            ("id_token", &tokens.id_token),
-            ("access_token", &tokens.access_token),
-            ("refresh_token", &tokens.refresh_token),
-            ("token_type", &tokens.token_type),
-        ] {
-            if let Some(value) = value {
-                stored.push((name, value.clone()));
-            }
-        }
-        if let Some(expires_in) = tokens.expires_in {
-            stored.push((
-                "expires_at",
-                rfc3339((self.clock)() + Duration::from_secs(expires_in)),
-            ));
-        }
-        properties.store_tokens(stored);
+        properties.store_tokens(token_items(
+            [
+                ("id_token", tokens.id_token.as_deref()),
+                ("access_token", tokens.access_token.as_deref()),
+                ("refresh_token", tokens.refresh_token.as_deref()),
+                ("token_type", tokens.token_type.as_deref()),
+            ],
+            tokens.expires_in,
+            (self.clock)(),
+        ));
     }
 
     async fn sign_out_response(
@@ -1069,12 +799,7 @@ impl OpenIdConnectHandler {
             parameters.insert(0, ("id_token_hint".to_string(), id_token.to_string()));
         }
 
-        let mut redirect = OpenIdConnectRedirectContext {
-            request: context.clone(),
-            properties,
-            parameters,
-            response: None,
-        };
+        let mut redirect = RemoteRedirectContext::new(context, properties, parameters);
         if let Some(event) = &self
             .options
             .events
@@ -1106,14 +831,6 @@ impl OpenIdConnectHandler {
     }
 }
 
-/// `uri` when it is a local URL, else `fallback`. Redirect URIs often come from user input
-/// (`?returnUrl=`), so absolute URLs are never followed after a remote round trip.
-fn local_or(uri: Option<&str>, fallback: &str) -> String {
-    uri.filter(|uri| is_local_url(uri))
-        .unwrap_or(fallback)
-        .to_string()
-}
-
 /// Adds userinfo claims the principal does not already have.
 fn merge_claims(principal: &mut ClaimsPrincipal, user_info: Map<String, Value>, role_claim: &str) {
     let extra = claims_to_principal(user_info, "", role_claim, PROTOCOL_CLAIMS);
@@ -1127,31 +844,6 @@ fn merge_claims(principal: &mut ClaimsPrincipal, user_info: Map<String, Value>, 
                 .push(Claim::new(claim.claim_type, claim.value));
         }
     }
-}
-
-/// `YYYY-MM-DDTHH:MM:SSZ` (UTC).
-fn rfc3339(time: SystemTime) -> String {
-    let secs = time
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let (days, rem) = (secs / 86_400, secs % 86_400);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
 }
 
 impl AuthenticationHandler for OpenIdConnectHandler {
@@ -1176,7 +868,7 @@ impl AuthenticationHandler for OpenIdConnectHandler {
         Box::pin(async move {
             let path = context.path();
             if path == self.options.callback_path {
-                return self.handle_callback(context).await.map(Some);
+                return Ok(Some(self.handle_callback(context).await));
             }
             if path == self.options.signed_out_callback_path {
                 return Ok(Some(self.signed_out_callback(context)));
@@ -1221,19 +913,6 @@ impl AuthenticationHandler for OpenIdConnectHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn formats_rfc3339_utc() {
-        assert_eq!(rfc3339(UNIX_EPOCH), "1970-01-01T00:00:00Z");
-        assert_eq!(
-            rfc3339(UNIX_EPOCH + Duration::from_secs(1_709_251_199)),
-            "2024-02-29T23:59:59Z"
-        );
-        assert_eq!(
-            rfc3339(UNIX_EPOCH + Duration::from_secs(4_102_444_800)),
-            "2100-01-01T00:00:00Z"
-        );
-    }
 
     #[test]
     fn validates_options() {
