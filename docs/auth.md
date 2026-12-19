@@ -112,3 +112,19 @@ app.map_post("/account/logout", |ctx: RequestContext| async move {
   - `on_redirect_to_login` / `on_redirect_to_access_denied(|ctx, location| response)` build the challenge / forbid response, for example `401` for `/api` paths.
 - `AuthenticationContextExt` adds `ctx.sign_in`, `sign_out`, `challenge`, `forbid`, and `authenticate_with_scheme` (plus `*_with_scheme`) on `RequestContext`.
 - `AuthenticationBuilder::add_scheme_factory` registers a custom scheme built from DI at `build()`, for handlers that need other services.
+
+## CSRF (Antiforgery) With Cookie Authentication
+
+Cookie-authenticated apps need antiforgery tokens: browsers attach the authentication cookie to cross-site requests. Bind tokens to the signed-in user and register the middleware after authentication:
+
+```rust
+use rustnx::auth::AntiforgeryAuthExt;
+
+builder.services().add_antiforgery(|af| {
+    af.with_data_protection().bind_to_authenticated_user();
+})?;
+app.use_authentication();
+app.use_antiforgery();
+```
+
+A successful `sign_in` / `sign_out` rotates the antiforgery tokens (`set_rotate_antiforgery(false)` to opt out). See [Antiforgery (CSRF)](./antiforgery.md) for token formats, endpoint selection, and the full login flow.

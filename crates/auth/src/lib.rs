@@ -1,3 +1,4 @@
+pub mod antiforgery;
 pub mod api_key;
 pub mod claims;
 pub mod context;
@@ -8,6 +9,7 @@ pub mod policy;
 pub mod scheme;
 pub mod ticket;
 
+pub use antiforgery::{AntiforgeryAuthExt, antiforgery_user_binding};
 pub use api_key::{API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, constant_time_eq};
 pub use claims::{AuthContextExt, Claim, ClaimsPrincipal, FromUser};
 pub use context::AuthenticationContextExt;

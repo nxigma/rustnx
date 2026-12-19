@@ -42,6 +42,7 @@ enum AuthenticationSetting {
         scheme: String,
     },
     RequireAuthenticatedSignIn(bool),
+    RotateAntiforgery(bool),
 }
 
 impl<'a> AuthenticationBuilder<'a> {
@@ -152,6 +153,14 @@ impl<'a> AuthenticationBuilder<'a> {
         self
     }
 
+    /// Whether a successful `sign_in` / `sign_out` rotates antiforgery tokens when antiforgery
+    /// is registered (default `true`).
+    pub fn set_rotate_antiforgery(self, rotate: bool) -> Self {
+        self.services
+            .add_instance(AuthenticationSetting::RotateAntiforgery(rotate));
+        self
+    }
+
     fn register_default(
         self,
         operation: Option<AuthenticationOperation>,
@@ -242,6 +251,7 @@ impl AuthServiceCollectionExt for ServiceCollection {
 
             let mut overrides: [Option<String>; 5] = Default::default();
             let mut require_authenticated_sign_in = true;
+            let mut rotate_antiforgery = true;
             for entry in ctx.get_all::<AuthenticationSetting>()? {
                 match entry.as_ref() {
                     AuthenticationSetting::DefaultScheme {
@@ -255,12 +265,16 @@ impl AuthServiceCollectionExt for ServiceCollection {
                     AuthenticationSetting::RequireAuthenticatedSignIn(require) => {
                         require_authenticated_sign_in = *require;
                     }
+                    AuthenticationSetting::RotateAntiforgery(rotate) => {
+                        rotate_antiforgery = *rotate;
+                    }
                 }
             }
 
             let [authenticate, challenge, forbid, sign_in, sign_out] = overrides;
             let mut service = AuthenticationService::new(default_scheme, handlers)
-                .with_require_authenticated_sign_in(require_authenticated_sign_in);
+                .with_require_authenticated_sign_in(require_authenticated_sign_in)
+                .with_rotate_antiforgery(rotate_antiforgery);
             if let Some(scheme) = authenticate {
                 service = service.with_default_authenticate_scheme(scheme);
             }
