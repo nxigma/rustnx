@@ -1,9 +1,8 @@
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Empty};
 use rustnx_auth::{
-    ApiKeyOptions, AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
-    AuthWebApplicationExt, Claim, ClaimsPrincipal, FromUser, JwtBearerOptions, constant_time_eq,
-    issue_hs256_token,
+    AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt,
+    Claim, ClaimsPrincipal, FromUser, constant_time_eq, issue_hs256_token,
 };
 use rustnx_web::{Results, WebApplication};
 use serde_json::{Map, Value};
@@ -39,10 +38,9 @@ fn make_token(sub: &str, roles: &[&str], extra: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn jwt_bearer_authenticates_and_enforces_roles_and_policies() {
     let mut builder = WebApplication::builder();
-    builder
-        .services()
-        .add_authentication()
-        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET));
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_hs256_secret(TEST_SECRET);
+    });
     builder
         .services()
         .add_authorization()
@@ -166,18 +164,22 @@ async fn route_group_authorization_inherits_and_allows_anonymous_override_and_ap
     builder
         .services()
         .add_authentication()
-        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET))
-        .add_api_key(ApiKeyOptions::new(|key| async move {
-            constant_time_eq(key.as_bytes(), b"secret-key-1").then(|| {
-                ClaimsPrincipal::authenticated(
-                    "ApiKey",
-                    vec![
-                        Claim::new("sub", "svc-worker"),
-                        Claim::new("role", "service"),
-                    ],
-                )
-            })
-        }));
+        .add_jwt_bearer(|o| {
+            o.with_hs256_secret(TEST_SECRET);
+        })
+        .add_api_key(|o| {
+            o.with_validator(|key| async move {
+                constant_time_eq(key.as_bytes(), b"secret-key-1").then(|| {
+                    ClaimsPrincipal::authenticated(
+                        "ApiKey",
+                        vec![
+                            Claim::new("sub", "svc-worker"),
+                            Claim::new("role", "service"),
+                        ],
+                    )
+                })
+            });
+        });
     // Only the default scheme (Bearer) runs globally; the policy opts into API keys too.
     builder
         .services()
@@ -250,10 +252,9 @@ async fn protected_endpoint_fails_closed_when_use_authorization_is_omitted() {
 #[tokio::test]
 async fn fallback_policy_protects_unmarked_routes_while_allow_anonymous_remains_open() {
     let mut builder = WebApplication::builder();
-    builder
-        .services()
-        .add_authentication()
-        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET));
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_hs256_secret(TEST_SECRET);
+    });
     builder
         .services()
         .add_authorization()
@@ -287,15 +288,37 @@ async fn fallback_policy_protects_unmarked_routes_while_allow_anonymous_remains_
 }
 
 #[test]
-#[should_panic(expected = "32 bytes")]
-fn jwt_with_hs256_secret_panics_for_short_secret() {
-    let _ = JwtBearerOptions::with_hs256_secret(b"too-short");
-}
-
-#[test]
-fn jwt_try_with_hs256_secret_and_constant_time_eq() {
-    assert!(JwtBearerOptions::try_with_hs256_secret(b"too-short").is_err());
-    assert!(JwtBearerOptions::try_with_hs256_secret(TEST_SECRET).is_ok());
+fn invalid_options_fail_the_build_and_constant_time_eq() {
+    let build = |configure: fn(rustnx_auth::AuthenticationBuilder<'_>)| {
+        let mut builder = WebApplication::builder();
+        configure(builder.services().add_authentication());
+        builder.try_build().err().map(|error| error.to_string())
+    };
+    // A short HS256 secret is reported at build, not by a panic while configuring.
+    let error = build(|auth| {
+        auth.add_jwt_bearer(|o| {
+            o.with_hs256_secret(b"too-short");
+        });
+    });
+    assert!(error.unwrap().contains("at least 32 bytes"));
+    let error = build(|auth| {
+        auth.add_jwt_bearer(|o| {
+            o.with_hs256_secret(TEST_SECRET);
+        });
+    });
+    assert!(error.is_none());
+    // API keys need a validator and a valid header name.
+    let error = build(|auth| {
+        auth.add_api_key(|_| {});
+    });
+    assert!(error.unwrap().contains("with_validator"));
+    let error = build(|auth| {
+        auth.add_api_key(|o| {
+            o.with_validator(|_| async { None })
+                .with_header("bad header");
+        });
+    });
+    assert!(error.unwrap().contains("header name"));
 
     assert!(constant_time_eq(b"secret-key-1", b"secret-key-1"));
     assert!(!constant_time_eq(b"secret-key-1", b"secret-key-2"));
@@ -307,10 +330,9 @@ async fn jwt_validates_nbf_and_accepts_case_insensitive_bearer_scheme() {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut builder = WebApplication::builder();
-    builder
-        .services()
-        .add_authentication()
-        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(TEST_SECRET));
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_hs256_secret(TEST_SECRET);
+    });
     builder.services().add_authorization();
 
     let mut app = builder.build();

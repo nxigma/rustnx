@@ -81,10 +81,21 @@ impl<'a> AuthenticationBuilder<'a> {
         self
     }
 
-    /// Registers [`JwtBearerHandler`] (`"Bearer"` unless renamed). Discovery and key set
-    /// requests use the options' HTTP client, else the [`HttpClient`] registered in DI
-    /// (`add_http_client`), else a default one. Invalid options fail the build.
-    pub fn add_jwt_bearer(self, options: JwtBearerOptions) -> Self {
+    /// Registers [`JwtBearerHandler`] (`"Bearer"` unless renamed), configured on top of
+    /// [`JwtBearerOptions::default`] (ASP.NET Core `AddJwtBearer(options => ...)`):
+    ///
+    /// ```ignore
+    /// services.add_authentication().add_jwt_bearer(|o| {
+    ///     o.with_authority("https://login.example.com/tenant").with_audience("api");
+    /// });
+    /// ```
+    ///
+    /// Discovery and key set requests use the options' HTTP client, else the [`HttpClient`]
+    /// registered in DI (`add_http_client`), else a default one. Options without a key source,
+    /// or otherwise invalid, fail the build.
+    pub fn add_jwt_bearer(self, configure: impl FnOnce(&mut JwtBearerOptions)) -> Self {
+        let mut options = JwtBearerOptions::default();
+        configure(&mut options);
         self.add_scheme_factory(
             move |ctx| {
                 let client = ctx.get_optional::<HttpClient>()?;
@@ -159,9 +170,15 @@ impl<'a> AuthenticationBuilder<'a> {
         )
     }
 
-    /// Registers [`ApiKeyHandler`] (`"ApiKey"`).
-    pub fn add_api_key(self, options: ApiKeyOptions) -> Self {
-        self.add_scheme(ApiKeyHandler::new(options), false)
+    /// Registers [`ApiKeyHandler`] (`"ApiKey"` unless renamed), configured on top of
+    /// [`ApiKeyOptions::default`]. A validator is required; invalid options fail the build.
+    pub fn add_api_key(self, configure: impl FnOnce(&mut ApiKeyOptions)) -> Self {
+        let mut options = ApiKeyOptions::default();
+        configure(&mut options);
+        self.add_scheme_factory(
+            move |_| ApiKeyHandler::new(options.clone()).map_err(DiError::Configuration),
+            false,
+        )
     }
 
     /// Sets the overall default scheme used by operations without an override.

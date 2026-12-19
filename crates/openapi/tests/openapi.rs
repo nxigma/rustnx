@@ -629,13 +629,12 @@ async fn map_openapi_serves_late_routes_and_export_detects_drift() {
 fn auth_feature_emits_bearer_security_scheme_and_401_403_problem_refs() {
     use rustnx_auth::{
         AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt, FromUser,
-        JwtBearerOptions,
     };
 
     let mut builder = WebApplication::builder();
-    builder.services().add_authentication().add_jwt_bearer(
-        JwtBearerOptions::try_with_hs256_secret("openapi-auth-secret-at-least-32-bytes!").unwrap(),
-    );
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_hs256_secret("openapi-auth-secret-at-least-32-bytes!");
+    });
     builder.services().add_authorization();
     builder.add_openapi(|opts| {
         opts.with_strict(true);

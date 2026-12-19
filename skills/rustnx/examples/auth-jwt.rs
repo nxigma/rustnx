@@ -1,7 +1,6 @@
 use http::StatusCode;
 use rustnx::auth::{
     AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt, FromUser,
-    JwtBearerOptions,
 };
 use rustnx::web::{Results, WebApplication};
 
@@ -12,9 +11,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     builder
         .services()
         .add_authentication()
-        .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(
-            b"replace-with-a-32-byte-or-longer-secret",
-        ));
+        .add_jwt_bearer(|o| {
+            o.with_hs256_secret(b"replace-with-a-32-byte-or-longer-secret");
+        });
     builder
         .services()
         .add_authorization()

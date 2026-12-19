@@ -11,7 +11,6 @@ Authentication identifies the caller; authorization enforces policies. Both midd
 ```rust
 use rustnx::auth::{
     AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt,
-    JwtBearerOptions,
 };
 use rustnx::web::WebApplication;
 
@@ -19,9 +18,9 @@ let mut builder = WebApplication::builder();
 builder
     .services()
     .add_authentication()
-    .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(
-        b"replace-with-a-32-byte-or-longer-secret",
-    ));
+    .add_jwt_bearer(|o| {
+        o.with_hs256_secret(b"replace-with-a-32-byte-or-longer-secret");
+    });
 builder
     .services()
     .add_authorization()
@@ -34,7 +33,7 @@ app.use_authentication();
 app.use_authorization();
 ```
 
-`try_with_hs256_secret` returns `Result`; `with_hs256_secret` panics on a short secret. HS256 secrets must be at least 32 bytes (`MIN_HS256_SECRET_BYTES`). `validate_exp` and `validate_nbf` are on by default. The `Authorization` scheme name is matched case-insensitively.
+HS256 secrets must be at least 32 bytes (`MIN_HS256_SECRET_BYTES`); a shorter one, or no key source at all, fails `build()` with a message. `validate_exp` and `validate_nbf` are on by default. The `Authorization` scheme name is matched case-insensitively.
 
 ## Protecting Endpoints and Groups
 
@@ -86,21 +85,19 @@ Protects every unmarked route; public routes must call `.allow_anonymous()`.
 ## API Keys
 
 ```rust
-use rustnx::auth::{ApiKeyOptions, AuthServiceCollectionExt, Claim, ClaimsPrincipal, constant_time_eq};
+use rustnx::auth::{AuthServiceCollectionExt, Claim, ClaimsPrincipal, constant_time_eq};
 
 builder
     .services()
     .add_authentication()
-    .add_api_key(ApiKeyOptions::new(|key| async move {
-        if constant_time_eq(key.as_bytes(), b"expected-api-key") {
-            Some(ClaimsPrincipal::authenticated(
-                "ApiKey",
-                vec![Claim::new("sub", "api-client")],
-            ))
-        } else {
-            None
-        }
-    }).with_header("X-Api-Key"));
+    .add_api_key(|o| {
+        o.with_validator(|key| async move {
+            constant_time_eq(key.as_bytes(), b"expected-api-key").then(|| {
+                ClaimsPrincipal::authenticated("ApiKey", vec![Claim::new("sub", "api-client")])
+            })
+        })
+        .with_header("X-Api-Key");
+    });
 ```
 
 - Default header is `X-Api-Key`; change with `.with_header`.
@@ -133,13 +130,13 @@ ctx.sign_in(principal, AuthenticationProperties::new().with_persistent(true)).aw
 ## JWT From An Identity Provider
 
 ```rust
-builder.services().add_authentication().add_jwt_bearer(
-    JwtBearerOptions::from_authority("https://login.example.com/tenant")
-        .with_audience("api://orders"),
-);
+builder.services().add_authentication().add_jwt_bearer(|o| {
+    o.with_authority("https://login.example.com/tenant")
+        .with_audience("api://orders");
+});
 ```
 
-- Prefer `from_authority` (discovery + rotating JWKS) over pasting public keys; keys refresh on schedule and on unknown `kid`.
+- Prefer `with_authority` (discovery + rotating JWKS) over pasting public keys; keys refresh on schedule and on unknown `kid`.
 - Key sets require an audience and accept only asymmetric algorithms; never add `HS256` to `with_valid_algorithms`.
 - Register `add_http_client(...)` to control timeouts/resilience for discovery; `with_require_https_metadata(false)` is for local development only.
 - `with_save_token(true)` + `ctx.get_token("access_token")` to forward the caller's token downstream.

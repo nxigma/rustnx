@@ -118,11 +118,7 @@ impl Transport for FakeIdp {
     }
 }
 
-fn app(
-    idp: &FakeIdp,
-    clock: &TestClock,
-    configure: impl FnOnce(JwtBearerOptions) -> JwtBearerOptions,
-) -> WebApplication {
+fn app(idp: &FakeIdp, clock: &TestClock) -> WebApplication {
     let mut builder = WebApplication::builder();
     // The handler picks up the HttpClient registered in DI.
     builder.services().add_instance(
@@ -131,15 +127,14 @@ fn app(
             .build(),
     );
     let clock = clock.clone();
-    let options = configure(
-        JwtBearerOptions::from_authority(ISSUER)
-            .with_audience("api")
-            .with_clock(move || clock.now()),
-    );
     builder
         .services()
         .add_authentication()
-        .add_jwt_bearer(options);
+        .add_jwt_bearer(move |o| {
+            o.with_authority(ISSUER)
+                .with_audience("api")
+                .with_clock(move || clock.now());
+        });
     builder.services().add_authorization();
     let mut app = builder.build();
     app.use_authentication();
@@ -201,7 +196,7 @@ async fn discovery_validates_tokens_and_caches_the_keys() {
     let es = TestKey::es256("k1");
     let ed = TestKey::ed25519("k-ed");
     let idp = FakeIdp::with_keys(&[&es, &ed]);
-    let app = app(&idp, &TestClock::new(), |o| o);
+    let app = app(&idp, &TestClock::new());
 
     let reply = get(&app, "/me", Some(&es.sign(&claims("alice")))).await;
     assert_eq!(
@@ -249,7 +244,7 @@ async fn unknown_keys_refresh_once_and_are_rate_limited() {
     let k3 = TestKey::es256("k3");
     let clock = TestClock::new();
     let idp = FakeIdp::with_keys(&[&k1]);
-    let app = app(&idp, &clock, |o| o);
+    let app = app(&idp, &clock);
     assert_eq!(
         get(&app, "/me", Some(&k1.sign(&claims("a")))).await.status,
         StatusCode::OK
@@ -317,7 +312,7 @@ async fn scheduled_refresh_honours_cache_control_and_etag() {
         state.etag = Some("\"v1\"".to_string());
         state.cache_control = Some("public, max-age=600".to_string());
     }
-    let app = app(&idp, &clock, |o| o);
+    let app = app(&idp, &clock);
     let token = key.sign(&claims("alice"));
     assert_eq!(get(&app, "/me", Some(&token)).await.status, StatusCode::OK);
     assert_eq!(idp.jwks_fetches(), 1);
@@ -340,7 +335,7 @@ async fn keeps_the_last_known_keys_when_the_issuer_is_down() {
     let key = TestKey::es256("k1");
     let clock = TestClock::new();
     let idp = FakeIdp::with_keys(&[&key]);
-    let app = app(&idp, &clock, |o| o);
+    let app = app(&idp, &clock);
     let token = key.sign(&claims("alice"));
     assert_eq!(get(&app, "/me", Some(&token)).await.status, StatusCode::OK);
 
@@ -365,7 +360,7 @@ async fn an_unreachable_issuer_fails_closed_without_hammering_it() {
     let clock = TestClock::new();
     let idp = FakeIdp::with_keys(&[&key]);
     idp.state().fail = true;
-    let app = app(&idp, &clock, |o| o);
+    let app = app(&idp, &clock);
     let token = key.sign(&claims("alice"));
 
     let reply = get(&app, "/me", Some(&token)).await;
@@ -393,7 +388,7 @@ async fn rejects_algorithm_confusion_and_unusable_keys() {
     enc_jwk["use"] = json!("enc");
     let idp = FakeIdp::default();
     idp.state().keys = vec![es.jwk.clone(), hmac_jwk.clone(), enc_jwk.clone()];
-    let app = app(&idp, &TestClock::new(), |o| o);
+    let app = app(&idp, &TestClock::new());
 
     // Only the ES256 key is usable.
     let set: JwkSet =
@@ -444,8 +439,8 @@ async fn events_and_save_token() {
     let seen = Arc::clone(&failures);
 
     let mut builder = WebApplication::builder();
-    builder.services().add_authentication().add_jwt_bearer(
-        JwtBearerOptions::from_jwk_set(&set)
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_jwk_set(&set)
             .with_issuer(ISSUER)
             .with_audience("api")
             .with_save_token(true)
@@ -484,8 +479,8 @@ async fn events_and_save_token() {
                         }
                         ctx
                     });
-            }),
-    );
+            });
+    });
     builder.services().add_authorization();
     let mut app = builder.build();
     app.use_authentication();
@@ -540,38 +535,57 @@ async fn events_and_save_token() {
 fn invalid_configurations_fail_the_build() {
     let set: JwkSet =
         serde_json::from_value(json!({ "keys": [TestKey::es256("k1").jwk] })).unwrap();
-    let cases: Vec<(JwtBearerOptions, &str)> = vec![
+    type Configure = Box<dyn FnOnce(&mut JwtBearerOptions)>;
+    let cases: Vec<(Configure, &str)> = vec![
+        (Box::new(|_| {}), "needs a signing key source"),
         (
-            JwtBearerOptions::from_authority(ISSUER),
+            Box::new(|o| {
+                o.with_hs256_secret(b"too-short");
+            }),
+            "at least 32 bytes",
+        ),
+        (
+            Box::new(|o| {
+                o.with_authority(ISSUER);
+            }),
             "requires an audience",
         ),
         (
-            JwtBearerOptions::from_authority("http://id.test").with_audience("api"),
+            Box::new(|o| {
+                o.with_authority("http://id.test").with_audience("api");
+            }),
             "must use https",
         ),
         (
-            JwtBearerOptions::from_jwk_set(&set)
-                .with_audience("api")
-                .with_valid_algorithms([Algorithm::RS256, Algorithm::HS256]),
+            Box::new(move |o| {
+                o.with_jwk_set(&set)
+                    .with_audience("api")
+                    .with_valid_algorithms([Algorithm::RS256, Algorithm::HS256]);
+            }),
             "only accept asymmetric algorithms",
         ),
         (
-            JwtBearerOptions::from_jwk_set(&JwkSet { keys: Vec::new() }).with_audience("api"),
+            Box::new(|o| {
+                o.with_jwk_set(&JwkSet { keys: Vec::new() })
+                    .with_audience("api");
+            }),
             "no usable signing keys",
         ),
         (
-            JwtBearerOptions::from_jwks_uri(format!("{ISSUER}/jwks"))
-                .with_audience("api")
-                .with_refresh_intervals(Duration::from_secs(60), Duration::from_secs(600)),
+            Box::new(|o| {
+                o.with_jwks_uri(format!("{ISSUER}/jwks"))
+                    .with_audience("api")
+                    .with_refresh_intervals(Duration::from_secs(60), Duration::from_secs(600));
+            }),
             "must not exceed",
         ),
     ];
-    for (options, expected) in cases {
+    for (configure, expected) in cases {
         let mut builder = WebApplication::builder();
         builder
             .services()
             .add_authentication()
-            .add_jwt_bearer(options);
+            .add_jwt_bearer(configure);
         let error = builder
             .try_build()
             .err()
@@ -582,10 +596,10 @@ fn invalid_configurations_fail_the_build() {
 
     // http metadata is allowed when explicitly opted in (development).
     let mut builder = WebApplication::builder();
-    builder.services().add_authentication().add_jwt_bearer(
-        JwtBearerOptions::from_authority("http://localhost:8080")
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_authority("http://localhost:8080")
             .with_audience("api")
-            .with_require_https_metadata(false),
-    );
+            .with_require_https_metadata(false);
+    });
     assert!(builder.try_build().is_ok());
 }
