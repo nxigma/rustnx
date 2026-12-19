@@ -31,7 +31,7 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 - **Dependency Injection & Hosting (`rustnx::hosting`)**: `Singleton` (`add_singleton_instance` alias), `Scoped`, and `Transient` lifetimes, build-time singleton validation, ASP.NET Core-style dual-node case-insensitive `Configuration` (`Memory`, `Json`, env vars with raw-string preservation & Linux `MAIL`-safe coexistence, CLI args) with case-insensitive `bind` / `bind_root`, `Options<T>` validation, `HostedService` / `BackgroundService` lifecycles with configurable restart supervision (`BackgroundServiceOptions`, `RestartPolicy`, exponential backoff), startup/per-service shutdown timeouts, `SIGINT`/`SIGTERM` graceful shutdown, and deterministic reverse-order `AsyncDispose`.
 - **HTTP Client (`rustnx::http`)**: Built-in HTTP/1.1 client (`HttpClient`, hyper + rustls with TLS on by default) with buffered requests/responses, per-attempt and connect timeouts, bounded response bodies, automatic W3C `traceparent` propagation, `ResiliencePipeline` integration (retry, circuit breaker, per-key token bucket), a pluggable `Transport`, and `add_http_client` DI registration.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, bind address diagnostics, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), data protection (AEAD key ring with automatic rotation and filesystem persistence), stateless antiforgery with HMAC-SHA256 or Data Protection tokens (`Antiforgery`, `AntiforgeryFilter`, `use_antiforgery`, `require_antiforgery` / `ignore_antiforgery`, `__Host-` HTTPS cookies, `X-CSRF-Token` header, `application/x-www-form-urlencoded` & `multipart/form-data` `__RequestVerificationToken` extraction, session/user binding & rotation), RFC 9457 Problem Details, `Results::bytes` / `stream_with_headers`, Server-Sent Events (`Results::sse*`, keep-alive, cancellation), static file serving (`map_static`), embedded assets (`map_assets`, `map_fallback_to_file`, optional `rust-embed` / `include-dir`), and HTTP caching (`ETag` / `Last-Modified` validators, conditional `304 Not Modified`, SHA-256 content fingerprints with immutable URL caching).
-- **Authentication & Authorization (`rustnx::auth`)**: `ClaimsPrincipal`, `FromUser`, JWT Bearer (`validate_exp`, `validate_nbf`, >= 32-byte HS256 secret enforcement), API Key (`constant_time_eq`), policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
+- **Authentication & Authorization (`rustnx::auth`)**: ASP.NET Core-style authentication lifecycle (`authenticate` / `challenge` / `forbid` / `sign_in` / `sign_out`, `AuthenticationTicket` + `AuthenticationProperties`, per-operation default schemes), cookie authentication (Data Protection tickets, sliding expiration, chunking, `__Host-` cookies, local-only return URLs, `OnValidatePrincipal` events), JWT Bearer with OpenID Connect discovery and rotating JWKS (`kid` cache, single-flight refresh, last-known-good keys, RFC 6750 challenges), OpenID Connect sign-in (PKCE, `nonce`, protected `state`, correlation cookies, ID token validation, four client authentication methods, federated sign-out, `save_tokens`), OAuth with Google / Microsoft / GitHub presets and `ClaimActions`, API Key (`constant_time_eq`), `ClaimsPrincipal` / `FromUser`, policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
 - **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
 - **Observability, Telemetry & Health Checks (`rustnx::telemetry`, `rustnx::health_checks`)**: W3C `traceparent` correlation on `RequestContext`, `use_telemetry` propagation + `X-Trace-Id`, `TelemetryLayer` (`tracing_subscriber::Layer` with bounded ring buffer + live SSE waterfall via `map_telemetry`), Prometheus `/metrics` (`map_metrics`), `tracing` request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
 - **Resilience & Fault Tolerance (`rustnx::resilience`)**: Composable `ResiliencePipeline` (`Fallback -> Retry -> RateLimiter -> CircuitBreaker -> Timeout`) with constant/linear/exponential backoff + jitter, async per-key `TokenBucketRateLimiter` for pacing outbound calls, sliding-window `CircuitBreakerHandle` with `manual_trip` / `manual_reset` chaos controls, `CancellationToken` integration, and `add_resilience` DI registration.
@@ -40,14 +40,15 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.10` → `0.11`)
-may contain breaking changes, while patch releases (`0.10.1` → `0.10.2`) stay compatible: depend
-on `rustnx = "0.10"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.11` → `0.12`)
+may contain breaking changes, while patch releases (`0.11.1` → `0.11.2`) stay compatible: depend
+on `rustnx = "0.11"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
 RustNX has not had an independent security audit yet; security fixes are covered by
-regression tests (see `crates/web/tests/security_regressions.rs`).
+regression tests (see `crates/web/tests/security_regressions.rs`, and
+[docs/auth-security.md](./docs/auth-security.md) for authentication).
 
 ## Workspace Crates
 
@@ -85,7 +86,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.10", features = ["web"] }
+rustnx = { version = "0.11", features = ["web"] }
 ```
 
 ```rust
@@ -104,34 +105,6 @@ app.run(([127, 0, 0, 1], 3000)).await?;
 Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
-
-### 0.11.0 — Authentication lifecycle + HTTP caching
-
-Authentication grows from token validation into the full ASP.NET Core-style lifecycle. Each layer builds on the previous one; see [docs/auth.md](./docs/auth.md).
-
-- **Core (`rustnx-auth`, `rustnx-web`)**:
-  - `AuthenticationTicket` + `AuthenticationProperties` (redirect URI, `ExpiresUtc`, `IsPersistent`, `Items`).
-  - `IAuthenticationService` with `authenticate` / `challenge` / `forbid` / `sign_in` / `sign_out`, per-operation default schemes, and a scheme registry.
-  - Challenge/forbid responses from authorization middleware: `302` to login for browser schemes, Problem Details + `WWW-Authenticate` otherwise.
-- **Data Protection (`rustnx-web`)**:
-  - `IDataProtectionProvider` / `IDataProtector` with AEAD (`AES-GCM` / `ChaCha20-Poly1305`), key ids embedded in payloads, automatic rotation, and a pluggable persistent key store (in-memory + filesystem built in).
-  - Shared foundation for cookie tickets, OIDC correlation cookies, and antiforgery token encryption.
-- **Cookie authentication (`rustnx-auth`)**:
-  - `add_cookie_authentication` (ASP.NET Core `AddCookie` shape): encrypted + authenticated ticket, sliding expiration, chunking, `Secure` / `SameSite` / `HttpOnly`, `__Host-` prefix, and `OnValidatePrincipal` / `OnSigningIn` / `OnRedirectToLogin` events.
-  - Redirect login with local-only `returnUrl` validation, plus `sign_in` / `sign_out` endpoints.
-- **CSRF (`rustnx-web`)**:
-  - Bind antiforgery tokens to the authenticated session, rotate on sign-in/sign-out, and auto-validate state-changing endpoints.
-  - `multipart/form-data` request-token extraction (`__RequestVerificationToken`) and Data Protection-backed token encryption alongside the stateless HMAC path.
-- **JWT Bearer + rotating JWKS (`rustnx-auth`)**:
-  - `Authority` / `MetadataAddress` discovery through `rustnx-http`.
-  - JWKS cache keyed by `kid`, honouring `Cache-Control`/ETag, with periodic refresh + jitter, single-flight refresh on an unknown `kid`, and last-known-good fallback.
-  - `OnTokenValidated` / `OnAuthenticationFailed` / `OnChallenge` events and optional `SaveToken`.
-- **OpenID Connect + OAuth (`rustnx-auth`)**:
-  - `RemoteAuthenticationHandler` with correlation cookies, `state`, `nonce`, and PKCE.
-  - `add_openid_connect`: discovery, redirect to the authorization endpoint, `/signin-oidc` callback, code exchange, ID-token validation, federated sign-out, and `SaveTokens` / `GetTokenAsync`.
-  - Generic `add_oauth` plus built-in provider adapters (Google, Microsoft, GitHub).
-- **Security regression coverage**: cookie tampering and rotation, `state`/`nonce`/PKCE mismatches, JWKS rotation races, and challenge/return-URL handling; mapped threat by threat in [docs/auth-security.md](./docs/auth-security.md).
-- **Static asset caching (`rustnx-web`)**: build-time `ETag` / `Last-Modified` metadata with `304 Not Modified`, SHA-256 content fingerprints, and immutable cache headers for fingerprinted URLs.
 
 ### 0.12.0 — EF Core-style data model + typed queries (`rustnx-data`)
 

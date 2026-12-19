@@ -26,7 +26,7 @@ This skill is the entry point. Read the linked reference or example for the task
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.10", features = ["web"] }
+rustnx = { version = "0.11", features = ["web"] }
 ```
 
 ```rust

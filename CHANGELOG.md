@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.11.0] - 2026-12-19
 
 ### Added
 
@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bumped the workspace and internal crate versions to `0.11.0`. No paired benchmark this release: the request path benchmarked against `0.10.0` (server, routing, `RequestContext`, middleware pipeline, `rustnx-hosting`, `rustnx-http`) is unchanged; the changes are opt-in (`rustnx-auth`, Data Protection, antiforgery) or limited to static file and asset responses.
 - **Breaking (`rustnx-auth`)**: `add_jwt_bearer` and `add_api_key` take a closure that configures the options, like `add_cookie_authentication`, `add_openid_connect`, and ASP.NET Core's `AddJwtBearer(options => ...)`. `JwtBearerOptions` and `ApiKeyOptions` implement `Default`, and their builders take `&mut self`. The JWT key source is chosen with `with_authority` / `with_metadata_address` / `with_jwks_uri` / `with_jwk_set` / `with_signing_key` / `with_hs256_secret` instead of the constructors (`from_authority`, `from_metadata_address`, `from_jwks_uri`, `from_jwk_set`, `new`, `with_hs256_secret`, `try_with_hs256_secret`, and `with_algorithm` are removed); options without a key source, or with an HS256 secret under 32 bytes, fail at `build()` instead of panicking. `ApiKeyOptions::new(validator)` becomes `with_validator(validator)`; a missing validator or an invalid header name fails the build, and `ApiKeyHandler::new` returns a `Result`. New `with_scheme_name` on both.
 
   ```rust
