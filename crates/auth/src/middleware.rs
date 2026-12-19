@@ -19,6 +19,7 @@ use crate::scheme::{
     challenge_failure_response, forbid_failure_response,
 };
 use crate::ticket::AuthenticationProperties;
+use rustnx_http::HttpClient;
 
 /// Fluent builder for registering authentication schemes in DI.
 pub struct AuthenticationBuilder<'a> {
@@ -79,9 +80,18 @@ impl<'a> AuthenticationBuilder<'a> {
         self
     }
 
-    /// Registers [`JwtBearerHandler`] (`"Bearer"`).
+    /// Registers [`JwtBearerHandler`] (`"Bearer"` unless renamed). Discovery and key set
+    /// requests use the options' HTTP client, else the [`HttpClient`] registered in DI
+    /// (`add_http_client`), else a default one. Invalid options fail the build.
     pub fn add_jwt_bearer(self, options: JwtBearerOptions) -> Self {
-        self.add_scheme(JwtBearerHandler::new(options), true)
+        self.add_scheme_factory(
+            move |ctx| {
+                let client = ctx.get_optional::<HttpClient>()?;
+                JwtBearerHandler::with_http_client(options.clone(), client)
+                    .map_err(DiError::Configuration)
+            },
+            true,
+        )
     }
 
     /// Registers [`CookieAuthenticationHandler`] (`"Cookies"` unless renamed), configured on top

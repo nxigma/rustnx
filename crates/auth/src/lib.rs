@@ -3,6 +3,7 @@ pub mod api_key;
 pub mod claims;
 pub mod context;
 pub mod cookie;
+pub mod jwks;
 pub mod jwt;
 pub mod middleware;
 pub mod policy;
@@ -19,9 +20,17 @@ pub use cookie::{
     DEFAULT_CHUNK_SIZE, DEFAULT_COOKIE_NAME, DEFAULT_EXPIRE_TIME_SPAN, DEFAULT_LOGOUT_PATH,
     EventFuture, MAX_COOKIE_SIZE,
 };
+pub use jsonwebtoken::jwk::JwkSet;
+pub use jsonwebtoken::{Algorithm, DecodingKey};
+pub use jwks::{
+    ConfigurationError, ConfigurationManager, DEFAULT_ASYMMETRIC_ALGORITHMS,
+    DEFAULT_AUTOMATIC_REFRESH_INTERVAL, DEFAULT_REFRESH_INTERVAL, OpenIdConfiguration,
+    SigningConfiguration, SigningKey,
+};
 pub use jwt::{
-    JWT_BEARER_SCHEME, JwtBearerHandler, JwtBearerOptions, MIN_HS256_SECRET_BYTES,
-    issue_hs256_token,
+    ACCESS_TOKEN_NAME, JWT_BEARER_SCHEME, JwtAuthenticationFailedContext, JwtBearerError,
+    JwtBearerEvents, JwtBearerHandler, JwtBearerOptions, JwtChallengeContext,
+    JwtMessageReceivedContext, JwtTokenValidatedContext, MIN_HS256_SECRET_BYTES, issue_hs256_token,
 };
 pub use middleware::{
     AuthServiceCollectionExt, AuthWebApplicationExt, AuthenticationBuilder, AuthorizationBuilder,

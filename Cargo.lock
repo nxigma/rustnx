@@ -2062,16 +2062,21 @@ dependencies = [
 name = "rustnx-auth"
 version = "0.10.0"
 dependencies = [
+ "base64",
  "bytes",
+ "fastrand",
  "http",
  "http-body-util",
  "jsonwebtoken",
+ "ring",
  "rustnx-hosting",
+ "rustnx-http",
  "rustnx-web",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

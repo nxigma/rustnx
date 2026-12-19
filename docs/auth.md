@@ -1,6 +1,6 @@
 # Authentication & Authorization (`rustnx::auth`)
 
-`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, JWT Bearer, and API Key support.
+`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, cookies, JWT Bearer (static keys or OpenID Connect discovery with rotating JWKS), and API Key support.
 
 ## Setup
 
@@ -67,6 +67,69 @@ The authentication core follows ASP.NET Core's `IAuthenticationService`:
 - **Challenge and forbid.** Non-browser schemes return `401` Problem Details with `WWW-Authenticate`, or `403` Problem Details. Browser schemes (`is_browser_scheme`) redirect to `login_path()` on challenge and `access_denied_path()` on forbid (defaults `/login`, `/access-denied`), with the return URL (`redirect_uri`, or the current path and query) escaped into `?ReturnUrl=`.
 - **Sign-in.** `sign_in` rejects unauthenticated principals unless `set_require_authenticated_sign_in(false)`, and schemes that do not implement `sign_in` / `sign_out` (such as JWT bearer and API keys) return an error.
 - **Request handlers.** A scheme that returns `true` from `handles_requests()` gets `handle_request` on every request before authentication and may answer it (used by remote schemes for their callback path).
+
+## JWT Bearer
+
+`add_jwt_bearer(options)` validates `Authorization: Bearer <token>`. Choose where the signing keys come from:
+
+| Constructor | Keys |
+|---|---|
+| `JwtBearerOptions::from_authority("https://login.example.com/tenant")` | OpenID Connect discovery at `{authority}/.well-known/openid-configuration`; issuer and rotating key set fetched and cached |
+| `from_metadata_address(url)` | Same, with an explicit discovery URL |
+| `from_jwks_uri(url)` | A rotating key set without discovery (set `with_issuer`) |
+| `from_jwk_set(&set)` | A fixed JSON Web Key Set |
+| `new(decoding_key, algorithm)` / `with_hs256_secret(secret)` | One fixed key |
+
+```rust
+builder.services().add_http_client(|_| {}); // optional: discovery uses it (timeouts, resilience)
+builder.services().add_authentication().add_jwt_bearer(
+    JwtBearerOptions::from_authority("https://login.example.com/tenant")
+        .with_audience("api://orders")
+        .with_save_token(true),
+);
+```
+
+- **Validation.** `exp` and `nbf` (with `leeway_secs`), `iss` (the configured issuer, or the discovery document's `issuer`), and `aud`. When an issuer or audience is configured, tokens without that claim are rejected. Key sets require an audience; turn it off with `with_validate_audience(false)` only if every token from the issuer is meant for your API.
+- **Algorithms.** Key sets accept only asymmetric algorithms (`RS*`, `PS*`, `ES256`, `ES384`, `EdDSA`; narrow them with `with_valid_algorithms`). A token's `alg` must be allowed and match the key type, so a published public key can never be used as an HMAC secret. Symmetric (`oct`) and encryption (`use: enc`) keys in a key set are ignored; `alg: none` is rejected.
+- **Key rotation.** Keys are cached by `kid` and refreshed every 12 hours (`automatic_refresh_interval`), or sooner when the key set's `Cache-Control: max-age` says so (never below `refresh_interval`), minus up to 10% jitter. Refreshes revalidate with `If-None-Match` and keep the cached keys on `304`. A token with an unknown `kid` triggers an immediate refresh, at most once per `refresh_interval` (5 minutes), and concurrent requests share it. If the issuer is unreachable, the last keys fetched successfully keep working and the refresh is retried after `refresh_interval`; with no keys at all, requests fail with `401`.
+- **HTTP.** Metadata and keys are fetched with the options' `with_http_client(...)`, else the `HttpClient` registered in DI, else a default client. Addresses must be `https` unless `with_require_https_metadata(false)` (development only). Invalid options fail at `build()`.
+- **Challenges** follow RFC 6750: `401` with `WWW-Authenticate: Bearer`, plus `error="invalid_token"` and an `error_description` (for example `The token expired.`) when a token was rejected. Set `include_error_details = false` to omit the description.
+- **`save_token`** stores the token in the ticket's properties; read it with `ctx.get_token("access_token").await?`. `AuthenticationProperties::store_tokens` / `get_token` / `get_tokens` use ASP.NET Core's `.Token.{name}` item layout.
+
+### Events
+
+```rust
+JwtBearerOptions::from_authority(authority)
+    .with_audience("api")
+    .with_events(|events| {
+        events
+            // Browsers cannot set headers on WebSocket requests.
+            .on_message_received(|mut ctx| async move {
+                if ctx.token.is_none() {
+                    ctx.token = ctx.request.query()
+                        .and_then(|q| q.strip_prefix("access_token="))
+                        .map(str::to_owned);
+                }
+                ctx
+            })
+            .on_token_validated(|mut ctx| async move {
+                if ctx.principal.find_first("jti") == Some("revoked-id") {
+                    ctx.fail("The token was revoked.");
+                }
+                ctx
+            })
+            .on_authentication_failed(|ctx| async move {
+                tracing::info!(error = %ctx.error, "bearer token rejected");
+                ctx
+            })
+            .on_challenge(|mut ctx| async move {
+                ctx.error_description = None; // or ctx.handle_response(custom)
+                ctx
+            });
+    })
+```
+
+`JwtTokenValidatedContext` exposes the principal, properties, and raw token; `JwtAuthenticationFailedContext::error` is a `JwtBearerError`; `JwtChallengeContext` exposes `error`, `error_description`, and `authentication_failure`.
 
 ## Cookie Authentication
 

@@ -130,6 +130,20 @@ ctx.sign_in(principal, AuthenticationProperties::new().with_persistent(true)).aw
 - AJAX requests (`X-Requested-With: XMLHttpRequest`) get `401` / `403` with `Location` instead of `302`.
 - Re-validate users per request with `o.events.on_validate_principal(...)` (`reject_principal()` deletes the cookie).
 
+## JWT From An Identity Provider
+
+```rust
+builder.services().add_authentication().add_jwt_bearer(
+    JwtBearerOptions::from_authority("https://login.example.com/tenant")
+        .with_audience("api://orders"),
+);
+```
+
+- Prefer `from_authority` (discovery + rotating JWKS) over pasting public keys; keys refresh on schedule and on unknown `kid`.
+- Key sets require an audience and accept only asymmetric algorithms; never add `HS256` to `with_valid_algorithms`.
+- Register `add_http_client(...)` to control timeouts/resilience for discovery; `with_require_https_metadata(false)` is for local development only.
+- `with_save_token(true)` + `ctx.get_token("access_token")` to forward the caller's token downstream.
+
 ## CSRF With Cookies
 
 ```rust
