@@ -10,6 +10,7 @@ use crate::column::{Column, ColumnExpr};
 use crate::context::{DbContext, RowStream, fetch_all_bound, fetch_optional_bound, stream_bound};
 use crate::entity::{Entity, col};
 use crate::error::{DataError, Result};
+use crate::interceptor::CommandKind;
 use crate::projection::{Projection, SelectExpression};
 
 /// Typed set of [`Entity`] records within a [`DbContext`](struct@crate::DbContext).
@@ -62,6 +63,7 @@ impl<E: Entity> DbSet<E> {
             validation_error: None,
             filters: Vec::new(),
             unsupported_for_bulk: None,
+            apply_query_filters: true,
             _marker: PhantomData,
         }
     }
@@ -117,7 +119,9 @@ impl<E: Entity> DbSet<E> {
         }
         let stmt = upsert_statement(entities)?;
         let (sql, values) = self.context.inner.pool.backend().build_insert(&stmt);
-        self.context.execute_bound(&sql, values).await
+        self.context
+            .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::Upsert)
+            .await
     }
 
     /// Marks an entity as `Added` in the change tracker.
@@ -222,6 +226,8 @@ pub struct DbQuery<E: Entity> {
     filters: Vec<SimpleExpr>,
     /// The first clause set-based operations cannot honor (`skip`, `take`, `group_by`, ...).
     unsupported_for_bulk: Option<&'static str>,
+    /// Whether the model's global query filters apply (see `ignore_query_filters`).
+    apply_query_filters: bool,
     _marker: PhantomData<fn() -> E>,
 }
 
@@ -234,6 +240,7 @@ impl<E: Entity> Clone for DbQuery<E> {
             validation_error: self.validation_error.clone(),
             filters: self.filters.clone(),
             unsupported_for_bulk: self.unsupported_for_bulk,
+            apply_query_filters: self.apply_query_filters,
             _marker: PhantomData,
         }
     }
@@ -375,8 +382,16 @@ impl<E: Entity> DbQuery<E> {
             select,
             tracking: self.tracking,
             validation_error: self.validation_error,
+            apply_query_filters: self.apply_query_filters,
             _marker: PhantomData,
         }
+    }
+
+    /// Skips the model's global query filters for this query (EF Core
+    /// `IgnoreQueryFilters`), for example to list soft-deleted rows.
+    pub fn ignore_query_filters(mut self) -> Self {
+        self.apply_query_filters = false;
+        self
     }
 
     /// Sets `OFFSET`.
@@ -410,7 +425,8 @@ impl<E: Entity> DbQuery<E> {
         if let Some(err) = self.validation_error {
             return Err(DataError::InvalidEntity(err));
         }
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let rows = fetch_all_bound(
             &self.context.inner.pool,
             &self.context.inner.active_tx,
@@ -444,7 +460,8 @@ impl<E: Entity> DbQuery<E> {
             return Err(DataError::InvalidEntity(err));
         }
         self.select.limit(1);
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let Some(row) = fetch_optional_bound(
             &self.context.inner.pool,
             &self.context.inner.active_tx,
@@ -475,7 +492,8 @@ impl<E: Entity> DbQuery<E> {
         self.select.clear_selects();
         self.select.clear_order_by();
         self.select.expr(Expr::col(sea_query::Asterisk).count());
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let row = fetch_optional_bound(
             &self.context.inner.pool,
             &self.context.inner.active_tx,
@@ -500,7 +518,13 @@ impl<E: Entity> DbQuery<E> {
     /// buffered form. Tracked queries attach each entity as it is yielded. Nothing runs until
     /// the stream is polled, and dropping it stops the query.
     pub fn stream(self) -> impl Stream<Item = Result<E>> + Send + 'static {
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let (select, error) = prepare_stream::<E>(
+            &self.context,
+            &self.select,
+            self.apply_query_filters,
+            self.validation_error,
+        );
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let tracking = self.tracking;
         let decode_context = self.context.clone();
         let stream = stream_bound(self.context, sql, values, move |row| {
@@ -515,7 +539,7 @@ impl<E: Entity> DbQuery<E> {
             }
             Ok(entity)
         });
-        ValidatedStream::new(self.validation_error, stream)
+        ValidatedStream::new(error, stream)
     }
 
     /// Deletes every row matching the query's filters in one `DELETE` statement, without
@@ -526,13 +550,16 @@ impl<E: Entity> DbQuery<E> {
     /// rejected with [`DataError::InvalidEntity`].
     pub async fn execute_delete(self) -> Result<u64> {
         self.check_bulk("execute_delete")?;
+        let global = global_filters::<E>(&self.context, self.apply_query_filters)?;
         let mut stmt = Query::delete();
         stmt.from_table(col(E::TABLE_NAME));
-        for filter in self.filters {
+        for filter in self.filters.into_iter().chain(global) {
             stmt.and_where(filter);
         }
         let (sql, values) = self.context.inner.pool.backend().build_delete(&stmt);
-        self.context.execute_bound(&sql, values).await
+        self.context
+            .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::ExecuteDelete)
+            .await
     }
 
     /// Updates every row matching the query's filters in one `UPDATE` statement, without
@@ -560,16 +587,19 @@ impl<E: Entity> DbQuery<E> {
                 "execute_update needs at least one set() assignment".to_string(),
             ));
         }
+        let global = global_filters::<E>(&self.context, self.apply_query_filters)?;
         let mut stmt = Query::update();
         stmt.table(col(E::TABLE_NAME));
         for (column, value) in builder.assignments {
             stmt.value(col(column), value);
         }
-        for filter in self.filters {
+        for filter in self.filters.into_iter().chain(global) {
             stmt.and_where(filter);
         }
         let (sql, values) = self.context.inner.pool.backend().build_update(&stmt);
-        self.context.execute_bound(&sql, values).await
+        self.context
+            .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::ExecuteUpdate)
+            .await
     }
 
     fn check_bulk(&self, operation: &str) -> Result<()> {
@@ -586,13 +616,12 @@ impl<E: Entity> DbQuery<E> {
 
     /// Returns the SQL this query sends to the database (EF Core `ToQueryString`), with
     /// placeholders for bound values.
-    pub fn to_query_string(&self) -> String {
-        self.context
-            .inner
-            .pool
-            .backend()
-            .build_select(&self.select)
-            .0
+    ///
+    /// Includes the model's global query filters; fails when a filter cannot be evaluated
+    /// (for example a missing filter value).
+    pub fn to_query_string(&self) -> Result<String> {
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        Ok(self.context.inner.pool.backend().build_select(&select).0)
     }
 }
 
@@ -602,6 +631,7 @@ pub struct DbSelectQuery<E: Entity> {
     select: SelectStatement,
     tracking: bool,
     validation_error: Option<String>,
+    apply_query_filters: bool,
     _marker: PhantomData<fn() -> E>,
 }
 
@@ -612,6 +642,7 @@ impl<E: Entity> Clone for DbSelectQuery<E> {
             select: self.select.clone(),
             tracking: self.tracking,
             validation_error: self.validation_error.clone(),
+            apply_query_filters: self.apply_query_filters,
             _marker: PhantomData,
         }
     }
@@ -685,6 +716,13 @@ impl<E: Entity> DbSelectQuery<E> {
         self
     }
 
+    /// Skips the model's global query filters for this query (EF Core
+    /// `IgnoreQueryFilters`), for example to list soft-deleted rows.
+    pub fn ignore_query_filters(mut self) -> Self {
+        self.apply_query_filters = false;
+        self
+    }
+
     /// Sets `OFFSET`.
     pub fn skip(mut self, offset: u64) -> Self {
         self.select.offset(offset);
@@ -702,7 +740,8 @@ impl<E: Entity> DbSelectQuery<E> {
         if let Some(err) = self.validation_error {
             return Err(DataError::InvalidEntity(err));
         }
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let rows = fetch_all_bound(
             &self.context.inner.pool,
             &self.context.inner.active_tx,
@@ -723,7 +762,8 @@ impl<E: Entity> DbSelectQuery<E> {
             return Err(DataError::InvalidEntity(err));
         }
         self.select.limit(1);
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let Some(row) = fetch_optional_bound(
             &self.context.inner.pool,
             &self.context.inner.active_tx,
@@ -742,33 +782,82 @@ impl<E: Entity> DbSelectQuery<E> {
     where
         P: Projection + Send + 'static,
     {
-        let (sql, values) = self.context.inner.pool.backend().build_select(&self.select);
+        let (select, error) = prepare_stream::<E>(
+            &self.context,
+            &self.select,
+            self.apply_query_filters,
+            self.validation_error,
+        );
+        let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let stream = stream_bound(self.context, sql, values, |row| {
             P::from_projected_row(row, 0)
         });
-        ValidatedStream::new(self.validation_error, stream)
+        ValidatedStream::new(error, stream)
     }
 
     /// Returns the SQL this projection sends to the database, with placeholders for bound
     /// values.
-    pub fn to_query_string(&self) -> String {
-        self.context
-            .inner
-            .pool
-            .backend()
-            .build_select(&self.select)
-            .0
+    ///
+    /// Includes the model's global query filters; fails when a filter cannot be evaluated
+    /// (for example a missing filter value).
+    pub fn to_query_string(&self) -> Result<String> {
+        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        Ok(self.context.inner.pool.backend().build_select(&select).0)
+    }
+}
+
+/// Evaluates the model's global query filters for `E` on `context`.
+fn global_filters<E: Entity>(context: &DbContext, apply: bool) -> Result<Vec<SimpleExpr>> {
+    if !apply {
+        return Ok(Vec::new());
+    }
+    let Some(model) = context.model() else {
+        return Ok(Vec::new());
+    };
+    let filters = model.query_filters();
+    if !filters.has_filters::<E>() {
+        return Ok(Vec::new());
+    }
+    filters.evaluate::<E>(&context.inner.filter_values.snapshot())
+}
+
+/// `select` with the global query filters for `E` added.
+fn filtered_select<E: Entity>(
+    context: &DbContext,
+    select: &SelectStatement,
+    apply: bool,
+) -> Result<SelectStatement> {
+    let mut select = select.clone();
+    for filter in global_filters::<E>(context, apply)? {
+        select.and_where(filter);
+    }
+    Ok(select)
+}
+
+/// Filtered `select` for a stream, plus the error the stream yields instead of running.
+fn prepare_stream<E: Entity>(
+    context: &DbContext,
+    select: &SelectStatement,
+    apply: bool,
+    validation_error: Option<String>,
+) -> (SelectStatement, Option<DataError>) {
+    match filtered_select::<E>(context, select, apply) {
+        Ok(select) => (select, validation_error.map(DataError::InvalidEntity)),
+        Err(err) => (
+            select.clone(),
+            Some(validation_error.map_or(err, DataError::InvalidEntity)),
+        ),
     }
 }
 
 /// Yields a recorded validation error once instead of running the query.
 struct ValidatedStream<T> {
-    error: Option<String>,
+    error: Option<DataError>,
     inner: Option<RowStream<T>>,
 }
 
 impl<T> ValidatedStream<T> {
-    fn new(error: Option<String>, inner: RowStream<T>) -> Self {
+    fn new(error: Option<DataError>, inner: RowStream<T>) -> Self {
         match error {
             Some(error) => Self {
                 error: Some(error),
@@ -788,7 +877,7 @@ impl<T> Stream for ValidatedStream<T> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         if let Some(error) = this.error.take() {
-            return Poll::Ready(Some(Err(DataError::InvalidEntity(error))));
+            return Poll::Ready(Some(Err(error)));
         }
         match this.inner.as_mut() {
             Some(inner) => Pin::new(inner).poll_next(cx),

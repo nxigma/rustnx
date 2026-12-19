@@ -47,6 +47,19 @@ pub(crate) trait TrackedEntry: Send + Sync {
     /// Replaces the entry's current values with `other`'s, keeping the known originals.
     fn update_from(&mut self, other: Box<dyn TrackedEntry>);
     fn as_any(&self) -> &dyn std::any::Any;
+    fn table(&self) -> &'static str;
+    fn entity_type(&self) -> TypeId;
+    fn columns(&self) -> &'static [&'static str];
+    /// Current value of `column`; `None` for unknown columns or key-only entries.
+    fn current_value(&self, column: &str) -> Option<&sea_query::Value>;
+    /// Sets the current value of a non-key column.
+    fn set_current_value(
+        &mut self,
+        column: &str,
+        value: sea_query::Value,
+    ) -> std::result::Result<(), String>;
+    /// Whether the entry carries column values (entries removed by key do not).
+    fn has_values(&self) -> bool;
     fn build_statement(&self, backend: DbBackend, key_repr: &str) -> Option<PendingStatement>;
 }
 
@@ -193,6 +206,56 @@ impl<E: Entity> TrackedEntry for EntityEntry<E> {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn table(&self) -> &'static str {
+        self.table
+    }
+
+    fn entity_type(&self) -> TypeId {
+        TypeId::of::<E>()
+    }
+
+    fn columns(&self) -> &'static [&'static str] {
+        self.columns
+    }
+
+    fn current_value(&self, column: &str) -> Option<&sea_query::Value> {
+        let index = self.columns.iter().position(|c| *c == column)?;
+        self.values.get(index)
+    }
+
+    fn set_current_value(
+        &mut self,
+        column: &str,
+        value: sea_query::Value,
+    ) -> std::result::Result<(), String> {
+        let Some(index) = self.columns.iter().position(|c| *c == column) else {
+            return Err(format!(
+                "table '{}' has no mapped column '{column}'",
+                self.table
+            ));
+        };
+        if self.key_columns.contains(&column) {
+            return Err(format!(
+                "column '{column}' is part of the key of table '{}' and cannot be changed",
+                self.table
+            ));
+        }
+        match self.values.get_mut(index) {
+            Some(slot) => {
+                *slot = value;
+                Ok(())
+            }
+            None => Err(format!(
+                "the '{}' entry was removed by key and has no column values",
+                self.table
+            )),
+        }
+    }
+
+    fn has_values(&self) -> bool {
+        !self.values.is_empty()
     }
 
     fn state(&self) -> EntityState {
@@ -420,6 +483,37 @@ impl ChangeTracker {
                     .and_then(|entry| entry.build_statement(backend, &key.key_repr))
             })
             .collect()
+    }
+
+    pub(crate) fn pending_changes(&self) -> Vec<crate::interceptor::PendingChange> {
+        self.order
+            .iter()
+            .filter_map(|key| {
+                let entry = self.entries.get(key)?;
+                (entry.state() != EntityState::Unchanged).then(|| {
+                    crate::interceptor::PendingChange {
+                        table: entry.table(),
+                        state: entry.state(),
+                        key: key.key_repr.clone(),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// Calls `visit` for every pending (`Added`, `Modified`, `Deleted`) entry in save order.
+    pub(crate) fn for_each_pending<F>(&mut self, mut visit: F) -> crate::error::Result<()>
+    where
+        F: FnMut(&mut dyn TrackedEntry, &str) -> crate::error::Result<()>,
+    {
+        for key in &self.order {
+            if let Some(entry) = self.entries.get_mut(key)
+                && entry.state() != EntityState::Unchanged
+            {
+                visit(entry.as_mut(), &key.key_repr)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn accept_all_changes(&mut self) {

@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::column::Column;
+use crate::column::{Column, ColumnExpr};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
+use crate::filters::{FilterContext, QueryFilters};
 use crate::model::{
     DeleteBehavior, EntityMetadata, IndexMetadata, KeyMetadata, Navigation, RelationKind,
     RelationMetadata,
@@ -355,15 +356,40 @@ fn validate_entity(metadata: &EntityMetadata) -> Vec<String> {
 }
 
 /// Metadata for a complete model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ModelMetadata {
     /// Optional default schema shared by model entities.
     pub default_schema: Option<&'static str>,
     /// Entity metadata in registration order.
     pub entities: Vec<EntityMetadata>,
+    query_filters: QueryFilters,
 }
 
+impl std::fmt::Debug for ModelMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelMetadata")
+            .field("default_schema", &self.default_schema)
+            .field("entities", &self.entities)
+            .field("filtered_entities", &self.query_filters.entity_count())
+            .finish()
+    }
+}
+
+/// Compares schema and entity metadata; global query filters are closures and are not
+/// compared.
+impl PartialEq for ModelMetadata {
+    fn eq(&self, other: &Self) -> bool {
+        self.default_schema == other.default_schema && self.entities == other.entities
+    }
+}
+
+impl Eq for ModelMetadata {}
+
 impl ModelMetadata {
+    pub(crate) fn query_filters(&self) -> &QueryFilters {
+        &self.query_filters
+    }
+
     /// Returns entity metadata by database table name.
     pub fn entity(&self, table: &str) -> Option<&EntityMetadata> {
         self.entities.iter().find(|entity| entity.table == table)
@@ -376,6 +402,8 @@ pub struct ModelBuilder {
     entities: Vec<EntityMetadata>,
     entity_types: Vec<&'static str>,
     errors: Vec<String>,
+    query_filters: QueryFilters,
+    filtered_tables: Vec<&'static str>,
 }
 
 impl ModelBuilder {
@@ -386,12 +414,37 @@ impl ModelBuilder {
             entities: Vec::new(),
             entity_types: Vec::new(),
             errors: Vec::new(),
+            query_filters: QueryFilters::default(),
+            filtered_tables: Vec::new(),
         }
     }
 
     /// Sets the model-wide default schema.
     pub fn has_default_schema(&mut self, schema: &'static str) -> &mut Self {
         self.default_schema = Some(schema);
+        self
+    }
+
+    /// Adds a global query filter for `E` (EF Core `HasQueryFilter`).
+    ///
+    /// Every query over `E` from a context built with this model (`to_list`, `find`,
+    /// `count`, `first_or_default`, `stream`, projections, `execute_update`, and
+    /// `execute_delete`) gets the filter's predicate, unless the query calls
+    /// `ignore_query_filters()`. Several filters on one entity are combined with `AND`.
+    ///
+    /// The filter runs when a query executes and reads request-scoped values from its
+    /// [`FilterContext`]:
+    ///
+    /// ```ignore
+    /// model.has_query_filter::<Order>(|_| Ok(Order::DELETED_AT.is_null()));
+    /// model.has_query_filter::<Order>(|f| Ok(Order::TENANT_ID.eq(f.require::<TenantId>()?.0)));
+    /// ```
+    pub fn has_query_filter<E: Entity>(
+        &mut self,
+        filter: impl Fn(&FilterContext) -> Result<ColumnExpr<E>> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.query_filters.add::<E, _>(filter);
+        self.filtered_tables.push(E::TABLE_NAME);
         self
     }
 
@@ -437,6 +490,13 @@ impl ModelBuilder {
             }
             errors.extend(validate_entity(entity));
         }
+        for table in &self.filtered_tables {
+            if !tables.contains(table) {
+                errors.push(format!(
+                    "query filter for table '{table}', which is not an entity of this model"
+                ));
+            }
+        }
 
         link_inverse_relations(&mut self.entities, &self.entity_types);
 
@@ -444,6 +504,7 @@ impl ModelBuilder {
             Ok(ModelMetadata {
                 default_schema: self.default_schema,
                 entities: self.entities,
+                query_filters: self.query_filters,
             })
         } else {
             Err(DataError::InvalidEntity(errors.join("; ")))

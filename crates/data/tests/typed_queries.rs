@@ -262,7 +262,7 @@ async fn generated_sql_matches_snapshots() {
         .skip(20)
         .take(10);
     assert_eq!(
-        query.to_query_string(),
+        query.to_query_string().unwrap(),
         r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" = ? AND "total" >= ? ORDER BY "id" DESC, "customer_id" ASC LIMIT ? OFFSET ?"#
     );
 
@@ -274,7 +274,7 @@ async fn generated_sql_matches_snapshots() {
         .having(count::<Order>().gt(1))
         .select((Order::CUSTOMER_ID, Order::TOTAL.sum(), count::<Order>()));
     assert_eq!(
-        grouped.to_query_string(),
+        grouped.to_query_string().unwrap(),
         r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > ?"#
     );
 
@@ -283,7 +283,7 @@ async fn generated_sql_matches_snapshots() {
         .query()
         .filter(Order::STATUS.ends_with("_%"));
     assert_eq!(
-        search.to_query_string(),
+        search.to_query_string().unwrap(),
         r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" LIKE ? ESCAPE '\'"#
     );
 }

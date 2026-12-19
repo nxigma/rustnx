@@ -1,6 +1,8 @@
 use std::marker::PhantomData;
+
+use crate::interceptor::SaveChangesInterceptor;
 use std::ops::Deref;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use sea_query::{
@@ -113,6 +115,9 @@ pub struct DbContextOptions<T = ()> {
     pub query_tracking_behavior: QueryTrackingBehavior,
     /// SQLite connection pragmas; ignored for other backends.
     pub sqlite: SqliteOptions,
+    /// Interceptors added to every context built from these options.
+    #[serde(skip)]
+    interceptors: Vec<Arc<dyn SaveChangesInterceptor>>,
     #[serde(skip)]
     marker: PhantomData<fn() -> T>,
 }
@@ -263,6 +268,7 @@ impl<T> Clone for DbContextOptions<T> {
             acquire_timeout_secs: self.acquire_timeout_secs,
             query_tracking_behavior: self.query_tracking_behavior,
             sqlite: self.sqlite.clone(),
+            interceptors: self.interceptors.clone(),
             marker: PhantomData,
         }
     }
@@ -277,6 +283,7 @@ impl<T> std::fmt::Debug for DbContextOptions<T> {
             .field("acquire_timeout_secs", &self.acquire_timeout_secs)
             .field("query_tracking_behavior", &self.query_tracking_behavior)
             .field("sqlite", &self.sqlite)
+            .field("interceptors", &self.interceptors.len())
             .finish()
     }
 }
@@ -292,6 +299,7 @@ impl<T> Default for DbContextOptions<T> {
             acquire_timeout_secs: 30,
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
             sqlite: SqliteOptions::default(),
+            interceptors: Vec::new(),
             marker: PhantomData,
         }
     }
@@ -306,6 +314,17 @@ impl DbContextOptions<()> {
 }
 
 impl<T> DbContextOptions<T> {
+    /// Adds a [`SaveChangesInterceptor`] to every context built from these options; they run
+    /// in the order they were added.
+    pub fn add_interceptor(&mut self, interceptor: impl SaveChangesInterceptor) -> &mut Self {
+        self.interceptors.push(Arc::new(interceptor));
+        self
+    }
+
+    pub(crate) fn interceptors(&self) -> &[Arc<dyn SaveChangesInterceptor>] {
+        &self.interceptors
+    }
+
     pub fn new(connection_string: impl Into<String>) -> Self {
         Self {
             connection_string: connection_string.into(),

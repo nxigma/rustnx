@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
 use sea_query::Values as SeaValues;
@@ -10,6 +10,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::backend::{ContextPool, DbContextOptions, DbPool, bind_any_query};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
+use crate::filters::FilterValues;
+use crate::interceptor::{
+    self, CommandEvent, CommandKind, Interceptors, SaveChangesEvent, SaveChangesInterceptor,
+};
 use crate::model_builder::ModelMetadata;
 use crate::query::DbSet;
 use crate::tracker::{
@@ -186,6 +190,8 @@ pub(crate) struct ContextInner {
     pub(crate) tracker: Mutex<ChangeTracker>,
     pub(crate) active_tx: SharedActiveTx,
     model: OnceLock<Arc<ModelMetadata>>,
+    pub(crate) filter_values: FilterValues,
+    interceptors: RwLock<Interceptors>,
 }
 
 /// EF Core-like unit of work managing [`DbSet`] access, [`ChangeTracker`], explicit transactions/savepoints, and nested units of work.
@@ -205,10 +211,58 @@ impl DbContext {
                 tracker: Mutex::new(ChangeTracker::new()),
                 active_tx: Arc::new(AsyncMutex::new(None)),
                 model: OnceLock::new(),
+                filter_values: FilterValues::default(),
+                interceptors: RwLock::new(Arc::from(Vec::new())),
             }),
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
             auto_savepoints_enabled: true,
         }
+    }
+
+    /// Adds a [`SaveChangesInterceptor`]; interceptors run in the order they were added.
+    ///
+    /// Contexts registered with `add_db_context` get the interceptors added to their options
+    /// with `DbContextOptions::add_interceptor`.
+    pub fn with_interceptor(self, interceptor: impl SaveChangesInterceptor) -> Self {
+        self.add_interceptors(&[Arc::new(interceptor)]);
+        self
+    }
+
+    pub(crate) fn add_interceptors(&self, added: &[Arc<dyn SaveChangesInterceptor>]) {
+        if added.is_empty() {
+            return;
+        }
+        let mut interceptors = self
+            .inner
+            .interceptors
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut all: Vec<_> = interceptors.iter().cloned().collect();
+        all.extend(added.iter().cloned());
+        *interceptors = Arc::from(all);
+    }
+
+    fn interceptors(&self) -> Interceptors {
+        Arc::clone(
+            &self
+                .inner
+                .interceptors
+                .read()
+                .unwrap_or_else(|p| p.into_inner()),
+        )
+    }
+
+    /// Sets a value that global query filters read through
+    /// [`FilterContext`](crate::FilterContext), replacing any value of the same type.
+    ///
+    /// The value is shared by every handle (and `DbSet`) of this context. A scoped context
+    /// usually gets it once per request, for example the signed-in user's tenant:
+    ///
+    /// ```ignore
+    /// db.core().set_filter_value(TenantId(claims.tenant_id));
+    /// ```
+    pub fn set_filter_value<T: std::any::Any + Send + Sync>(&self, value: T) {
+        self.inner.filter_values.set(value);
     }
 
     /// Attaches a built model to this context.
@@ -338,18 +392,34 @@ impl DbContext {
     }
 
     /// Executes a bound statement on the active transaction, or the pool when none is open.
-    pub(crate) async fn execute_bound(&self, sql: &str, values: SeaValues) -> Result<u64> {
-        let mut guard = self.inner.active_tx.lock().await;
-        if let Some(active) = guard.as_mut() {
-            ensure_not_poisoned(active)?;
-            let res = bind_any_query(sql, values).execute(&mut *active.tx).await?;
-            return Ok(res.rows_affected());
-        }
-        drop(guard);
-        let res = bind_any_query(sql, values)
-            .execute(self.inner.pool.inner())
-            .await?;
-        Ok(res.rows_affected())
+    pub(crate) async fn execute_bound(
+        &self,
+        sql: &str,
+        values: SeaValues,
+        table: &str,
+        kind: CommandKind,
+    ) -> Result<u64> {
+        let interceptors = self.interceptors();
+        let command = CommandEvent { sql, table, kind };
+        interceptor::before_command(&interceptors, &command).await?;
+        let rows = {
+            let mut guard = self.inner.active_tx.lock().await;
+            if let Some(active) = guard.as_mut() {
+                ensure_not_poisoned(active)?;
+                bind_any_query(sql, values)
+                    .execute(&mut *active.tx)
+                    .await?
+                    .rows_affected()
+            } else {
+                drop(guard);
+                bind_any_query(sql, values)
+                    .execute(self.inner.pool.inner())
+                    .await?
+                    .rows_affected()
+            }
+        };
+        interceptor::after_command(&interceptors, &command, rows).await?;
+        Ok(rows)
     }
 
     /// Opens an explicit database transaction on this [`DbContext`] (EF Core-style).
@@ -384,6 +454,22 @@ impl DbContext {
     /// `true`) without committing the outer transaction. Otherwise opens and commits a standalone
     /// transaction.
     pub async fn save_changes(&self) -> Result<usize> {
+        let interceptors = self.interceptors();
+        if interceptors.is_empty() {
+            return self.save_pending(&interceptors).await;
+        }
+        let event = SaveChangesEvent::new(self);
+        for interceptor in interceptors.iter() {
+            interceptor.before_save(&event).await?;
+        }
+        let affected = self.save_pending(&interceptors).await?;
+        for interceptor in interceptors.iter() {
+            interceptor.after_save(&event, affected).await?;
+        }
+        Ok(affected)
+    }
+
+    async fn save_pending(&self, interceptors: &Interceptors) -> Result<usize> {
         let statements = {
             let tracker = self.inner.tracker.lock().unwrap_or_else(|p| p.into_inner());
             tracker.pending_statements(self.inner.pool.backend())
@@ -419,6 +505,17 @@ impl DbContext {
                     table,
                     key_repr,
                 } = stmt;
+                let command = CommandEvent {
+                    sql: &sql,
+                    table,
+                    kind: CommandKind::for_state(state),
+                };
+                if let Err(err) = interceptor::before_command(interceptors, &command).await {
+                    if let Some(name) = auto_sp {
+                        rollback_savepoint_or_poison(active, &name).await;
+                    }
+                    return Err(err);
+                }
                 match bind_any_query(&sql, values).execute(&mut *active.tx).await {
                     Ok(res) => {
                         let affected = res.rows_affected() as usize;
@@ -429,6 +526,15 @@ impl DbContext {
                                 rollback_savepoint_or_poison(active, &name).await;
                             }
                             return Err(concurrency_conflict_error(state, table, &key_repr));
+                        }
+                        if let Err(err) =
+                            interceptor::after_command(interceptors, &command, res.rows_affected())
+                                .await
+                        {
+                            if let Some(name) = auto_sp {
+                                rollback_savepoint_or_poison(active, &name).await;
+                            }
+                            return Err(err);
                         }
                         total_affected += affected;
                     }
@@ -475,11 +581,19 @@ impl DbContext {
                 table,
                 key_repr,
             } = stmt;
+            let command = CommandEvent {
+                sql: &sql,
+                table,
+                kind: CommandKind::for_state(state),
+            };
+            // Errors return early and drop `tx`, which rolls the save back.
+            interceptor::before_command(interceptors, &command).await?;
             let res = bind_any_query(&sql, values).execute(&mut *tx).await?;
             let affected = res.rows_affected() as usize;
             if matches!(state, EntityState::Modified | EntityState::Deleted) && affected == 0 {
                 return Err(concurrency_conflict_error(state, table, &key_repr));
             }
+            interceptor::after_command(interceptors, &command, res.rows_affected()).await?;
             total_affected += affected;
         }
 
@@ -679,6 +793,11 @@ impl DbContext {
         if let Some(model) = self.model_arc() {
             isolated_context = isolated_context.with_model(model);
         }
+        isolated_context
+            .inner
+            .filter_values
+            .copy_from(&self.inner.filter_values);
+        isolated_context.add_interceptors(&self.interceptors());
         let isolated = Arc::new(isolated_context);
 
         let tx = isolated
@@ -1103,8 +1222,10 @@ fn register_untyped_context<M: Send + Sync + 'static>(services: &mut ServiceColl
     services.add_scoped(|ctx| {
         let pool = ctx.get::<DbPool>()?;
         let options = ctx.get::<Options<DbContextOptions<M>>>()?;
-        Ok(DbContext::new((*pool).clone())
-            .with_query_tracking_behavior(options.query_tracking_behavior))
+        let context = DbContext::new((*pool).clone())
+            .with_query_tracking_behavior(options.query_tracking_behavior);
+        context.add_interceptors(options.interceptors());
+        Ok(context)
     });
 }
 
@@ -1123,6 +1244,7 @@ where
         let options = ctx.get::<Options<DbContextOptions<T>>>()?;
         let core = DbContext::new(pool.pool().clone())
             .with_query_tracking_behavior(options.query_tracking_behavior);
+        core.add_interceptors(options.interceptors());
         T::new(core).map_err(map_data_error)
     });
 }

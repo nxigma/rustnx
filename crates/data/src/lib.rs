@@ -3,7 +3,9 @@ pub mod column;
 pub mod context;
 pub mod entity;
 pub mod error;
+pub mod filters;
 pub mod health;
+pub mod interceptor;
 pub mod migration;
 pub mod model;
 pub mod model_builder;
@@ -21,7 +23,12 @@ pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, count};
 pub use context::{DataServiceCollectionExt, DbContext, DbContextBase, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};
+pub use filters::FilterContext;
 pub use health::DatabaseHealthCheck;
+pub use interceptor::{
+    CommandEvent, CommandKind, EntityEntryMut, InterceptorFuture, PendingChange, SaveChangesEvent,
+    SaveChangesInterceptor,
+};
 pub use migration::{
     AppliedMigration, Migration, MigrationFuture, MigrationMeta, MigrationState, MigrationStatus,
     MigrationStatusEntry, Migrator, SchemaManager, SqlFileMigration, scaffold_sql_migration,
