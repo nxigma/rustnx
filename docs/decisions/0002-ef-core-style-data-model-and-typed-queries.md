@@ -1,6 +1,6 @@
 # ADR 0002: EF Core-Style Data Model & Typed Queries
 
-- **Status:** Accepted
+- **Status:** Accepted; implemented in 0.12.0 (relations in queries, native types, and model-driven migrations remain for 0.13.0)
 - **Date:** 2026-12-19
 - **Implementation:** [v0.12.0 roadmap](../roadmap-v0.12.0.md)
 
@@ -101,7 +101,7 @@ Type errors (comparing an `i64` column with a string, reading a `Decimal` sum in
 
   ```rust
   trait CustomerQueries { fn active(self) -> Self; }
-  impl CustomerQueries for DbQuery<'_, Customer> {
+  impl CustomerQueries for DbQuery<Customer> {
       fn active(self) -> Self { self.filter(Customer::IS_ACTIVE.eq(true)) }
   }
   ```

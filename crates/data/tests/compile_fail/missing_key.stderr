@@ -1,0 +1,5 @@
+error: #[derive(Entity)] requires at least one field marked #[key]
+ --> tests/compile_fail/missing_key.rs:3:8
+  |
+3 | struct Widget {
+  |        ^^^^^^

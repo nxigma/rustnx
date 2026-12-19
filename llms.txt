@@ -2,11 +2,11 @@
 
 > RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, cookie/JWT/API-key authentication, a built-in HTTP client with resilience pipelines, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
 
-RustNX v0.11.0 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
+RustNX v0.12.0 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
 
 ```toml
 [dependencies]
-rustnx = { version = "0.11", features = ["web"] }
+rustnx = { version = "0.12", features = ["web"] }
 ```
 
 Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `resilience`, `telemetry`, `http`, `full`.
@@ -48,11 +48,11 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 - [Authentication security model](docs/auth-security.md): Threats covered by cookie, CSRF, JWT/JWKS, OpenID Connect, and OAuth, their defenses, the regression test for each, and residual risks.
 - [Antiforgery (CSRF)](docs/antiforgery.md): Double-submit tokens (HMAC or Data Protection), header/urlencoded/multipart request tokens, endpoint opt-in/out, user binding and rotation with cookie authentication.
 - [Data Protection](docs/data-protection.md): AEAD payload protection, purpose chains, key rotation/revocation, and key stores.
-- [Data Access](docs/data.md): `DbContext`, `DbSet`, change tracking, transactions/savepoints, unit of work, migrations, health checks.
+- [Data Access](docs/data.md): `#[derive(Entity)]` / `#[derive(DbContext)]`, model configuration, `add_db_context::<T>`, typed queries (filter, order, projection, group by, streaming), upsert and set-based writes, partial updates and concurrency tokens, `SaveChangesInterceptor`, global query filters, transactions/savepoints, unit of work, migrations, health checks.
 - [OpenAPI 3.1](docs/openapi.md): `api_*` introspection, `$ref` components, strict mode, Scalar UI, spec export.
 - [Health Checks](docs/health-checks.md): Tagged liveness/readiness probes, timeouts, `/health` endpoints.
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](docs/decisions/0001-openapi-3-1-and-schema-binding.md): Architecture and trade-offs for OpenAPI generation.
-- [ADR 0002: EF Core-Style Data Model & Typed Queries](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted): Model metadata, `#[derive(Entity)]` / `#[derive(DbContext)]`, a typed query DSL as the LINQ equivalent, and the 0.12/0.13 data phasing.
+- [ADR 0002: EF Core-Style Data Model & Typed Queries](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted, implemented in 0.12.0): Model metadata, `#[derive(Entity)]` / `#[derive(DbContext)]`, a typed query DSL as the LINQ equivalent, and the 0.12/0.13 data phasing.
 - [v0.12.0 Roadmap](docs/roadmap-v0.12.0.md): Milestones, design decisions, acceptance criteria, and risks for the EF Core-style data model and typed queries.
 
 ## CLI
@@ -73,7 +73,8 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 - [`rustnx-hosting`](crates/hosting): DI container, configuration, options, host lifecycle.
 - [`rustnx-web`](crates/web): HTTP server, routing, extractors, middleware, Problem Details.
 - [`rustnx-auth`](crates/auth): cookie authentication, OpenID Connect, OAuth (Google, Microsoft, GitHub), JWT Bearer with JWKS discovery, API keys, policy/role authorization.
-- [`rustnx-data`](crates/data): `DbContext`, `DbSet`, change tracking, transactions, migrations.
+- [`rustnx-data`](crates/data): Entities, contexts, typed queries, change tracking, interceptors, global query filters, transactions, migrations.
+- [`rustnx-data-macros`](crates/data-macros): `#[derive(Entity)]`, `#[derive(DbContext)]`, `#[derive(FromRow)]`.
 - [`rustnx-data-build`](crates/data-build): Compile-time migration discovery and codegen for `build.rs`.
 - [`rustnx-openapi`](crates/openapi): OpenAPI 3.1 document generation, components, export, Scalar UI.
 - [`rustnx-health-checks`](crates/health-checks): Health check aggregation, tags, timeouts, endpoint mapping.

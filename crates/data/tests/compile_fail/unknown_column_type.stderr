@@ -1,0 +1,5 @@
+error: unsupported column type for #[derive(Entity)]; expected bool, f32, f64, i16, i32, i64, String, Vec<u8>, or Option<T> of one of those
+ --> tests/compile_fail/unknown_column_type.rs:6:13
+  |
+6 |     amount: u128,
+  |             ^^^^

@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.12.0] - 2026-12-20
+
+EF Core-style data model and typed queries for `rustnx-data`. Design: [ADR 0002](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md); plan: [v0.12.0 roadmap](docs/roadmap-v0.12.0.md); guide: [docs/data.md](docs/data.md). Tour: `cargo run -p rustnx-data --example typed_queries`.
+
+### Added
+
+- **Entity derive and model metadata (`rustnx-data`, new `rustnx-data-macros`)**: `#[derive(Entity)]` with `#[entity(table)]`, `#[key]` (composite keys as tuples), `#[column(name, max_length, precision, scale, skip)]`, `#[concurrency_token]`, and `#[navigation]`, generating typed column constants (`Order::TOTAL`) and `EntityMetadata`. `Option<T>` fields are nullable. `EntityTypeConfiguration` / `EntityTypeBuilder` (EF `IEntityTypeConfiguration<T>`): `property(..).has_max_length / has_precision / has_scale`, `has_index`, `has_unique_index`, `has_key`, and relations with `has_one(..).with_many(..).has_foreign_key(..).on_delete(..)`. `ModelBuilder` / `ModelMetadata` validate duplicate tables and columns, unmapped key and index columns, and missing or unknown foreign keys. The derives work through the `rustnx` facade and with a renamed `rustnx-data` dependency.
+- **Application contexts (`rustnx-data`)**: `#[derive(DbContext)]` on a struct with `DbSet<E>` fields, `OnModelCreating` (`has_default_schema`, `add_entity`, `add_configured`, `has_query_filter`), and the `DbContextBase` trait; the model is built once per context type and cached. `add_db_context::<T>` / `add_db_context_from_configuration::<T>` register a singleton `ContextPool<T>` and a scoped `T` with `DbContextOptions<T>` per context type, so an application can use several databases.
+- **Typed queries (`rustnx-data`)**: `filter` with typed column expressions (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, `like`, `starts_with`, `ends_with`, `and`, `or`; entity and value types checked at compile time), `order_by` / `order_by_desc` / `then_by` / `then_by_desc`, `group_by` / `having`, `select` into tuples (up to 12) or `#[derive(FromRow)]` DTOs (`DbSelectQuery`), aggregates (`count::<E>()`, `sum`, `avg`, `min`, `max`, `count`), `stream()` that reads rows as they arrive (EF `AsAsyncEnumerable`), `any()`, and `to_query_string()`.
+- **Writes (`rustnx-data`)**: `DbSet::upsert` / `upsert_many` (`INSERT ... ON CONFLICT DO UPDATE`, or `ON DUPLICATE KEY UPDATE` on MySQL), and set-based `DbQuery::execute_update(|s| s.set(col, value))` / `execute_delete()` (EF `ExecuteUpdate` / `ExecuteDelete`), which run inside the active transaction and reject `skip`, `take`, `group_by`, and `having`.
+- **Dirty tracking and concurrency tokens (`rustnx-data`)**: tracked entities keep their loaded values; `UPDATE` writes only the changed columns (including `NULL` transitions) and sends nothing when nothing changed. `#[concurrency_token]` columns are compared with the loaded value (or the value a detached entity carries) on `UPDATE` and `DELETE`, and a stale row fails the save with `DataError::ConcurrencyConflict`.
+- **`SaveChangesInterceptor` (`rustnx-data`)**: `before_save`, `after_save`, `before_command`, and `after_command` hooks around `save_changes` and every write command (including `upsert`, `execute_update`, and `execute_delete`), added with `DbContextOptions::add_interceptor` or `DbContext::with_interceptor` and run in order. `SaveChangesEvent::for_each_entry` edits pending entities before they are saved (`set`, typed `set_column`, and `set_state` for soft deletes), for audit columns and soft deletes. An error before or during the commands rolls the save back.
+- **Global query filters (`rustnx-data`)**: `ModelBuilder::has_query_filter::<E>` (EF `HasQueryFilter`) applies to every query, `find`, `count`, `stream`, projections, `execute_update`, and `execute_delete`; `ignore_query_filters()` skips them. Filters read per-request values set with `DbContext::set_filter_value` through `FilterContext`; `require::<T>()` fails the query when the value is missing instead of returning every tenant's rows.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.12.0`; the new `rustnx-data-macros` crate is published with them. No paired benchmark this release: the request path benchmarked against `0.10.0` is unchanged; the changes are in `rustnx-data`.
+- **`rustnx-data`**: tracked `update` now writes only changed columns, and an entity marked modified without changes sends no `UPDATE` (so it no longer fails with `ConcurrencyConflict` when the row is gone). Triggers on unchanged columns no longer fire. `remove` of an entity that is not tracked now checks its concurrency tokens.
+- **Breaking (`rustnx-data`)**: `add_db_context` and `add_db_context_from_configuration` take the context type, like ASP.NET Core's `AddDbContext<TContext>`: `add_db_context::<AppDbContext>(...)` for a `#[derive(DbContext)]` context, `add_db_context::<DbContext>(...)` for the plain context (configured by `DbContextOptions<DbContext>`), or `add_db_context::<()>(...)` to keep using the untyped `DbContextOptions`. Calls without a type no longer compile (the type cannot be inferred from the closure).
+
+  ```rust
+  // before
+  services.add_db_context(|o| o.connection_string = url.clone());
+  // after
+  services.add_db_context::<DbContext>(|o| o.connection_string = url.clone());
+  ```
+- **Breaking (`rustnx-data`)**: `DbSet` and `DbQuery` no longer have a lifetime parameter (`DbSet<'a, E>` → `DbSet<E>`); they own a handle to their context and are `Clone`. `DbContext` is now a cheap `Clone` handle whose clones share the pool, change tracker, and transaction.
+- **Breaking (`rustnx-data`)**: `DbQuery::order_by` takes a typed column (`order_by(Order::TOTAL)`, `order_by_desc`, `then_by`, `then_by_desc`) instead of a column name and `Order`; `try_order_by(name, order)` keeps the string form. Hand-written entities can use `Column::<E, T>::new("name")`.
+- **Breaking (`rustnx-data`)**: `DbQuery::to_query_string` returns `Result<String>`, since global query filters can fail (for example a missing filter value).
+- **Breaking (`rustnx-data`)**: `#[derive(DbContext)]` adds inherent `new`, `core`, `pool`, `set`, and `model` methods to the context struct, so it cannot also define methods with those names.
+
 ## [0.11.0] - 2026-12-19
 
 ### Added

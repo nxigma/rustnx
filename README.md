@@ -32,7 +32,7 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 - **HTTP Client (`rustnx::http`)**: Built-in HTTP/1.1 client (`HttpClient`, hyper + rustls with TLS on by default) with buffered requests/responses, per-attempt and connect timeouts, bounded response bodies, automatic W3C `traceparent` propagation, `ResiliencePipeline` integration (retry, circuit breaker, per-key token bucket), a pluggable `Transport`, and `add_http_client` DI registration.
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with slow-client timeouts (`header_read_timeout`, `body_read_timeout`), `max_connections` backpressure, bind address diagnostics, radix routing, nested route groups, declarative `From*` extractors, composable middleware, endpoint filters, CORS validation, trusted forwarded headers, bounded rate limiting (with IPv6 `/64` partitioning), data protection (AEAD key ring with automatic rotation and filesystem persistence), stateless antiforgery with HMAC-SHA256 or Data Protection tokens (`Antiforgery`, `AntiforgeryFilter`, `use_antiforgery`, `require_antiforgery` / `ignore_antiforgery`, `__Host-` HTTPS cookies, `X-CSRF-Token` header, `application/x-www-form-urlencoded` & `multipart/form-data` `__RequestVerificationToken` extraction, session/user binding & rotation), RFC 9457 Problem Details, `Results::bytes` / `stream_with_headers`, Server-Sent Events (`Results::sse*`, keep-alive, cancellation), static file serving (`map_static`), embedded assets (`map_assets`, `map_fallback_to_file`, optional `rust-embed` / `include-dir`), and HTTP caching (`ETag` / `Last-Modified` validators, conditional `304 Not Modified`, SHA-256 content fingerprints with immutable URL caching).
 - **Authentication & Authorization (`rustnx::auth`)**: ASP.NET Core-style authentication lifecycle (`authenticate` / `challenge` / `forbid` / `sign_in` / `sign_out`, `AuthenticationTicket` + `AuthenticationProperties`, per-operation default schemes), cookie authentication (Data Protection tickets, sliding expiration, chunking, `__Host-` cookies, local-only return URLs, `OnValidatePrincipal` events), JWT Bearer with OpenID Connect discovery and rotating JWKS (`kid` cache, single-flight refresh, last-known-good keys, RFC 6750 challenges), OpenID Connect sign-in (PKCE, `nonce`, protected `state`, correlation cookies, ID token validation, four client authentication methods, federated sign-out, `save_tokens`), OAuth with Google / Microsoft / GitHub presets and `ClaimActions`, API Key (`constant_time_eq`), `ClaimsPrincipal` / `FromUser`, policy/role-based authorization, fallback policies, and fail-closed middleware enforcement.
-- **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: `sqlx`-backed `DbContext`, `DbSet` (with `QueryTrackingBehavior` / `as_no_tracking`), change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
+- **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: EF Core-style `#[derive(Entity)]` / `#[derive(DbContext)]` with `EntityTypeConfiguration` and `OnModelCreating`, one context type per database (`add_db_context::<T>`), typed LINQ-style queries (`filter`, `order_by`, `select` into tuples or `#[derive(FromRow)]` DTOs, `group_by` with aggregates, `.stream()`), `upsert`, set-based `execute_update` / `execute_delete`, partial updates with `#[concurrency_token]` checks, `SaveChangesInterceptor`, global query filters (soft delete, multi-tenancy), `sqlx`-backed change tracking (`ConcurrencyConflict` enforcement), explicit `DbTransaction` & savepoints, nested `unit_of_work` / isolated `unit_of_work_new`, atomic locked SQL & code migrations (SHA-256 checksums, audit columns, non-transactional & DDL timeout options, SQLite `defer_foreign_keys`), `rustnx db` diagnostics CLI, and compile-time migration registry codegen.
 - **Observability, Telemetry & Health Checks (`rustnx::telemetry`, `rustnx::health_checks`)**: W3C `traceparent` correlation on `RequestContext`, `use_telemetry` propagation + `X-Trace-Id`, `TelemetryLayer` (`tracing_subscriber::Layer` with bounded ring buffer + live SSE waterfall via `map_telemetry`), Prometheus `/metrics` (`map_metrics`), `tracing` request logging middleware, and tagged health check endpoints (`Healthy` / `Degraded` / `Unhealthy`).
 - **Resilience & Fault Tolerance (`rustnx::resilience`)**: Composable `ResiliencePipeline` (`Fallback -> Retry -> RateLimiter -> CircuitBreaker -> Timeout`) with constant/linear/exponential backoff + jitter, async per-key `TokenBucketRateLimiter` for pacing outbound calls, sliding-window `CircuitBreakerHandle` with `manual_trip` / `manual_reset` chaos controls, `CancellationToken` integration, and `add_resilience` DI registration.
 - **OpenAPI 3.1 (`rustnx::openapi`)**: Typed `api_*` handler introspection, single-generator Draft 2020-12 `$ref` schema components, strict undocumented-schema checks, copy-on-write endpoint overrides, `/openapi/v1.json` serving, optional Scalar UI (`openapi-scalar`), and spec export.
@@ -40,9 +40,9 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.11` → `0.12`)
-may contain breaking changes, while patch releases (`0.11.1` → `0.11.2`) stay compatible: depend
-on `rustnx = "0.11"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.12` → `0.13`)
+may contain breaking changes, while patch releases (`0.12.1` → `0.12.2`) stay compatible: depend
+on `rustnx = "0.12"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
@@ -60,7 +60,8 @@ regression tests (see `crates/web/tests/security_regressions.rs`, and
 | `rustnx-http` | [`crates/http`](./crates/http) | Built-in HTTP/1 client with tracing, resilience pipelines, and optional TLS |
 | `rustnx-auth` | [`crates/auth`](./crates/auth) | JWT Bearer, API Key, and policy/role authorization |
 | `rustnx-openapi` | [`crates/openapi`](./crates/openapi) | OpenAPI 3.1 document generation, `$ref` components, and export |
-| `rustnx-data` | [`crates/data`](./crates/data) | `DbContext`, `DbSet`, change tracking, and migrations |
+| `rustnx-data` | [`crates/data`](./crates/data) | Entities, contexts, typed queries, change tracking, interceptors, and migrations |
+| `rustnx-data-macros` | [`crates/data-macros`](./crates/data-macros) | `#[derive(Entity)]`, `#[derive(DbContext)]`, and `#[derive(FromRow)]` |
 | `rustnx-data-build` | [`crates/data-build`](./crates/data-build) | Compile-time migration discovery and codegen (`build.rs`) |
 | `rustnx-health-checks` | [`crates/health-checks`](./crates/health-checks) | Health check aggregation, timeouts, and `/health` endpoints |
 | `rustnx-resilience` | [`crates/resilience`](./crates/resilience) | Polly-modeled retry, rate limiter, circuit breaker, timeout, and fallback pipelines |
@@ -86,7 +87,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.11", features = ["web"] }
+rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
@@ -105,18 +106,6 @@ app.run(([127, 0, 0, 1], 3000)).await?;
 Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
-
-### 0.12.0 — EF Core-style data model + typed queries (`rustnx-data`)
-
-The data layer gains EF Core's model and query vocabulary. Design and LINQ mapping: [ADR 0002](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md). Milestones, acceptance criteria, and risks: [v0.12.0 roadmap](./docs/roadmap-v0.12.0.md).
-
-- **Model metadata**:
-  - `#[derive(Entity)]` with `#[key]`, `#[column(...)]`, `#[concurrency_token]`, and `#[navigation]` attributes, generating typed column handles (`Order::TOTAL_AMOUNT`) instead of column-name strings.
-  - `EntityTypeConfiguration` / `EntityTypeBuilder` (EF `IEntityTypeConfiguration<T>`): precision, max length, indexes, composite keys, and relations (`has_one` / `with_many` / `has_foreign_key` / `on_delete`).
-- **Application contexts**: `#[derive(DbContext)]` with typed `DbSet` fields, `OnModelCreating` / `ModelBuilder`, and `add_db_context::<T>` with options per context type, so one application can use several databases. The untyped `add_db_context` stays.
-- **Typed queries** (LINQ equivalents without expression trees): typed `filter` / `order_by`, projection to tuples or `#[derive(FromRow)]` DTOs, `group_by` with aggregates, and `.stream()` (EF `AsAsyncEnumerable`). `DbQuery` stays the `IQueryable` and `Vec` / `Iterator` the `IEnumerable`; materializing is always explicit.
-- **Writes**: `DbSet::upsert` / `upsert_many` (`ON CONFLICT`), set-based `execute_update` / `execute_delete`, dirty-field tracking with partial `UPDATE`, and optimistic `#[concurrency_token]` checks.
-- **Pipeline hooks**: `SaveChangesInterceptor` and global query filters (soft delete, multi-tenancy) with `.ignore_query_filters()`.
 
 ### 0.13.0 — Native database types, relations, and migrations (`rustnx-data`)
 
@@ -165,7 +154,7 @@ The data layer gains EF Core's model and query vocabulary. Design and LINQ mappi
 - [Data Protection](./docs/data-protection.md)
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
-- [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md)
+- [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
 
 ## Trademark Notice
 

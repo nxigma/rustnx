@@ -1,4 +1,8 @@
-use std::sync::Once;
+use std::marker::PhantomData;
+
+use crate::interceptor::SaveChangesInterceptor;
+use std::ops::Deref;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use sea_query::{
@@ -100,10 +104,10 @@ impl DbBackend {
 }
 
 /// Configuration options for [`DbPool`] and `DbContext`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
+#[serde(default, bound(deserialize = ""))]
 #[non_exhaustive]
-pub struct DbContextOptions {
+pub struct DbContextOptions<T = ()> {
     pub connection_string: String,
     pub max_connections: u32,
     pub min_connections: u32,
@@ -111,6 +115,11 @@ pub struct DbContextOptions {
     pub query_tracking_behavior: QueryTrackingBehavior,
     /// SQLite connection pragmas; ignored for other backends.
     pub sqlite: SqliteOptions,
+    /// Interceptors added to every context built from these options.
+    #[serde(skip)]
+    interceptors: Vec<Arc<dyn SaveChangesInterceptor>>,
+    #[serde(skip)]
+    marker: PhantomData<fn() -> T>,
 }
 
 /// SQLite pragmas applied to every new pool connection. `None` keeps the
@@ -208,14 +217,14 @@ fn is_unshared_sqlite_memory(url: &str) -> bool {
     is_memory_uri || is_memory_mode
 }
 
-fn build_pool_options(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOptions {
+fn build_pool_options<T>(options: &DbContextOptions<T>, backend: DbBackend) -> AnyPoolOptions {
     let pool_opts = with_sqlite_pragmas(build_pool_size(options, backend), options, backend);
     pool_opts.acquire_timeout(Duration::from_secs(options.acquire_timeout_secs))
 }
 
-fn with_sqlite_pragmas(
+fn with_sqlite_pragmas<T>(
     pool_opts: AnyPoolOptions,
-    options: &DbContextOptions,
+    options: &DbContextOptions<T>,
     backend: DbBackend,
 ) -> AnyPoolOptions {
     if backend != DbBackend::Sqlite {
@@ -236,7 +245,7 @@ fn with_sqlite_pragmas(
     })
 }
 
-fn build_pool_size(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOptions {
+fn build_pool_size<T>(options: &DbContextOptions<T>, backend: DbBackend) -> AnyPoolOptions {
     if backend == DbBackend::Sqlite && is_unshared_sqlite_memory(&options.connection_string) {
         AnyPoolOptions::new()
             .max_connections(1)
@@ -250,7 +259,36 @@ fn build_pool_size(options: &DbContextOptions, backend: DbBackend) -> AnyPoolOpt
     }
 }
 
-impl Default for DbContextOptions {
+impl<T> Clone for DbContextOptions<T> {
+    fn clone(&self) -> Self {
+        Self {
+            connection_string: self.connection_string.clone(),
+            max_connections: self.max_connections,
+            min_connections: self.min_connections,
+            acquire_timeout_secs: self.acquire_timeout_secs,
+            query_tracking_behavior: self.query_tracking_behavior,
+            sqlite: self.sqlite.clone(),
+            interceptors: self.interceptors.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for DbContextOptions<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbContextOptions")
+            .field("connection_string", &self.connection_string)
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout_secs", &self.acquire_timeout_secs)
+            .field("query_tracking_behavior", &self.query_tracking_behavior)
+            .field("sqlite", &self.sqlite)
+            .field("interceptors", &self.interceptors.len())
+            .finish()
+    }
+}
+
+impl<T> Default for DbContextOptions<T> {
     fn default() -> Self {
         Self {
             connection_string: "sqlite::memory:".to_string(),
@@ -261,11 +299,32 @@ impl Default for DbContextOptions {
             acquire_timeout_secs: 30,
             query_tracking_behavior: QueryTrackingBehavior::TrackAll,
             sqlite: SqliteOptions::default(),
+            interceptors: Vec::new(),
+            marker: PhantomData,
         }
     }
 }
 
-impl DbContextOptions {
+impl DbContextOptions<()> {
+    /// Creates default untyped options.
+    #[allow(clippy::should_implement_trait)]
+    pub fn default() -> Self {
+        <Self as std::default::Default>::default()
+    }
+}
+
+impl<T> DbContextOptions<T> {
+    /// Adds a [`SaveChangesInterceptor`] to every context built from these options; they run
+    /// in the order they were added.
+    pub fn add_interceptor(&mut self, interceptor: impl SaveChangesInterceptor) -> &mut Self {
+        self.interceptors.push(Arc::new(interceptor));
+        self
+    }
+
+    pub(crate) fn interceptors(&self) -> &[Arc<dyn SaveChangesInterceptor>] {
+        &self.interceptors
+    }
+
     pub fn new(connection_string: impl Into<String>) -> Self {
         Self {
             connection_string: connection_string.into(),
@@ -273,10 +332,59 @@ impl DbContextOptions {
         }
     }
 
-    /// Sets the default [`QueryTrackingBehavior`] for scoped [`crate::DbContext`] instances.
+    /// Sets the default [`QueryTrackingBehavior`] for scoped [`DbContext`](struct@crate::DbContext) instances.
     pub fn with_query_tracking_behavior(mut self, behavior: QueryTrackingBehavior) -> Self {
         self.query_tracking_behavior = behavior;
         self
+    }
+}
+
+/// Type-keyed wrapper around a [`DbPool`] for one [`DbContext`](struct@crate::DbContext) type.
+pub struct ContextPool<T = ()> {
+    pool: DbPool,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for ContextPool<T> {
+    fn clone(&self) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for ContextPool<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContextPool").finish_non_exhaustive()
+    }
+}
+
+impl<T> ContextPool<T> {
+    /// Wraps `pool` for context type `T`.
+    pub fn new(pool: DbPool) -> Self {
+        Self {
+            pool,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Returns the wrapped pool.
+    pub fn pool(&self) -> &DbPool {
+        &self.pool
+    }
+
+    /// Unwraps the inner pool.
+    pub fn into_inner(self) -> DbPool {
+        self.pool
+    }
+}
+
+impl<T> Deref for ContextPool<T> {
+    type Target = DbPool;
+
+    fn deref(&self) -> &Self::Target {
+        &self.pool
     }
 }
 
@@ -288,8 +396,13 @@ pub struct DbPool {
 }
 
 impl DbPool {
-    /// Connects lazily using [`DbContextOptions`].
+    /// Connects lazily using untyped [`DbContextOptions`].
     pub fn connect_lazy(options: &DbContextOptions) -> Result<Self> {
+        Self::connect_lazy_typed(options)
+    }
+
+    /// Connects lazily using options for context type `T`.
+    pub fn connect_lazy_typed<T>(options: &DbContextOptions<T>) -> Result<Self> {
         ensure_drivers();
         let backend = DbBackend::from_connection_string(&options.connection_string);
         let connect_opts: AnyConnectOptions = options
@@ -302,8 +415,13 @@ impl DbPool {
         Ok(Self { pool, backend })
     }
 
-    /// Connects eagerly and verifies connectivity.
+    /// Connects eagerly and verifies connectivity using untyped [`DbContextOptions`].
     pub async fn connect(options: &DbContextOptions) -> Result<Self> {
+        Self::connect_typed(options).await
+    }
+
+    /// Connects eagerly and verifies connectivity using options for context type `T`.
+    pub async fn connect_typed<T>(options: &DbContextOptions<T>) -> Result<Self> {
         ensure_drivers();
         let backend = DbBackend::from_connection_string(&options.connection_string);
         let connect_opts: AnyConnectOptions = options
@@ -411,7 +529,7 @@ mod tests {
             let backend = DbBackend::from_connection_string(&options.connection_string);
             build_pool_options(options, backend).get_max_connections()
         };
-        assert_eq!(DbContextOptions::default().max_connections, 10);
+        assert_eq!(DbContextOptions::<()>::default().max_connections, 10);
         assert_eq!(effective(&DbContextOptions::default()), 1);
         assert_eq!(effective(&DbContextOptions::new("sqlite::memory:")), 1);
         assert_eq!(effective(&DbContextOptions::new("sqlite://app.db")), 10);

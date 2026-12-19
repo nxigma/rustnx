@@ -1,0 +1,20 @@
+[package]
+name = "rustnx-data-macros"
+description = "Derive macros for rustnx-data entities, contexts, and projections"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0"
+quote = "1.0"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+syn = { version = "2.0", features = ["derive", "parsing", "printing", "proc-macro"] }

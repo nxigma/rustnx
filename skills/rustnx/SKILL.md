@@ -26,7 +26,7 @@ This skill is the entry point. Read the linked reference or example for the task
 [dependencies]
 http = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.11", features = ["web"] }
+rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | [examples/route-groups.rs](examples/route-groups.rs) | Prefix groups, `FromQuery`/`FromBody`/`FromHeader` |
 | [examples/middleware.rs](examples/middleware.rs) | DI-resolved `MiddlewareService` and request items |
 | [examples/auth-jwt.rs](examples/auth-jwt.rs) | JWT bearer, roles, and policies |
-| [examples/data-sqlite.rs](examples/data-sqlite.rs) | `DbContext`, `DbSet`, `Entity`, `save_changes` |
+| [examples/data-sqlite.rs](examples/data-sqlite.rs) | `#[derive(Entity)]`, `#[derive(DbContext)]`, typed query, soft-delete filter, `save_changes` |
 | [examples/openapi.rs](examples/openapi.rs) | `api_*`, schema derive, strict spec, Scalar |
 | [examples/health-checks.rs](examples/health-checks.rs) | Tagged health endpoints |
 | [examples/background-worker.rs](examples/background-worker.rs) | `HostApplicationBuilder` and `BackgroundService` |
