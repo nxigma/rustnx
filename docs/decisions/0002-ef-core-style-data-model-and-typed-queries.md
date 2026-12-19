@@ -1,7 +1,8 @@
 # ADR 0002: EF Core-Style Data Model & Typed Queries
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
+- **Implementation:** [v0.12.0 roadmap](../roadmap-v0.12.0.md)
 
 ## Context
 
@@ -113,6 +114,16 @@ The derive is built before driver-specific dispatch on purpose: dispatch changes
 
 - **0.12.0:** model metadata and `#[derive(Entity)]` (attributes, `EntityTypeConfiguration`, composite keys, relations declared but not yet used by queries); `#[derive(DbContext)]`, `ModelBuilder`, `add_db_context::<T>`; typed filters, ordering, projection to tuples/DTOs, `GroupBy` and aggregates, `.stream()`; `upsert` / `upsert_many`, `execute_update` / `execute_delete`; dirty-field tracking with partial `UPDATE` and `#[concurrency_token]`; `SaveChangesInterceptor` and global query filters with `.ignore_query_filters()`. Everything is testable with in-memory SQLite, as today.
 - **0.13.0:** driver-specific `DbPool` dispatch and `ValueConverter` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, custom types); `Include` with split queries and navigations inside projections; model snapshots and schema diffing that generate migrations.
+
+### 6. Implementation decisions for 0.12.0
+
+These refine the sketch above and are binding for the 0.12.0 release; see the [roadmap](../roadmap-v0.12.0.md).
+
+- **`DbSet<E>` is owned.** It drops its lifetime parameter and stores an `Arc` to the shared context state, so a derived context can expose `pub orders: DbSet<Order>`. `DbContext::set::<E>()` returns the owned handle. This is a breaking change for code that names `DbSet<'a, E>` or `DbQuery<'a, E>` explicitly.
+- **The context trait is `DbContextBase`.** The concrete `DbContext` type keeps its name; the derive macro stays `#[derive(DbContext)]` and implements `DbContextBase`.
+- **Options are per context type.** `DbContextOptions<T = ()>` keeps the untyped path working. `add_db_context::<T>` registers `Options<DbContextOptions<T>>`, a type-keyed `ContextPool<T>`, and a scoped `T`.
+- **0.12.0 stays on `sqlx::AnyPool` primitives.** The `Decimal` example above is illustrative; native types and `ValueConverter` remain 0.13.0 work. Navigation fields are not mapped to columns yet.
+- **Concurrency tokens are checked, not generated.** Updates and deletes add `WHERE key AND token = original`; the application updates the token value.
 
 ## Consequences
 

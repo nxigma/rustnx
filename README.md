@@ -108,7 +108,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ### 0.12.0 — EF Core-style data model + typed queries (`rustnx-data`)
 
-The data layer gains EF Core's model and query vocabulary. Design and LINQ mapping: [ADR 0002](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md).
+The data layer gains EF Core's model and query vocabulary. Design and LINQ mapping: [ADR 0002](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md). Milestones, acceptance criteria, and risks: [v0.12.0 roadmap](./docs/roadmap-v0.12.0.md).
 
 - **Model metadata**:
   - `#[derive(Entity)]` with `#[key]`, `#[column(...)]`, `#[concurrency_token]`, and `#[navigation]` attributes, generating typed column handles (`Order::TOTAL_AMOUNT`) instead of column-name strings.
@@ -164,7 +164,8 @@ The data layer gains EF Core's model and query vocabulary. Design and LINQ mappi
 - [Antiforgery (CSRF)](./docs/antiforgery.md)
 - [Data Protection](./docs/data-protection.md)
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
-- [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (proposed)
+- [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
+- [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md)
 
 ## Trademark Notice
 
