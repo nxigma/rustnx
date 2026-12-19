@@ -163,7 +163,7 @@ impl AuthenticationHandler for JwtBearerHandler {
                 &validation,
             ) {
                 Ok(data) => data,
-                Err(err) => return AuthenticationResult::Fail(err.to_string()),
+                Err(err) => return AuthenticationResult::fail(err.to_string()),
             };
 
             let mut claims = Vec::new();
@@ -185,10 +185,10 @@ impl AuthenticationHandler for JwtBearerHandler {
                 }
             }
 
-            AuthenticationResult::Success(ClaimsPrincipal::authenticated(
+            AuthenticationResult::success_for(
+                ClaimsPrincipal::authenticated(&self.options.scheme_name, claims),
                 &self.options.scheme_name,
-                claims,
-            ))
+            )
         })
     }
 }

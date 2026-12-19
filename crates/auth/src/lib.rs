@@ -4,6 +4,7 @@ pub mod jwt;
 pub mod middleware;
 pub mod policy;
 pub mod scheme;
+pub mod ticket;
 
 pub use api_key::{API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, constant_time_eq};
 pub use claims::{AuthContextExt, Claim, ClaimsPrincipal, FromUser};
@@ -19,4 +20,9 @@ pub use policy::{
     AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationService, AuthorizeRule,
     endpoint_authorize_rule,
 };
-pub use scheme::{AuthFuture, AuthenticationHandler, AuthenticationResult, AuthenticationService};
+pub use scheme::{
+    AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
+    AuthenticationService, DEFAULT_ACCESS_DENIED_PATH, DEFAULT_LOGIN_PATH,
+    DEFAULT_RETURN_URL_PARAMETER, HandleRequestFuture,
+};
+pub use ticket::{AuthenticationParameters, AuthenticationProperties, AuthenticationTicket};

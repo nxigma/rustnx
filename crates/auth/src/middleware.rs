@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use http::{HeaderValue, StatusCode, header};
-use rustnx_hosting::ServiceCollection;
-use rustnx_web::{RequestContext, Results, WebApplication};
+use rustnx_hosting::{DiError, ServiceCollection};
+use rustnx_web::{RequestContext, WebApplication, WebError, WebResponse, WebResult};
 
 use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};
@@ -12,7 +11,11 @@ use crate::policy::{
     AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationMiddlewareMarker,
     AuthorizationPolicy, AuthorizationPolicyBuilder, AuthorizationService, AuthorizeRule,
 };
-use crate::scheme::{AuthenticationHandler, AuthenticationResult, AuthenticationService};
+use crate::scheme::{
+    AuthenticationHandler, AuthenticationOperation, AuthenticationResult, AuthenticationService,
+    challenge_failure_response, forbid_failure_response,
+};
+use crate::ticket::AuthenticationProperties;
 
 /// Fluent builder for registering authentication schemes in DI.
 pub struct AuthenticationBuilder<'a> {
@@ -22,6 +25,14 @@ pub struct AuthenticationBuilder<'a> {
 struct RegisteredScheme {
     handler: Arc<dyn AuthenticationHandler>,
     is_default: bool,
+}
+
+enum AuthenticationSetting {
+    DefaultScheme {
+        operation: Option<AuthenticationOperation>,
+        scheme: String,
+    },
+    RequireAuthenticatedSignIn(bool),
 }
 
 impl<'a> AuthenticationBuilder<'a> {
@@ -45,6 +56,56 @@ impl<'a> AuthenticationBuilder<'a> {
     /// Registers [`ApiKeyHandler`] (`"ApiKey"`).
     pub fn add_api_key(self, options: ApiKeyOptions) -> Self {
         self.add_scheme(ApiKeyHandler::new(options), false)
+    }
+
+    /// Sets the overall default scheme used by operations without an override.
+    pub fn set_default_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(None, scheme)
+    }
+
+    /// Overrides the default scheme used by authentication.
+    pub fn set_default_authenticate_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(Some(AuthenticationOperation::Authenticate), scheme)
+    }
+
+    /// Overrides the default scheme used by challenges.
+    pub fn set_default_challenge_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(Some(AuthenticationOperation::Challenge), scheme)
+    }
+
+    /// Overrides the default scheme used by forbids.
+    pub fn set_default_forbid_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(Some(AuthenticationOperation::Forbid), scheme)
+    }
+
+    /// Overrides the default scheme used by sign-in.
+    pub fn set_default_sign_in_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(Some(AuthenticationOperation::SignIn), scheme)
+    }
+
+    /// Overrides the default scheme used by sign-out.
+    pub fn set_default_sign_out_scheme(self, scheme: impl Into<String>) -> Self {
+        self.register_default(Some(AuthenticationOperation::SignOut), scheme)
+    }
+
+    /// Whether `sign_in` rejects unauthenticated principals (default `true`).
+    pub fn set_require_authenticated_sign_in(self, require: bool) -> Self {
+        self.services
+            .add_instance(AuthenticationSetting::RequireAuthenticatedSignIn(require));
+        self
+    }
+
+    fn register_default(
+        self,
+        operation: Option<AuthenticationOperation>,
+        scheme: impl Into<String>,
+    ) -> Self {
+        self.services
+            .add_instance(AuthenticationSetting::DefaultScheme {
+                operation,
+                scheme: scheme.into(),
+            });
+        self
     }
 
     pub fn services(self) -> &'a mut ServiceCollection {
@@ -120,7 +181,45 @@ impl AuthServiceCollectionExt for ServiceCollection {
                 }
                 handlers.push(Arc::clone(&entry.handler));
             }
-            Ok(AuthenticationService::new(default_scheme, handlers))
+
+            let mut overrides: [Option<String>; 5] = Default::default();
+            let mut require_authenticated_sign_in = true;
+            for entry in ctx.get_all::<AuthenticationSetting>()? {
+                match entry.as_ref() {
+                    AuthenticationSetting::DefaultScheme {
+                        operation: None,
+                        scheme,
+                    } => default_scheme = Some(scheme.clone()),
+                    AuthenticationSetting::DefaultScheme {
+                        operation: Some(operation),
+                        scheme,
+                    } => overrides[*operation as usize] = Some(scheme.clone()),
+                    AuthenticationSetting::RequireAuthenticatedSignIn(require) => {
+                        require_authenticated_sign_in = *require;
+                    }
+                }
+            }
+
+            let [authenticate, challenge, forbid, sign_in, sign_out] = overrides;
+            let mut service = AuthenticationService::new(default_scheme, handlers)
+                .with_require_authenticated_sign_in(require_authenticated_sign_in);
+            if let Some(scheme) = authenticate {
+                service = service.with_default_authenticate_scheme(scheme);
+            }
+            if let Some(scheme) = challenge {
+                service = service.with_default_challenge_scheme(scheme);
+            }
+            if let Some(scheme) = forbid {
+                service = service.with_default_forbid_scheme(scheme);
+            }
+            if let Some(scheme) = sign_in {
+                service = service.with_default_sign_in_scheme(scheme);
+            }
+            if let Some(scheme) = sign_out {
+                service = service.with_default_sign_out_scheme(scheme);
+            }
+            service.validate().map_err(DiError::Configuration)?;
+            Ok(service)
         });
         AuthenticationBuilder { services: self }
     }
@@ -168,19 +267,27 @@ pub trait AuthWebApplicationExt {
 impl AuthWebApplicationExt for WebApplication {
     fn use_authentication(&mut self) -> &mut Self {
         self.use_middleware(|ctx: RequestContext, next| async move {
-            let auth_service = ctx
-                .services()
-                .get_optional::<AuthenticationService>()?
-                .unwrap_or_default();
+            let Some(service) = ctx.services().get_optional::<AuthenticationService>()? else {
+                ctx.set_user(ClaimsPrincipal::anonymous());
+                return next.run(ctx).await;
+            };
 
-            match auth_service.authenticate(&ctx).await {
-                AuthenticationResult::Success(principal) => {
-                    ctx.set_user(principal);
-                }
-                AuthenticationResult::NoResult | AuthenticationResult::Fail(_) => {
-                    ctx.set_user(ClaimsPrincipal::anonymous());
+            // Remote schemes (OIDC/OAuth callbacks) may answer the request themselves.
+            for handler in service.request_handlers() {
+                if let Some(response) = handler.handle_request(&ctx).await? {
+                    return Ok(response);
                 }
             }
+
+            // Like ASP.NET Core, only the default authenticate scheme runs here; other schemes
+            // run when an authorization policy asks for them.
+            let user = match service.authenticate(&ctx).await {
+                AuthenticationResult::Success(ticket) => ticket.principal,
+                AuthenticationResult::NoResult | AuthenticationResult::Fail { .. } => {
+                    ClaimsPrincipal::anonymous()
+                }
+            };
+            ctx.set_user(user);
 
             next.run(ctx).await
         })
@@ -196,57 +303,102 @@ impl AuthWebApplicationExt for WebApplication {
                 .and_then(|meta| meta.get_metadata::<AuthorizeRule>(AUTH_RULE_METADATA_KEY))
                 .cloned();
 
+            if matches!(rule, Some(AuthorizeRule::AllowAnonymous)) {
+                return next.run(ctx).await;
+            }
+
             let authz_service = ctx
                 .services()
                 .get_optional::<AuthorizationService>()?
                 .unwrap_or_default();
 
-            let user = ctx.user();
-            let outcome = match rule {
-                Some(AuthorizeRule::AllowAnonymous) => return next.run(ctx).await,
-                Some(AuthorizeRule::RequireAuthorization { policy, roles }) => {
-                    authz_service.authorize(&user, policy.as_deref(), &roles)
-                }
-                None => {
-                    if authz_service.fallback_policy().is_none() {
-                        return next.run(ctx).await;
-                    }
-                    authz_service.authorize_fallback(&user)
-                }
+            let resolved = match &rule {
+                Some(AuthorizeRule::RequireAuthorization { policy, roles }) => authz_service
+                    .resolve_policy(policy.as_deref())
+                    .map(|policy| (policy, roles.as_slice())),
+                _ => match authz_service.fallback_policy() {
+                    Some(policy) => Ok((policy, &[][..])),
+                    None => return next.run(ctx).await,
+                },
+            };
+            let (policy, roles) = match resolved {
+                Ok(resolved) => resolved,
+                Err(failure) => return Ok(authorization_configuration_error(&failure)),
             };
 
-            match outcome {
-                Ok(()) => next.run(ctx).await,
-                Err(AuthorizationFailure::Unauthenticated) => {
-                    let scheme = ctx
-                        .services()
-                        .get_optional::<AuthenticationService>()?
-                        .and_then(|svc| svc.default_scheme().map(ToOwned::to_owned))
-                        .unwrap_or_else(|| "Bearer".to_string());
+            // A policy with its own schemes authenticates with exactly those schemes and
+            // replaces the request user with their merged principal.
+            let schemes = policy.authentication_schemes();
+            let user = if schemes.is_empty() {
+                ctx.user()
+            } else {
+                let service = required_authentication_service(&ctx)?;
+                let user = service
+                    .authenticate_schemes(&ctx, schemes)
+                    .await?
+                    .unwrap_or_else(ClaimsPrincipal::anonymous);
+                ctx.set_user(user.clone());
+                user
+            };
 
-                    let mut response = Results::problem(
-                        StatusCode::UNAUTHORIZED,
-                        "Unauthorized",
-                        "Authentication is required to access this resource.",
-                    );
-                    if let Ok(value) = HeaderValue::from_str(&scheme) {
-                        response
-                            .headers_mut()
-                            .insert(header::WWW_AUTHENTICATE, value);
+            match authz_service.authorize_policy(&user, policy, roles) {
+                Ok(()) => next.run(ctx).await,
+                // The authentication service is only resolved on the failure paths so the
+                // success hot path pays for no extra DI lookup.
+                Err(AuthorizationFailure::Unauthenticated) => {
+                    let properties = AuthenticationProperties::default();
+                    if !schemes.is_empty() {
+                        let service = required_authentication_service(&ctx)?;
+                        return service.challenge_schemes(&ctx, schemes, &properties).await;
                     }
-                    Ok(response)
+                    match ctx.services().get_optional::<AuthenticationService>()? {
+                        Some(service) if service.default_challenge_scheme().is_some() => {
+                            service.challenge(&ctx, &properties).await
+                        }
+                        _ => Ok(challenge_failure_response("Bearer")),
+                    }
                 }
-                Err(AuthorizationFailure::Forbidden) => Ok(Results::problem(
-                    StatusCode::FORBIDDEN,
-                    "Forbidden",
-                    "You do not have permission to access this resource.",
-                )),
-                Err(AuthorizationFailure::UnknownPolicy(name)) => Ok(Results::problem(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Authorization Configuration Error",
-                    format!("Unknown authorization policy '{name}'."),
-                )),
+                Err(AuthorizationFailure::Forbidden) => {
+                    let properties = AuthenticationProperties::default();
+                    if !schemes.is_empty() {
+                        let service = required_authentication_service(&ctx)?;
+                        return service.forbid_schemes(&ctx, schemes, &properties).await;
+                    }
+                    match ctx.services().get_optional::<AuthenticationService>()? {
+                        Some(service) if service.default_forbid_scheme().is_some() => {
+                            service.forbid(&ctx, &properties).await
+                        }
+                        _ => Ok(forbid_failure_response()),
+                    }
+                }
+                Err(failure) => Ok(authorization_configuration_error(&failure)),
             }
         })
     }
+}
+
+fn required_authentication_service(ctx: &RequestContext) -> WebResult<Arc<AuthenticationService>> {
+    ctx.services()
+        .get_optional::<AuthenticationService>()?
+        .ok_or_else(|| {
+            WebError::Internal(
+                "an authorization policy names authentication schemes, \
+                 but add_authentication() was not called"
+                    .to_string(),
+            )
+        })
+}
+
+fn authorization_configuration_error(failure: &AuthorizationFailure) -> WebResponse {
+    let detail = match failure {
+        AuthorizationFailure::UnknownPolicy(name) => {
+            format!("Unknown authorization policy '{name}'.")
+        }
+        other => format!("Authorization failed to evaluate: {other:?}."),
+    };
+    rustnx_web::Results::problem(
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+        "Authorization Configuration Error",
+        detail,
+    )
 }
