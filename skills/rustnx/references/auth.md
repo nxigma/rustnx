@@ -144,6 +144,25 @@ builder.services().add_authentication().add_jwt_bearer(
 - Register `add_http_client(...)` to control timeouts/resilience for discovery; `with_require_https_metadata(false)` is for local development only.
 - `with_save_token(true)` + `ctx.get_token("access_token")` to forward the caller's token downstream.
 
+## Sign In With An Identity Provider (OpenID Connect)
+
+```rust
+builder.services().add_data_protection(|_| {})?;
+builder.services().add_authentication()
+    .add_cookie_authentication(|_| {})
+    .add_openid_connect(|o| {
+        o.with_authority("https://login.example.com/tenant").with_client_id("my-app")
+            .with_client_secret(secret).with_save_tokens(true);
+    })
+    .set_default_scheme("Cookies")
+    .set_default_challenge_scheme("OpenIdConnect");
+```
+
+- Cookies authenticate and keep the session; OpenID Connect only challenges. Do not make it the default authenticate scheme.
+- Register `/signin-oidc` and `/signout-callback-oidc` at the provider; behind a proxy use forwarded headers.
+- Log out with `sign_out_with_scheme("Cookies")` then return `sign_out_with_scheme("OpenIdConnect")` (needs `save_tokens` for `id_token_hint`).
+- Use `FormPost` only over HTTPS (correlation cookie is `SameSite=None; Secure`).
+
 ## CSRF With Cookies
 
 ```rust

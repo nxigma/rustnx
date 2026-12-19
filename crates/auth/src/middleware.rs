@@ -10,6 +10,7 @@ use crate::api_key::{ApiKeyHandler, ApiKeyOptions};
 use crate::claims::{AuthContextExt, ClaimsPrincipal};
 use crate::cookie::{CookieAuthenticationHandler, CookieAuthenticationOptions};
 use crate::jwt::{JwtBearerHandler, JwtBearerOptions};
+use crate::oidc::{OpenIdConnectHandler, OpenIdConnectOptions};
 use crate::policy::{
     AUTH_RULE_METADATA_KEY, AuthorizationFailure, AuthorizationMiddlewareMarker,
     AuthorizationPolicy, AuthorizationPolicyBuilder, AuthorizationService, AuthorizeRule,
@@ -115,6 +116,43 @@ impl<'a> AuthenticationBuilder<'a> {
                         )
                     })?;
                 CookieAuthenticationHandler::new(options.clone(), &provider)
+                    .map_err(DiError::Configuration)
+            },
+            false,
+        )
+    }
+
+    /// Registers [`OpenIdConnectHandler`] (`"OpenIdConnect"` unless renamed), configured on top
+    /// of [`OpenIdConnectOptions::default`]. It is a remote scheme: make it the default
+    /// challenge scheme and keep a local scheme (cookies) for authenticate and sign-in:
+    ///
+    /// ```ignore
+    /// services.add_authentication()
+    ///     .add_cookie_authentication(|_| {})
+    ///     .add_openid_connect(|o| { o.with_authority(url).with_client_id("app"); })
+    ///     .set_default_scheme("Cookies")
+    ///     .set_default_challenge_scheme("OpenIdConnect");
+    /// ```
+    ///
+    /// Requires a `DataProtectionProvider` (`add_data_protection`) for `state` and correlation.
+    /// The identity provider is called with the options' HTTP client, else the [`HttpClient`] in
+    /// DI, else a default one. Invalid options fail the build.
+    pub fn add_openid_connect(self, configure: impl FnOnce(&mut OpenIdConnectOptions)) -> Self {
+        let mut options = OpenIdConnectOptions::default();
+        configure(&mut options);
+        self.add_scheme_factory(
+            move |ctx| {
+                let provider = ctx
+                    .get_optional::<DataProtectionProvider>()?
+                    .ok_or_else(|| {
+                        DiError::Configuration(
+                            "OpenID Connect requires a DataProtectionProvider; \
+                             call services().add_data_protection(...) first"
+                                .to_string(),
+                        )
+                    })?;
+                let client = ctx.get_optional::<HttpClient>()?;
+                OpenIdConnectHandler::new(options.clone(), &provider, client)
                     .map_err(DiError::Configuration)
             },
             false,

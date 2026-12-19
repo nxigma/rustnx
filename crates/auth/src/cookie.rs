@@ -788,7 +788,7 @@ fn is_ajax_request(context: &RequestContext) -> bool {
         || query_value(context.query(), X_REQUESTED_WITH).as_deref() == Some("XMLHttpRequest")
 }
 
-fn request_cookie(context: &RequestContext, name: &str) -> Option<String> {
+pub(crate) fn request_cookie(context: &RequestContext, name: &str) -> Option<String> {
     context
         .headers()
         .get_all(COOKIE)
@@ -812,7 +812,7 @@ fn parse_chunk_count(value: &str) -> Option<usize> {
 
 /// The first value of `name` (ASCII case-insensitive) in a raw query string, percent-decoded
 /// with `+` as a space. Invalid UTF-8 reads as absent.
-fn query_value(query: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn query_value(query: Option<&str>, name: &str) -> Option<String> {
     query?.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = percent_decode(key)?;
@@ -858,7 +858,7 @@ fn hex(byte: u8) -> Option<u8> {
 #[derive(Default)]
 struct PendingCookies(Mutex<Vec<(String, Vec<String>)>>);
 
-fn set_pending_cookies(context: &RequestContext, name: &str, headers: Vec<String>) {
+pub(crate) fn set_pending_cookies(context: &RequestContext, name: &str, headers: Vec<String>) {
     let pending = match context.get_typed_item::<PendingCookies>() {
         Some(pending) => pending,
         None => {

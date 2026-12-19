@@ -6,7 +6,9 @@ pub mod cookie;
 pub mod jwks;
 pub mod jwt;
 pub mod middleware;
+pub mod oidc;
 pub mod policy;
+pub mod remote;
 pub mod scheme;
 pub mod ticket;
 
@@ -35,11 +37,19 @@ pub use jwt::{
 pub use middleware::{
     AuthServiceCollectionExt, AuthWebApplicationExt, AuthenticationBuilder, AuthorizationBuilder,
 };
+pub use oidc::{
+    ClientAssertionKey, ClientAuthenticationMethod, DEFAULT_CALLBACK_PATH,
+    DEFAULT_REMOTE_AUTHENTICATION_TIMEOUT, DEFAULT_SIGNED_OUT_CALLBACK_PATH,
+    DEFAULT_TOKEN_CLOCK_SKEW, OPENID_CONNECT_SCHEME, OpenIdConnectEvents, OpenIdConnectHandler,
+    OpenIdConnectOptions, OpenIdConnectRedirectContext, OpenIdConnectResponseMode,
+    OpenIdConnectTokenValidatedContext, OpenIdConnectTokens, RemoteFailureContext,
+};
 pub use policy::{
     AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthorizationFailure, AuthorizationPolicy,
     AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationService, AuthorizeRule,
     endpoint_authorize_rule,
 };
+pub use remote::CORRELATION_COOKIE_PREFIX;
 pub use scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
     AuthenticationService, DEFAULT_ACCESS_DENIED_PATH, DEFAULT_LOGIN_PATH,
