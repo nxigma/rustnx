@@ -298,6 +298,16 @@ async fn authenticate_cached(
 }
 
 /// Drops a cached result after sign-in/sign-out changes what the scheme would return.
+/// The result `scheme` already produced for this request, if it ran.
+pub(crate) fn cached_authenticate_result(
+    context: &RequestContext,
+    scheme: &str,
+) -> Option<AuthenticationResult> {
+    context
+        .get_typed_item::<AuthenticateResultCache>()
+        .and_then(|cache| cache.get(scheme))
+}
+
 fn forget_cached_result(context: &RequestContext, scheme: &str) {
     if let Some(cache) = context.get_typed_item::<AuthenticateResultCache>() {
         cache.forget(scheme);

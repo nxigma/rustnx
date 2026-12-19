@@ -246,7 +246,63 @@ impl AuthenticationProperties {
     pub fn items(&self) -> &BTreeMap<String, String> {
         &self.items
     }
+
+    /// Replaces the stored tokens (ASP.NET Core's `StoreTokens`). Each token is kept as the
+    /// item `.Token.{name}`, and the names in `.TokenNames`, so they survive serialization
+    /// (for example inside an authentication cookie).
+    pub fn store_tokens<I, N, V>(&mut self, tokens: I) -> &mut Self
+    where
+        I: IntoIterator<Item = (N, V)>,
+        N: Into<String>,
+        V: Into<String>,
+    {
+        if let Some(names) = self.items.remove(TOKEN_NAMES_KEY) {
+            for name in names.split(';').filter(|name| !name.is_empty()) {
+                self.items.remove(&format!("{TOKEN_KEY_PREFIX}{name}"));
+            }
+        }
+        let mut names = Vec::new();
+        for (name, value) in tokens {
+            let name = name.into();
+            self.items
+                .insert(format!("{TOKEN_KEY_PREFIX}{name}"), value.into());
+            names.push(name);
+        }
+        if !names.is_empty() {
+            self.items
+                .insert(TOKEN_NAMES_KEY.to_string(), names.join(";"));
+        }
+        self
+    }
+
+    /// Returns a stored token, such as `access_token` (ASP.NET Core's `GetTokenValue`).
+    pub fn get_token(&self, name: &str) -> Option<&str> {
+        self.item(&format!("{TOKEN_KEY_PREFIX}{name}"))
+    }
+
+    /// Returns every stored token as `(name, value)`, in the order they were stored.
+    pub fn get_tokens(&self) -> Vec<(&str, &str)> {
+        self.item(TOKEN_NAMES_KEY)
+            .into_iter()
+            .flat_map(|names| names.split(';'))
+            .filter_map(|name| Some((name, self.get_token(name)?)))
+            .collect()
+    }
+
+    /// Replaces the value of a stored token. Returns `false` when no token has that name.
+    pub fn update_token_value(&mut self, name: &str, value: impl Into<String>) -> bool {
+        match self.items.get_mut(&format!("{TOKEN_KEY_PREFIX}{name}")) {
+            Some(slot) => {
+                *slot = value.into();
+                true
+            }
+            None => false,
+        }
+    }
 }
+
+const TOKEN_KEY_PREFIX: &str = ".Token.";
+const TOKEN_NAMES_KEY: &str = ".TokenNames";
 
 mod unix_seconds {
     use super::*;

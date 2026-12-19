@@ -76,6 +76,20 @@ pub trait AuthenticationContextExt {
         scheme: &'a str,
         properties: &'a AuthenticationProperties,
     ) -> impl Future<Output = WebResult<WebResponse>> + Send + 'a;
+
+    /// Returns a token the default authenticate scheme stored (ASP.NET Core's `GetTokenAsync`),
+    /// such as JWT bearer's `access_token` with `save_token`.
+    fn get_token<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Future<Output = WebResult<Option<String>>> + Send + 'a;
+
+    /// Returns a token `scheme` stored.
+    fn get_token_with_scheme<'a>(
+        &'a self,
+        scheme: &'a str,
+        name: &'a str,
+    ) -> impl Future<Output = WebResult<Option<String>>> + Send + 'a;
 }
 
 fn service(context: &RequestContext) -> WebResult<Arc<AuthenticationService>> {
@@ -175,5 +189,25 @@ impl AuthenticationContextExt for RequestContext {
         service(self)?
             .sign_out_with_scheme(self, Some(scheme), properties)
             .await
+    }
+
+    async fn get_token<'a>(&'a self, name: &'a str) -> WebResult<Option<String>> {
+        let result = self.authenticate_with_scheme(None).await?;
+        Ok(result
+            .properties()
+            .and_then(|properties| properties.get_token(name))
+            .map(str::to_owned))
+    }
+
+    async fn get_token_with_scheme<'a>(
+        &'a self,
+        scheme: &'a str,
+        name: &'a str,
+    ) -> WebResult<Option<String>> {
+        let result = self.authenticate_with_scheme(Some(scheme)).await?;
+        Ok(result
+            .properties()
+            .and_then(|properties| properties.get_token(name))
+            .map(str::to_owned))
     }
 }
