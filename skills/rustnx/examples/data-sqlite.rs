@@ -1,4 +1,4 @@
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::data::{DataServiceCollectionExt, DbSet, Entity, ModelBuilder, OnModelCreating};
 use rustnx::web::{FromServices, Results, WebApplication};
 use serde::Serialize;

@@ -20,7 +20,7 @@ app.use_antiforgery();
 // Hand the client a token pair: the cookie is set on the response, the request
 // token is returned in the body.
 app.map_get("/antiforgery", |FromServices(af): FromServices<Antiforgery>, ctx: RequestContext| async move {
-    Results::json(http::StatusCode::OK, &af.get_and_store_tokens(&ctx)?)
+    Results::json(rustnx::web::StatusCode::OK, &af.get_and_store_tokens(&ctx)?)
 })?;
 ```
 
@@ -110,7 +110,7 @@ app.map_post("/account/login", |FromServices(af): FromServices<Antiforgery>, ctx
     // ...verify credentials...
     ctx.sign_in(user, AuthenticationProperties::new()).await?;
     // sign_in rotated the tokens for the signed-in user; give the new ones to the client.
-    Results::json(http::StatusCode::OK, &af.issued_tokens(&ctx))
+    Results::json(rustnx::web::StatusCode::OK, &af.issued_tokens(&ctx))
 })?;
 ```
 

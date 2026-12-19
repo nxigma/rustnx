@@ -7,8 +7,7 @@ Canonical docs: `docs/routing.md`, `docs/static-files.md`, `docs/route-groups.md
 ## Routes
 
 ```rust
-use http::StatusCode;
-use rustnx::web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, StatusCode, WebApplication};
 
 let mut app = WebApplication::builder().build();
 
@@ -112,7 +111,7 @@ sources. Without `.with_cancellation(...)`, end the source on request cancellati
 `ProblemDetails::new(status, title)` supports `.with_type`, `.with_detail`, `.with_instance`, and `.with_extension(key, value)`.
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::web::ProblemDetails;
 
 app.map_get("/conflict", || async {

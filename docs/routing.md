@@ -7,8 +7,7 @@
 `WebApplication` exposes `map_get`, `map_post`, `map_put`, `map_patch`, `map_delete`, `map_head`, and `map_options`:
 
 ```rust
-use http::StatusCode;
-use rustnx::web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, StatusCode, WebApplication};
 
 let mut app = WebApplication::builder().build();
 
@@ -36,8 +35,7 @@ app.map_get("/users/:id", |FromRoute(id): FromRoute<u64>| async move {
 Related routes can be encapsulated in a struct implementing `Endpoint`:
 
 ```rust
-use http::StatusCode;
-use rustnx::web::{Endpoint, Results, WebApplication, WebResult};
+use rustnx::web::{Endpoint, Results, StatusCode, WebApplication, WebResult};
 
 struct CatalogEndpoints;
 

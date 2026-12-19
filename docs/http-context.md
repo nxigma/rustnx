@@ -25,7 +25,7 @@ app.use_middleware(|ctx, next| async move {
 
     ctx.on_starting(move |response| {
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        if let Ok(val) = http::HeaderValue::from_str(&format!("app;dur={elapsed_ms:.1}")) {
+        if let Ok(val) = rustnx::web::HeaderValue::from_str(&format!("app;dur={elapsed_ms:.1}")) {
             response.headers_mut().insert("server-timing", val);
         }
     });

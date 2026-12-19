@@ -64,7 +64,7 @@ let mut app = builder.build();
 
 app.map_get("/orders", |FromServices(db): FromServices<ShopDb>| async move {
     let orders = db.orders.to_list().await.unwrap();
-    Results::json(http::StatusCode::OK, &orders.len())
+    Results::json(rustnx::web::StatusCode::OK, &orders.len())
 })?;
 ```
 

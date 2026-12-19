@@ -18,7 +18,7 @@ Handlers can declare up to 8 typed extractors (`FromRoute`, `FromQuery`, `FromBo
 ## Example
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use serde::Deserialize;
 use rustnx::web::{
     FromBody, FromHeader, FromRoute, FromServices, Results, WebResponse, WebResult,

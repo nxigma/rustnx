@@ -1,5 +1,4 @@
-use http::StatusCode;
-use rustnx::web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, StatusCode, WebApplication};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

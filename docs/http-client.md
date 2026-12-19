@@ -51,9 +51,24 @@ assert!(response.status().is_success());
 
 `send_keyed(key, request)` selects the rate limiter bucket, for example a store
 or tenant id. `send(request)` shares one default bucket. `get` and `post` are
-convenience helpers; `send` accepts a full `http::Request<Bytes>`.
+convenience helpers; `send` accepts a full `HttpRequest` (`Request<Bytes>`).
+`rustnx::http` re-exports the `http` types you need (`Request`, `Response`,
+`Method`, `StatusCode`, `HeaderMap`, `HeaderName`, `HeaderValue`, `Uri`, `header`),
+so no separate `http` dependency is needed:
 
-Responses are buffered into `http::Response<Bytes>`; HTTP status codes are not
+```rust
+use rustnx::http::{HttpRequest, Method, Request, StatusCode, header};
+
+let request: HttpRequest = Request::builder()
+    .method(Method::POST)
+    .uri("https://api.example.com/orders")
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(body.into())?;
+let response = client.send(request).await?;
+if response.status() == StatusCode::CREATED { /* ... */ }
+```
+
+Responses are buffered into `HttpResponse` (`Response<Bytes>`); HTTP status codes are not
 treated as errors.
 
 With a pipeline, `408`, `429` and `5xx` responses count as transient failures,

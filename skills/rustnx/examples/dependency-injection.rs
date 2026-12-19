@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use http::StatusCode;
-use rustnx::web::{FromServices, FromServicesArc, Results, WebApplication};
+use rustnx::web::{FromServices, FromServicesArc, Results, StatusCode, WebApplication};
 
 trait Clock: Send + Sync {
     fn label(&self) -> String;

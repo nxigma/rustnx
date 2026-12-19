@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`http` re-exports (`rustnx-web`, `rustnx-http`, `rustnx`)**: the `http` types RustNX's API already uses are re-exported, so applications no longer need their own `http` dependency (which also rules out mismatched `http` versions). `rustnx::web` re-exports the crate as `rustnx::web::http` plus `StatusCode`, `Method`, `HeaderMap`, `HeaderName`, `HeaderValue`, `Uri`, and the `header` constants; `rustnx::http` (the client) re-exports the same types plus `Request` and `Response`; `rustnx::prelude` includes `StatusCode`. Docs and skill examples now use `rustnx::web::StatusCode` and drop `http = "1"`.
+
 ## [0.12.0] - 2026-12-20
 
 EF Core-style data model and typed queries for `rustnx-data`. Design: [ADR 0002](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md); plan: [v0.12.0 roadmap](docs/roadmap-v0.12.0.md); guide: [docs/data.md](docs/data.md). Tour: `cargo run -p rustnx-data --example typed_queries`.

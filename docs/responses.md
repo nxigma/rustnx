@@ -66,7 +66,7 @@ the `CancellationToken` when the source would otherwise stay open.
 `ProblemDetails` implements RFC 9457 (`type`, `title`, `status`, optional `detail` and `instance`, plus top-level flattened extension fields) and `IntoResponse`:
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::web::ProblemDetails;
 
 app.map_get("/conflict", || async {

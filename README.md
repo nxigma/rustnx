@@ -85,14 +85,12 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 
 ```toml
 [dependencies]
-http = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
-use http::StatusCode;
-use rustnx::web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, StatusCode, WebApplication};
 
 let mut app = WebApplication::builder().build();
 

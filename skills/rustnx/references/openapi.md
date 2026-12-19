@@ -9,7 +9,7 @@ RustNX generates OpenAPI 3.1.0 with JSON Schema Draft 2020-12 components and `$r
 ## Setup
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::openapi::{
     JsonSchema, OpenApiRouteExt, OpenApiWebApplicationBuilderExt, OpenApiWebApplicationExt,
 };

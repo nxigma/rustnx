@@ -1,4 +1,4 @@
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::openapi::{
     JsonSchema, OpenApiRouteExt, OpenApiWebApplicationBuilderExt, OpenApiWebApplicationExt,
 };
