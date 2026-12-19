@@ -323,9 +323,12 @@ async fn sign_out_deletes_the_cookie_even_when_a_renewal_was_pending() {
 }
 
 #[tokio::test]
-async fn oversized_tickets_fail_instead_of_being_dropped_by_the_browser() {
-    let app = Setup::new().build();
-    let mut app = app;
+async fn oversized_tickets_fail_when_chunking_is_disabled() {
+    let mut setup = Setup::new();
+    setup.configure = |o| {
+        o.with_chunk_size(None);
+    };
+    let mut app = setup.build();
     app.map_get("/big", |ctx: RequestContext| async move {
         let claims = (0..200)
             .map(|i| Claim::new(format!("claim-{i}"), "x".repeat(32)))
