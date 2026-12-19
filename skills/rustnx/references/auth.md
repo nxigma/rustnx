@@ -130,6 +130,22 @@ ctx.sign_in(principal, AuthenticationProperties::new().with_persistent(true)).aw
 - AJAX requests (`X-Requested-With: XMLHttpRequest`) get `401` / `403` with `Location` instead of `302`.
 - Re-validate users per request with `o.events.on_validate_principal(...)` (`reject_principal()` deletes the cookie).
 
+## CSRF With Cookies
+
+```rust
+builder.services().add_antiforgery(|af| {
+    af.with_data_protection().bind_to_authenticated_user();
+})?;
+app.use_authentication();
+app.use_antiforgery(); // after authentication
+```
+
+- Cookie-authenticated apps need antiforgery; `use_antiforgery()` rejects unsafe methods without a valid `X-CSRF-Token` header or `__RequestVerificationToken` form field (urlencoded or multipart).
+- `bind_to_authenticated_user()` (`AntiforgeryAuthExt`) binds tokens to the user's `sub`; never bind to the auth cookie value, it changes on sliding renewal.
+- `sign_in` / `sign_out` rotate the tokens; return `af.issued_tokens(&ctx)` from login/logout endpoints.
+- Bearer-only API endpoints are not CSRF targets: `ignore_antiforgery()`.
+- Full reference: `docs/antiforgery.md`.
+
 ## Claims
 
 - `ClaimsPrincipal` exposes `is_authenticated`, `subject()`, and typed claim access used by `FromUser`.

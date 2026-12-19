@@ -24,8 +24,8 @@ mod static_files;
 
 pub use antiforgery::{
     Antiforgery, AntiforgeryEndpointMetadata, AntiforgeryFilter, AntiforgeryOptions,
-    AntiforgeryServiceCollectionExt, AntiforgeryTokenOptions, AntiforgeryTokenSet,
-    DEFAULT_ANTIFORGERY_COOKIE_NAME, DEFAULT_ANTIFORGERY_FORM_FIELD_NAME,
+    AntiforgeryServiceCollectionExt, AntiforgeryTokenFormat, AntiforgeryTokenOptions,
+    AntiforgeryTokenSet, DEFAULT_ANTIFORGERY_COOKIE_NAME, DEFAULT_ANTIFORGERY_FORM_FIELD_NAME,
     DEFAULT_ANTIFORGERY_HEADER_NAME, MIN_ANTIFORGERY_KEY_BYTES, SessionTokenResolver,
     endpoint_antiforgery_requirement,
 };

@@ -45,6 +45,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 ## Auth, Data & Operations
 
 - [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, cookie authentication, JWT Bearer, API keys, authentication lifecycle (sign-in/out, challenge/forbid), policies, roles, fallback policies.
+- [Antiforgery (CSRF)](docs/antiforgery.md): Double-submit tokens (HMAC or Data Protection), header/urlencoded/multipart request tokens, endpoint opt-in/out, user binding and rotation with cookie authentication.
 - [Data Protection](docs/data-protection.md): AEAD payload protection, purpose chains, key rotation/revocation, and key stores.
 - [Data Access](docs/data.md): `DbContext`, `DbSet`, change tracking, transactions/savepoints, unit of work, migrations, health checks.
 - [OpenAPI 3.1](docs/openapi.md): `api_*` introspection, `$ref` components, strict mode, Scalar UI, spec export.
