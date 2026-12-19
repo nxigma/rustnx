@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Static asset and file caching (`rustnx-web`)**: `map_assets`, `map_fallback_to_file`, and `map_static` now send validators and answer conditional `GET`/`HEAD` requests with `304 Not Modified` (`If-None-Match` / `If-Modified-Since`, weak ETag comparison, `If-None-Match` precedence). `Asset` derives a strong SHA-256 ETag, defaults to `Cache-Control: no-cache`, accepts precomputed `.with_sha256` / `.with_last_modified`, and exposes `fingerprint()` / `fingerprinted_path(...)`; matching fingerprinted paths are served with `Cache-Control: public, max-age=31536000, immutable` unless the asset sets its own policy (stale fingerprints return 404). The `rust-embed` adapter uses build-time SHA-256 and modification metadata, `include_dir` borrows static bytes and caches digests per path, and `map_static` streams files with a weak size/mtime ETag plus `Last-Modified`.
+- **Data Protection (`rustnx-web`)**: `DataProtectionProvider` / `DataProtector` for authenticated encryption of payloads that round-trip through untrusted clients, with AES-256-GCM and ChaCha20-Poly1305, HKDF-derived per-payload subkeys, purpose-chain and application isolation, automatic key rotation with a configurable lead, key revocation, and `add_data_protection` DI registration. Keys persist through `InMemoryKeyStore` or `FileSystemKeyStore` (atomic writes, `0600` permissions, directory fsync), with unknown key ids triggering a store reload.
 
 ## [0.10.0] - 2026-12-11
 

@@ -101,5 +101,5 @@ For a focused change, run `cargo test -p <crate>` and `cargo clippy -p <crate> -
 - `docs/routing.md`, `docs/static-files.md`, `docs/route-groups.md`, `docs/declarative-binding.md`, `docs/http-context.md`, `docs/middleware.md`
 - `docs/responses.md`, `docs/exception-handling.md`, `docs/endpoint-filters.md`
 - `docs/cors.md`, `docs/forwarded-headers.md`, `docs/rate-limiting.md`, `docs/http-client.md`
-- `docs/auth.md`, `docs/data.md`, `docs/openapi.md`, `docs/health-checks.md`, `docs/cli.md`
+- `docs/auth.md`, `docs/data-protection.md`, `docs/data.md`, `docs/openapi.md`, `docs/health-checks.md`, `docs/cli.md`
 - `docs/decisions/0001-openapi-3-1-and-schema-binding.md`
