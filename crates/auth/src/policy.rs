@@ -78,6 +78,7 @@ where
 pub struct AuthorizationPolicy {
     pub name: String,
     requirements: Vec<Arc<dyn AuthorizationRequirement>>,
+    authentication_schemes: Vec<String>,
 }
 
 impl AuthorizationPolicy {
@@ -86,12 +87,20 @@ impl AuthorizationPolicy {
             policy: Self {
                 name: name.into(),
                 requirements: Vec::new(),
+                authentication_schemes: Vec::new(),
             },
         }
     }
 
     pub fn evaluate(&self, user: &ClaimsPrincipal) -> bool {
         self.requirements.iter().all(|req| req.check(user))
+    }
+
+    /// Schemes this policy authenticates with, challenges and forbids through (ASP.NET Core's
+    /// `AuthorizationPolicy.AuthenticationSchemes`). Empty means the request's existing user and
+    /// the default challenge/forbid schemes.
+    pub fn authentication_schemes(&self) -> &[String] {
+        &self.authentication_schemes
     }
 }
 
@@ -139,6 +148,27 @@ impl AuthorizationPolicyBuilder {
         self.policy
             .requirements
             .push(Arc::new(AssertionRequirement(predicate)));
+        self
+    }
+
+    /// Authenticates requests evaluated by this policy with `schemes` (merging their principals)
+    /// instead of the default authenticate scheme, and challenges/forbids through them.
+    pub fn add_authentication_schemes<I, S>(mut self, schemes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for scheme in schemes {
+            let scheme = scheme.into();
+            if !self
+                .policy
+                .authentication_schemes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&scheme))
+            {
+                self.policy.authentication_schemes.push(scheme);
+            }
+        }
         self
     }
 
@@ -195,15 +225,34 @@ impl AuthorizationService {
         if !user.is_authenticated {
             return Err(AuthorizationFailure::Unauthenticated);
         }
+        let policy = self.resolve_policy(policy_name)?;
+        Self::evaluate_policy(user, policy, roles)
+    }
 
-        let policy = match policy_name {
+    /// Returns the named policy, or the default policy when `policy_name` is `None`.
+    pub fn resolve_policy(
+        &self,
+        policy_name: Option<&str>,
+    ) -> Result<&AuthorizationPolicy, AuthorizationFailure> {
+        match policy_name {
             Some(name) => self
                 .policies
                 .get(name)
-                .ok_or_else(|| AuthorizationFailure::UnknownPolicy(name.to_string()))?,
-            None => &self.default_policy,
-        };
+                .ok_or_else(|| AuthorizationFailure::UnknownPolicy(name.to_string())),
+            None => Ok(&self.default_policy),
+        }
+    }
 
+    /// Evaluates an already resolved `policy` (plus any endpoint `roles`) against `user`.
+    pub fn authorize_policy(
+        &self,
+        user: &ClaimsPrincipal,
+        policy: &AuthorizationPolicy,
+        roles: &[String],
+    ) -> Result<(), AuthorizationFailure> {
+        if !user.is_authenticated {
+            return Err(AuthorizationFailure::Unauthenticated);
+        }
         Self::evaluate_policy(user, policy, roles)
     }
 

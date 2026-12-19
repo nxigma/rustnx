@@ -178,7 +178,15 @@ async fn route_group_authorization_inherits_and_allows_anonymous_override_and_ap
                 )
             })
         }));
-    builder.services().add_authorization();
+    // Only the default scheme (Bearer) runs globally; the policy opts into API keys too.
+    builder
+        .services()
+        .add_authorization()
+        .set_default_policy(|policy| {
+            policy
+                .require_authenticated_user()
+                .add_authentication_schemes(["Bearer", "ApiKey"])
+        });
 
     let mut app = builder.build();
     app.use_authentication();

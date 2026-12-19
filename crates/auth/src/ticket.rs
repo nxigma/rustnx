@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -7,27 +10,98 @@ use crate::claims::ClaimsPrincipal;
 
 /// Additional state carried across authentication lifecycle operations.
 ///
-/// Mirrors ASP.NET Core's `AuthenticationProperties`: a redirect URI, expiration, persistence
-/// flag, and arbitrary string items that handlers (cookies, OIDC, and so on) can round-trip.
+/// Mirrors ASP.NET Core's `AuthenticationProperties`: a redirect URI, issue and expiration
+/// timestamps, persistence and refresh flags, string items that handlers (cookies, OIDC, and so
+/// on) round-trip, and in-process parameters that are never serialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AuthenticationProperties {
-    /// Optional redirect URI associated with the operation.
+    /// Optional redirect URI associated with the operation. For browser challenges and forbids
+    /// it is the URL to return to after logging in (sent as the `ReturnUrl` query parameter).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_uri: Option<String>,
+    /// Optional UTC issue timestamp, serialized as seconds since the Unix epoch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "unix_seconds"
+    )]
+    pub issued_utc: Option<SystemTime>,
     /// Optional UTC expiration timestamp, serialized as seconds since the Unix epoch.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "expires_utc_serde"
+        with = "unix_seconds"
     )]
     pub expires_utc: Option<SystemTime>,
     /// Whether the authentication should outlive the current browser session.
     #[serde(default)]
     pub is_persistent: bool,
-    /// Arbitrary handler-specific string items.
+    /// Whether the session may be refreshed (for example by cookie sliding expiration).
+    /// `None` leaves the decision to the handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_refresh: Option<bool>,
+    /// Arbitrary handler-specific string items, serialized with the properties.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub items: BTreeMap<String, String>,
+    /// In-process values passed to a handler for one operation. Never serialized.
+    #[serde(skip)]
+    pub parameters: AuthenticationParameters,
+}
+
+/// Typed, in-process values attached to [`AuthenticationProperties`] (ASP.NET Core's
+/// `AuthenticationProperties.Parameters`).
+///
+/// Parameters are not serialized. Two sets compare equal when they hold the same keys bound to
+/// the same shared values (`Arc` identity).
+#[derive(Clone, Default)]
+pub struct AuthenticationParameters(HashMap<String, Arc<dyn Any + Send + Sync>>);
+
+impl AuthenticationParameters {
+    /// Returns the value for `key` if it is present and of type `T`.
+    pub fn get<T: Any + Send + Sync>(&self, key: &str) -> Option<&T> {
+        self.0.get(key).and_then(|value| value.downcast_ref::<T>())
+    }
+
+    /// Stores `value` under `key`, replacing any previous value.
+    pub fn insert<T: Any + Send + Sync>(&mut self, key: impl Into<String>, value: T) {
+        self.0.insert(key.into(), Arc::new(value));
+    }
+
+    /// Removes the value stored under `key`. Returns whether one was present.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.0.remove(key).is_some()
+    }
+
+    /// Whether no parameters are set.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Iterates over the parameter keys.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+}
+
+impl PartialEq for AuthenticationParameters {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().all(|(key, value)| {
+                other
+                    .0
+                    .get(key)
+                    .is_some_and(|other| Arc::ptr_eq(value, other))
+            })
+    }
+}
+
+impl Eq for AuthenticationParameters {}
+
+impl fmt::Debug for AuthenticationParameters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
 }
 
 impl AuthenticationProperties {
@@ -36,86 +110,145 @@ impl AuthenticationProperties {
         Self::default()
     }
 
-    /// Sets [`Self::redirect_uri`].
+    /// Sets the redirect URI.
     pub fn with_redirect_uri(mut self, redirect_uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(redirect_uri.into());
         self
     }
 
-    /// Sets [`Self::expires_utc`].
+    /// Sets the issue timestamp.
+    pub fn with_issued_utc(mut self, issued_utc: SystemTime) -> Self {
+        self.issued_utc = Some(issued_utc);
+        self
+    }
+
+    /// Sets the expiration timestamp.
     pub fn with_expires_utc(mut self, expires_utc: SystemTime) -> Self {
         self.expires_utc = Some(expires_utc);
         self
     }
 
-    /// Sets [`Self::is_persistent`].
+    /// Sets whether the authentication outlives the browser session.
     pub fn with_persistent(mut self, is_persistent: bool) -> Self {
         self.is_persistent = is_persistent;
         self
     }
 
-    /// Inserts an item into [`Self::items`].
+    /// Sets whether the session may be refreshed.
+    pub fn with_allow_refresh(mut self, allow_refresh: bool) -> Self {
+        self.allow_refresh = Some(allow_refresh);
+        self
+    }
+
+    /// Adds a string item.
     pub fn with_item(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.items.insert(key.into(), value.into());
         self
     }
 
-    /// Sets [`Self::redirect_uri`].
+    /// Adds an in-process parameter.
+    pub fn with_parameter<T: Any + Send + Sync>(
+        mut self,
+        key: impl Into<String>,
+        value: T,
+    ) -> Self {
+        self.parameters.insert(key, value);
+        self
+    }
+
+    /// Sets the redirect URI.
     pub fn set_redirect_uri(&mut self, redirect_uri: impl Into<String>) -> &mut Self {
         self.redirect_uri = Some(redirect_uri.into());
         self
     }
 
-    /// Sets [`Self::expires_utc`].
+    /// Sets the issue timestamp.
+    pub fn set_issued_utc(&mut self, issued_utc: SystemTime) -> &mut Self {
+        self.issued_utc = Some(issued_utc);
+        self
+    }
+
+    /// Sets the expiration timestamp.
     pub fn set_expires_utc(&mut self, expires_utc: SystemTime) -> &mut Self {
         self.expires_utc = Some(expires_utc);
         self
     }
 
-    /// Sets [`Self::is_persistent`].
+    /// Sets whether the authentication outlives the browser session.
     pub fn set_persistent(&mut self, is_persistent: bool) -> &mut Self {
         self.is_persistent = is_persistent;
         self
     }
 
-    /// Inserts an item into [`Self::items`].
+    /// Sets whether the session may be refreshed.
+    pub fn set_allow_refresh(&mut self, allow_refresh: bool) -> &mut Self {
+        self.allow_refresh = Some(allow_refresh);
+        self
+    }
+
+    /// Sets a string item.
     pub fn set_item(&mut self, key: impl Into<String>, value: impl Into<String>) -> &mut Self {
         self.items.insert(key.into(), value.into());
         self
     }
 
-    /// Returns the value stored under `key`, if present.
+    /// Sets an in-process parameter.
+    pub fn set_parameter<T: Any + Send + Sync>(
+        &mut self,
+        key: impl Into<String>,
+        value: T,
+    ) -> &mut Self {
+        self.parameters.insert(key, value);
+        self
+    }
+
+    /// Returns a string item.
     pub fn item(&self, key: &str) -> Option<&str> {
         self.items.get(key).map(String::as_str)
     }
 
-    /// Removes and returns the value stored under `key`, if present.
+    /// Removes and returns a string item.
     pub fn remove_item(&mut self, key: &str) -> Option<String> {
         self.items.remove(key)
     }
 
-    /// Returns [`Self::redirect_uri`].
+    /// Returns an in-process parameter of type `T`.
+    pub fn parameter<T: Any + Send + Sync>(&self, key: &str) -> Option<&T> {
+        self.parameters.get(key)
+    }
+
+    /// Returns the redirect URI.
     pub fn redirect_uri(&self) -> Option<&str> {
         self.redirect_uri.as_deref()
     }
 
-    /// Returns [`Self::expires_utc`].
+    /// Returns the issue timestamp.
+    pub fn issued_utc(&self) -> Option<SystemTime> {
+        self.issued_utc
+    }
+
+    /// Returns the expiration timestamp.
     pub fn expires_utc(&self) -> Option<SystemTime> {
         self.expires_utc
     }
 
-    /// Returns [`Self::is_persistent`].
+    /// Returns whether the authentication outlives the browser session.
     pub fn is_persistent(&self) -> bool {
         self.is_persistent
     }
 
-    /// Returns [`Self::items`].
+    /// Returns whether the session may be refreshed, if set.
+    pub fn allow_refresh(&self) -> Option<bool> {
+        self.allow_refresh
+    }
+
+    /// Returns all string items.
     pub fn items(&self) -> &BTreeMap<String, String> {
         &self.items
     }
 }
 
-mod expires_utc_serde {
+mod unix_seconds {
     use super::*;
 
     pub fn serialize<S>(value: &Option<SystemTime>, serializer: S) -> Result<S::Ok, S::Error>
@@ -143,7 +276,7 @@ mod expires_utc_serde {
             Some(secs) => UNIX_EPOCH
                 .checked_add(Duration::from_secs(secs))
                 .map(Some)
-                .ok_or_else(|| serde::de::Error::custom("expires_utc timestamp out of range")),
+                .ok_or_else(|| serde::de::Error::custom("timestamp out of range")),
             None => Ok(None),
         }
     }
@@ -175,7 +308,8 @@ impl AuthenticationTicket {
         }
     }
 
-    /// Creates a ticket with empty properties and no scheme attached.
+    /// Creates a ticket with empty properties and no scheme. The scheme is filled in by
+    /// [`crate::AuthenticationService::sign_in`].
     pub fn with_principal(principal: ClaimsPrincipal) -> Self {
         Self {
             principal,
@@ -184,13 +318,13 @@ impl AuthenticationTicket {
         }
     }
 
-    /// Sets [`Self::properties`].
+    /// Replaces the ticket's properties.
     pub fn with_properties(mut self, properties: AuthenticationProperties) -> Self {
         self.properties = properties;
         self
     }
 
-    /// Returns [`Self::authentication_scheme`].
+    /// Returns the scheme that produced the ticket, if known.
     pub fn scheme(&self) -> Option<&str> {
         self.authentication_scheme.as_deref()
     }

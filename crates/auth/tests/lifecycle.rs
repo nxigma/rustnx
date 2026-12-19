@@ -191,10 +191,14 @@ fn authentication_properties_and_ticket_round_trip() {
 #[tokio::test]
 async fn lifecycle_operations_dispatch_to_per_operation_default_schemes() {
     let principal = ClaimsPrincipal::authenticated("Test", vec![Claim::new("sub", "user-1")]);
-    let (handler_a, events_a) =
-        RecordingHandler::new("A", AuthenticationResult::Success(principal.clone()));
-    let (handler_b, events_b) =
-        RecordingHandler::new("B", AuthenticationResult::Success(principal.clone()));
+    let (handler_a, events_a) = RecordingHandler::new(
+        "A",
+        AuthenticationResult::success_for(principal.clone(), "A"),
+    );
+    let (handler_b, events_b) = RecordingHandler::new(
+        "B",
+        AuthenticationResult::success_for(principal.clone(), "B"),
+    );
     *events_a.lock().unwrap() = Vec::new();
     *events_b.lock().unwrap() = Vec::new();
     let handler_principal = principal.clone();
@@ -346,11 +350,17 @@ async fn browser_scheme_challenges_redirect_and_other_schemes_return_problem_det
 
     let secret = app.handle(req(Method::GET, "/secret")).await;
     assert_eq!(secret.status(), StatusCode::FOUND);
-    assert_eq!(secret.headers()[header::LOCATION], "/login");
+    assert_eq!(
+        secret.headers()[header::LOCATION],
+        "/login?ReturnUrl=%2Fsecret"
+    );
 
     let custom = app.handle(req(Method::GET, "/custom-challenge")).await;
     assert_eq!(custom.status(), StatusCode::FOUND);
-    assert_eq!(custom.headers()[header::LOCATION], "/custom-login");
+    assert_eq!(
+        custom.headers()[header::LOCATION],
+        "/login?ReturnUrl=%2Fcustom-login"
+    );
 
     // A non-browser default scheme keeps the Problem Details + WWW-Authenticate response.
     let mut builder = WebApplication::builder();
@@ -392,7 +402,7 @@ async fn browser_scheme_forbid_redirects_while_non_browser_forbid_returns_403() 
         DefaultHandler {
             name: "Browser",
             browser: true,
-            auth_result: AuthenticationResult::Success(browser_principal),
+            auth_result: AuthenticationResult::success_for(browser_principal, "Browser"),
         },
         true,
     );
@@ -408,7 +418,10 @@ async fn browser_scheme_forbid_redirects_while_non_browser_forbid_returns_403() 
 
     let response = app.handle(req(Method::GET, "/admin")).await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(response.headers()[header::LOCATION], "/login");
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/access-denied?ReturnUrl=%2Fadmin"
+    );
 
     let token_principal = ClaimsPrincipal::authenticated(
         "Token",
@@ -419,7 +432,7 @@ async fn browser_scheme_forbid_redirects_while_non_browser_forbid_returns_403() 
         DefaultHandler {
             name: "Token",
             browser: false,
-            auth_result: AuthenticationResult::Success(token_principal),
+            auth_result: AuthenticationResult::success_for(token_principal, "Token"),
         },
         true,
     );
@@ -474,7 +487,10 @@ async fn per_operation_challenge_default_drives_authorization_middleware() {
 
     let response = app.handle(req(Method::GET, "/secret")).await;
     assert_eq!(response.status(), StatusCode::FOUND);
-    assert_eq!(response.headers()[header::LOCATION], "/login");
+    assert_eq!(
+        response.headers()[header::LOCATION],
+        "/login?ReturnUrl=%2Fsecret"
+    );
 }
 
 #[test]

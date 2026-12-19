@@ -1,6 +1,7 @@
-use std::future::Future;
+use std::fmt::Write as _;
+use std::future::{Future, ready};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use http::{HeaderValue, StatusCode, header};
 use rustnx_web::{RequestContext, Results, WebError, WebResponse, WebResult};
@@ -8,8 +9,14 @@ use rustnx_web::{RequestContext, Results, WebError, WebResponse, WebResult};
 use crate::claims::ClaimsPrincipal;
 use crate::ticket::{AuthenticationProperties, AuthenticationTicket};
 
-/// Default login path used by browser schemes when no redirect URI is supplied.
+/// Default login path browser schemes redirect to on challenge.
 pub const DEFAULT_LOGIN_PATH: &str = "/login";
+
+/// Default path browser schemes redirect to on forbid.
+pub const DEFAULT_ACCESS_DENIED_PATH: &str = "/access-denied";
+
+/// Default query parameter carrying the return URL on browser redirects.
+pub const DEFAULT_RETURN_URL_PARAMETER: &str = "ReturnUrl";
 
 /// Boxed future returned by [`AuthenticationHandler::authenticate`].
 pub type AuthFuture<'a> = Pin<Box<dyn Future<Output = AuthenticationResult> + Send + 'a>>;
@@ -18,15 +25,101 @@ pub type AuthFuture<'a> = Pin<Box<dyn Future<Output = AuthenticationResult> + Se
 /// `sign_out`).
 pub type AuthResponseFuture<'a> = Pin<Box<dyn Future<Output = WebResult<WebResponse>> + Send + 'a>>;
 
-/// Result of attempting to authenticate an incoming request.
+/// Boxed future returned by [`AuthenticationHandler::handle_request`]: `Some(response)` ends the
+/// request with that response, `None` lets it continue down the pipeline.
+pub type HandleRequestFuture<'a> =
+    Pin<Box<dyn Future<Output = WebResult<Option<WebResponse>>> + Send + 'a>>;
+
+/// Result of attempting to authenticate an incoming request (ASP.NET Core's
+/// `AuthenticateResult`).
 #[derive(Debug, Clone)]
 pub enum AuthenticationResult {
     /// Credentials were present and valid.
-    Success(ClaimsPrincipal),
+    Success(AuthenticationTicket),
     /// No credentials for this scheme were present on the request.
     NoResult,
     /// Credentials were present but invalid.
-    Fail(String),
+    Fail {
+        /// Why authentication failed.
+        message: String,
+        /// Properties recovered before the failure (for example a remote handler's return URL).
+        properties: Option<AuthenticationProperties>,
+    },
+}
+
+impl AuthenticationResult {
+    /// Succeeds with `ticket`.
+    pub fn success(ticket: AuthenticationTicket) -> Self {
+        Self::Success(ticket)
+    }
+
+    /// Succeeds with a ticket for `principal` issued by `scheme`, with empty properties.
+    pub fn success_for(principal: ClaimsPrincipal, scheme: impl Into<String>) -> Self {
+        Self::Success(AuthenticationTicket::new(
+            principal,
+            AuthenticationProperties::default(),
+            scheme,
+        ))
+    }
+
+    /// Fails with `message`.
+    pub fn fail(message: impl Into<String>) -> Self {
+        Self::Fail {
+            message: message.into(),
+            properties: None,
+        }
+    }
+
+    /// Fails with `message`, keeping `properties`.
+    pub fn fail_with_properties(
+        message: impl Into<String>,
+        properties: AuthenticationProperties,
+    ) -> Self {
+        Self::Fail {
+            message: message.into(),
+            properties: Some(properties),
+        }
+    }
+
+    /// Whether authentication succeeded.
+    pub fn succeeded(&self) -> bool {
+        matches!(self, Self::Success(_))
+    }
+
+    /// Whether the scheme found no credentials.
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::NoResult)
+    }
+
+    /// The ticket, on success.
+    pub fn ticket(&self) -> Option<&AuthenticationTicket> {
+        match self {
+            Self::Success(ticket) => Some(ticket),
+            _ => None,
+        }
+    }
+
+    /// The principal, on success.
+    pub fn principal(&self) -> Option<&ClaimsPrincipal> {
+        self.ticket().map(|ticket| &ticket.principal)
+    }
+
+    /// The ticket's properties on success, or the failure's properties if any.
+    pub fn properties(&self) -> Option<&AuthenticationProperties> {
+        match self {
+            Self::Success(ticket) => Some(&ticket.properties),
+            Self::Fail { properties, .. } => properties.as_ref(),
+            Self::NoResult => None,
+        }
+    }
+
+    /// The failure message, on failure.
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Fail { message, .. } => Some(message),
+            _ => None,
+        }
+    }
 }
 
 /// Authenticates an incoming [`RequestContext`] for a named scheme (e.g. `"Bearer"`, `"ApiKey"`).
@@ -39,69 +132,180 @@ pub trait AuthenticationHandler: Send + Sync {
 
     /// Whether this scheme is interactive/browser-oriented.
     ///
-    /// Browser schemes default to a `302` redirect to the login path (or
-    /// [`AuthenticationProperties::redirect_uri`]) for challenge and forbid responses. Other
-    /// schemes default to Problem Details with a `WWW-Authenticate` header.
+    /// Browser schemes redirect (`302`) to [`Self::login_path`] on challenge and to
+    /// [`Self::access_denied_path`] on forbid. Other schemes return Problem Details: `401` with
+    /// `WWW-Authenticate`, or `403`.
     fn is_browser_scheme(&self) -> bool {
         false
     }
 
+    /// Where a browser challenge redirects to.
+    fn login_path(&self) -> &str {
+        DEFAULT_LOGIN_PATH
+    }
+
+    /// Where a browser forbid redirects to.
+    fn access_denied_path(&self) -> &str {
+        DEFAULT_ACCESS_DENIED_PATH
+    }
+
+    /// Query parameter that carries the return URL on browser redirects.
+    fn return_url_parameter(&self) -> &str {
+        DEFAULT_RETURN_URL_PARAMETER
+    }
+
+    /// Whether [`Self::handle_request`] should run on every request (ASP.NET Core's
+    /// `IAuthenticationRequestHandler`). Remote schemes such as OpenID Connect use it to answer
+    /// their callback path.
+    fn handles_requests(&self) -> bool {
+        false
+    }
+
+    /// Gives the scheme a chance to answer the request before authentication runs. Only called
+    /// when [`Self::handles_requests`] returns `true`. Return `Some(response)` to end the request.
+    fn handle_request<'a>(&'a self, context: &'a RequestContext) -> HandleRequestFuture<'a> {
+        let _ = context;
+        Box::pin(ready(Ok(None)))
+    }
+
     /// Challenges the request (typically an unauthenticated request to a protected endpoint).
     ///
-    /// The default response is a `302` redirect for browser schemes and `401` Problem Details
-    /// plus `WWW-Authenticate` otherwise.
+    /// Browser schemes redirect to [`Self::login_path`] with the return URL
+    /// ([`AuthenticationProperties::redirect_uri`], or the current URL). Other schemes return
+    /// `401` Problem Details plus `WWW-Authenticate`.
     fn challenge<'a>(
         &'a self,
         context: &'a RequestContext,
         properties: &'a AuthenticationProperties,
     ) -> AuthResponseFuture<'a> {
-        let _ = context;
         let response = if self.is_browser_scheme() {
-            browser_redirect_response(properties)
+            browser_redirect_response(
+                context,
+                properties,
+                self.login_path(),
+                self.return_url_parameter(),
+            )
         } else {
             challenge_failure_response(self.name())
         };
-        Box::pin(std::future::ready(Ok(response)))
+        Box::pin(ready(Ok(response)))
     }
 
     /// Forbids the request (an authenticated request that failed authorization).
     ///
-    /// The default response is a `302` redirect for browser schemes and `403` Problem Details
-    /// otherwise. `WWW-Authenticate` is not sent: it only applies to `401` (RFC 9110 §11.6.1).
+    /// Browser schemes redirect to [`Self::access_denied_path`] with the return URL. Other
+    /// schemes return `403` Problem Details. `WWW-Authenticate` is not sent: it only applies to
+    /// `401` (RFC 9110 §11.6.1).
     fn forbid<'a>(
         &'a self,
         context: &'a RequestContext,
         properties: &'a AuthenticationProperties,
     ) -> AuthResponseFuture<'a> {
-        let _ = context;
         let response = if self.is_browser_scheme() {
-            browser_redirect_response(properties)
+            browser_redirect_response(
+                context,
+                properties,
+                self.access_denied_path(),
+                self.return_url_parameter(),
+            )
         } else {
             forbid_failure_response()
         };
-        Box::pin(std::future::ready(Ok(response)))
+        Box::pin(ready(Ok(response)))
     }
 
     /// Signs a principal in for this scheme (for example, by writing an authentication cookie
     /// via [`RequestContext::on_starting`]).
+    ///
+    /// Schemes that cannot sign in (such as bearer tokens) keep the default, which fails.
     fn sign_in<'a>(
         &'a self,
         context: &'a RequestContext,
         ticket: &'a AuthenticationTicket,
     ) -> AuthResponseFuture<'a> {
         let _ = (context, ticket);
-        Box::pin(std::future::ready(Ok(Results::ok())))
+        Box::pin(ready(Err(unsupported(self.name(), "sign_in"))))
     }
 
     /// Signs the current principal out for this scheme.
+    ///
+    /// Schemes that cannot sign out keep the default, which fails.
     fn sign_out<'a>(
         &'a self,
         context: &'a RequestContext,
         properties: &'a AuthenticationProperties,
     ) -> AuthResponseFuture<'a> {
         let _ = (context, properties);
-        Box::pin(std::future::ready(Ok(Results::ok())))
+        Box::pin(ready(Err(unsupported(self.name(), "sign_out"))))
     }
+}
+
+/// Per-request cache of authentication results, keyed by scheme name.
+///
+/// ASP.NET Core handlers are created per request and remember their `AuthenticateAsync` result;
+/// RustNX handlers are shared, so the result is kept on the request instead. This stops a scheme
+/// from running twice when the middleware and an authorization policy both ask for it.
+#[derive(Default)]
+struct AuthenticateResultCache(Mutex<Vec<(String, AuthenticationResult)>>);
+
+impl AuthenticateResultCache {
+    fn get(&self, scheme: &str) -> Option<AuthenticationResult> {
+        let entries = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        entries
+            .iter()
+            .find(|(name, _)| name == scheme)
+            .map(|(_, result)| result.clone())
+    }
+
+    fn store(&self, scheme: &str, result: &AuthenticationResult) {
+        let mut entries = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        match entries.iter_mut().find(|(name, _)| name == scheme) {
+            Some((_, cached)) => *cached = result.clone(),
+            None => entries.push((scheme.to_string(), result.clone())),
+        }
+    }
+
+    fn forget(&self, scheme: &str) {
+        let mut entries = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        entries.retain(|(name, _)| name != scheme);
+    }
+}
+
+/// Runs `handler.authenticate` at most once per request; later calls reuse the result.
+async fn authenticate_cached(
+    context: &RequestContext,
+    handler: &Arc<dyn AuthenticationHandler>,
+) -> AuthenticationResult {
+    let scheme = handler.name();
+    let cache = match context.get_typed_item::<AuthenticateResultCache>() {
+        Some(cache) => cache,
+        None => {
+            context.insert_typed_item(AuthenticateResultCache::default());
+            match context.get_typed_item::<AuthenticateResultCache>() {
+                Some(cache) => cache,
+                None => return handler.authenticate(context).await,
+            }
+        }
+    };
+    if let Some(result) = cache.get(scheme) {
+        return result;
+    }
+    let result = handler.authenticate(context).await;
+    cache.store(scheme, &result);
+    result
+}
+
+/// Drops a cached result after sign-in/sign-out changes what the scheme would return.
+fn forget_cached_result(context: &RequestContext, scheme: &str) {
+    if let Some(cache) = context.get_typed_item::<AuthenticateResultCache>() {
+        cache.forget(scheme);
+    }
+}
+
+fn unsupported(scheme: &str, operation: &str) -> WebError {
+    WebError::Internal(format!(
+        "authentication scheme '{scheme}' does not support {operation}"
+    ))
 }
 
 /// Authentication lifecycle operations with independent default schemes.
@@ -126,8 +330,13 @@ impl AuthenticationOperation {
     }
 }
 
-/// Coordinates registered [`AuthenticationHandler`] schemes.
-#[derive(Clone, Default)]
+/// Coordinates registered [`AuthenticationHandler`] schemes (ASP.NET Core's
+/// `IAuthenticationService` plus its scheme provider).
+///
+/// Default schemes fall back like ASP.NET Core's `AuthenticationOptions`: forbid falls back to
+/// the challenge default, sign-out to the sign-in default, and every operation to the overall
+/// default scheme.
+#[derive(Clone)]
 pub struct AuthenticationService {
     default_scheme: Option<String>,
     default_authenticate_scheme: Option<String>,
@@ -135,7 +344,15 @@ pub struct AuthenticationService {
     default_forbid_scheme: Option<String>,
     default_sign_in_scheme: Option<String>,
     default_sign_out_scheme: Option<String>,
+    require_authenticated_sign_in: bool,
     handlers: Vec<Arc<dyn AuthenticationHandler>>,
+    request_handlers: Vec<Arc<dyn AuthenticationHandler>>,
+}
+
+impl Default for AuthenticationService {
+    fn default() -> Self {
+        Self::new(None, Vec::new())
+    }
 }
 
 impl AuthenticationService {
@@ -143,6 +360,11 @@ impl AuthenticationService {
         default_scheme: Option<String>,
         handlers: Vec<Arc<dyn AuthenticationHandler>>,
     ) -> Self {
+        let request_handlers = handlers
+            .iter()
+            .filter(|handler| handler.handles_requests())
+            .cloned()
+            .collect();
         Self {
             default_scheme,
             default_authenticate_scheme: None,
@@ -150,7 +372,9 @@ impl AuthenticationService {
             default_forbid_scheme: None,
             default_sign_in_scheme: None,
             default_sign_out_scheme: None,
+            require_authenticated_sign_in: true,
             handlers,
+            request_handlers,
         }
     }
 
@@ -184,44 +408,56 @@ impl AuthenticationService {
         self
     }
 
+    /// Whether [`Self::sign_in`] rejects unauthenticated principals (default `true`, like
+    /// ASP.NET Core's `RequireAuthenticatedSignIn`).
+    pub fn with_require_authenticated_sign_in(mut self, require: bool) -> Self {
+        self.require_authenticated_sign_in = require;
+        self
+    }
+
     /// Returns the overall default scheme name.
     pub fn default_scheme(&self) -> Option<&str> {
         self.default_scheme.as_deref()
     }
 
-    /// Returns the default authentication scheme (falling back to [`Self::default_scheme`]).
+    /// Default authentication scheme, falling back to [`Self::default_scheme`].
     pub fn default_authenticate_scheme(&self) -> Option<&str> {
         self.default_authenticate_scheme
             .as_deref()
             .or_else(|| self.default_scheme())
     }
 
-    /// Returns the default challenge scheme (falling back to [`Self::default_scheme`]).
+    /// Default challenge scheme, falling back to [`Self::default_scheme`].
     pub fn default_challenge_scheme(&self) -> Option<&str> {
         self.default_challenge_scheme
             .as_deref()
             .or_else(|| self.default_scheme())
     }
 
-    /// Returns the default forbid scheme (falling back to [`Self::default_scheme`]).
+    /// Default forbid scheme, falling back to [`Self::default_challenge_scheme`].
     pub fn default_forbid_scheme(&self) -> Option<&str> {
         self.default_forbid_scheme
             .as_deref()
-            .or_else(|| self.default_scheme())
+            .or_else(|| self.default_challenge_scheme())
     }
 
-    /// Returns the default sign-in scheme (falling back to [`Self::default_scheme`]).
+    /// Default sign-in scheme, falling back to [`Self::default_scheme`].
     pub fn default_sign_in_scheme(&self) -> Option<&str> {
         self.default_sign_in_scheme
             .as_deref()
             .or_else(|| self.default_scheme())
     }
 
-    /// Returns the default sign-out scheme (falling back to [`Self::default_scheme`]).
+    /// Default sign-out scheme, falling back to [`Self::default_sign_in_scheme`].
     pub fn default_sign_out_scheme(&self) -> Option<&str> {
         self.default_sign_out_scheme
             .as_deref()
-            .or_else(|| self.default_scheme())
+            .or_else(|| self.default_sign_in_scheme())
+    }
+
+    /// Whether [`Self::sign_in`] rejects unauthenticated principals.
+    pub fn require_authenticated_sign_in(&self) -> bool {
+        self.require_authenticated_sign_in
     }
 
     /// Looks up a registered scheme by name (ASCII case-insensitive).
@@ -236,7 +472,12 @@ impl AuthenticationService {
         self.handlers.iter().map(|handler| handler.name())
     }
 
-    /// Validates scheme names and per-operation defaults.
+    /// Schemes whose [`AuthenticationHandler::handle_request`] runs on every request.
+    pub fn request_handlers(&self) -> impl Iterator<Item = &Arc<dyn AuthenticationHandler>> {
+        self.request_handlers.iter()
+    }
+
+    /// Validates scheme names and default schemes.
     pub fn validate(&self) -> Result<(), String> {
         let mut seen: Vec<&str> = Vec::with_capacity(self.handlers.len());
         for handler in &self.handlers {
@@ -262,26 +503,23 @@ impl AuthenticationService {
         for (operation, scheme) in [
             (
                 AuthenticationOperation::Authenticate,
-                self.default_authenticate_scheme.as_deref(),
+                &self.default_authenticate_scheme,
             ),
             (
                 AuthenticationOperation::Challenge,
-                self.default_challenge_scheme.as_deref(),
+                &self.default_challenge_scheme,
             ),
-            (
-                AuthenticationOperation::Forbid,
-                self.default_forbid_scheme.as_deref(),
-            ),
+            (AuthenticationOperation::Forbid, &self.default_forbid_scheme),
             (
                 AuthenticationOperation::SignIn,
-                self.default_sign_in_scheme.as_deref(),
+                &self.default_sign_in_scheme,
             ),
             (
                 AuthenticationOperation::SignOut,
-                self.default_sign_out_scheme.as_deref(),
+                &self.default_sign_out_scheme,
             ),
         ] {
-            if let Some(name) = scheme
+            if let Some(name) = scheme.as_deref()
                 && self.scheme(name).is_none()
             {
                 return Err(format!(
@@ -293,32 +531,18 @@ impl AuthenticationService {
         Ok(())
     }
 
-    /// Runs registered authentication handlers and returns the first `Success` or `Fail`.
-    ///
-    /// The default authentication scheme is tried first, then the remaining schemes in
-    /// registration order.
+    /// Authenticates with the default authenticate scheme only, as ASP.NET Core's
+    /// authentication middleware does. Returns [`AuthenticationResult::NoResult`] when no
+    /// default is configured; other schemes run only when asked for, for example through an
+    /// authorization policy's authentication schemes.
     pub async fn authenticate(&self, context: &RequestContext) -> AuthenticationResult {
-        let preferred = self.default_authenticate_scheme();
-        if let Some(name) = preferred
-            && let Some(handler) = self.scheme(name)
+        match self
+            .default_authenticate_scheme()
+            .and_then(|name| self.scheme(name))
         {
-            let res = handler.authenticate(context).await;
-            if !matches!(res, AuthenticationResult::NoResult) {
-                return res;
-            }
+            Some(handler) => authenticate_cached(context, handler).await,
+            None => AuthenticationResult::NoResult,
         }
-
-        for handler in &self.handlers {
-            if preferred.is_some_and(|name| name.eq_ignore_ascii_case(handler.name())) {
-                continue;
-            }
-            let res = handler.authenticate(context).await;
-            if !matches!(res, AuthenticationResult::NoResult) {
-                return res;
-            }
-        }
-
-        AuthenticationResult::NoResult
     }
 
     /// Authenticates using a specific scheme, or the default authenticate scheme when `scheme`
@@ -329,7 +553,29 @@ impl AuthenticationService {
         scheme: Option<&str>,
     ) -> WebResult<AuthenticationResult> {
         let handler = self.resolve_handler(scheme, AuthenticationOperation::Authenticate)?;
-        Ok(handler.authenticate(context).await)
+        Ok(authenticate_cached(context, handler).await)
+    }
+
+    /// Authenticates with each of `schemes` and merges the successful principals into one, in
+    /// order (ASP.NET Core's policy evaluator). Returns `None` when no scheme succeeded.
+    pub async fn authenticate_schemes<S: AsRef<str>>(
+        &self,
+        context: &RequestContext,
+        schemes: &[S],
+    ) -> WebResult<Option<ClaimsPrincipal>> {
+        let mut merged: Option<ClaimsPrincipal> = None;
+        for scheme in schemes {
+            let result = self
+                .authenticate_with_scheme(context, Some(scheme.as_ref()))
+                .await?;
+            if let AuthenticationResult::Success(ticket) = result {
+                match merged.as_mut() {
+                    Some(principal) => principal.claims.extend(ticket.principal.claims),
+                    None => merged = Some(ticket.principal),
+                }
+            }
+        }
+        Ok(merged)
     }
 
     /// Challenges using the default challenge scheme.
@@ -352,6 +598,36 @@ impl AuthenticationService {
         handler.challenge(context, properties).await
     }
 
+    /// Challenges with every scheme in `schemes`. The first scheme's response is returned with
+    /// the other schemes' `WWW-Authenticate` values appended.
+    pub async fn challenge_schemes<S: AsRef<str>>(
+        &self,
+        context: &RequestContext,
+        schemes: &[S],
+        properties: &AuthenticationProperties,
+    ) -> WebResult<WebResponse> {
+        let mut combined: Option<WebResponse> = None;
+        for scheme in schemes {
+            let response = self
+                .challenge_with_scheme(context, Some(scheme.as_ref()), properties)
+                .await?;
+            match combined.as_mut() {
+                Some(first) => {
+                    for value in response.headers().get_all(header::WWW_AUTHENTICATE) {
+                        first
+                            .headers_mut()
+                            .append(header::WWW_AUTHENTICATE, value.clone());
+                    }
+                }
+                None => combined = Some(response),
+            }
+        }
+        match combined {
+            Some(response) => Ok(response),
+            None => self.challenge(context, properties).await,
+        }
+    }
+
     /// Forbids using the default forbid scheme.
     pub async fn forbid(
         &self,
@@ -372,6 +648,26 @@ impl AuthenticationService {
         handler.forbid(context, properties).await
     }
 
+    /// Forbids with every scheme in `schemes`, returning the first scheme's response.
+    pub async fn forbid_schemes<S: AsRef<str>>(
+        &self,
+        context: &RequestContext,
+        schemes: &[S],
+        properties: &AuthenticationProperties,
+    ) -> WebResult<WebResponse> {
+        let mut first: Option<WebResponse> = None;
+        for scheme in schemes {
+            let response = self
+                .forbid_with_scheme(context, Some(scheme.as_ref()), properties)
+                .await?;
+            first.get_or_insert(response);
+        }
+        match first {
+            Some(response) => Ok(response),
+            None => self.forbid(context, properties).await,
+        }
+    }
+
     /// Signs a ticket in using the default sign-in scheme.
     pub async fn sign_in(
         &self,
@@ -382,16 +678,28 @@ impl AuthenticationService {
     }
 
     /// Signs a ticket in using `scheme`, or the default sign-in scheme when `scheme` is `None`.
+    ///
+    /// Fails when the principal is not authenticated (unless
+    /// [`Self::with_require_authenticated_sign_in`] turned that off) or the scheme cannot sign
+    /// in.
     pub async fn sign_in_with_scheme(
         &self,
         context: &RequestContext,
         scheme: Option<&str>,
         mut ticket: AuthenticationTicket,
     ) -> WebResult<WebResponse> {
+        if self.require_authenticated_sign_in && !ticket.principal.is_authenticated {
+            return Err(WebError::Internal(
+                "sign_in requires an authenticated principal \
+                 (see with_require_authenticated_sign_in)"
+                    .to_string(),
+            ));
+        }
         let handler = self.resolve_handler(scheme, AuthenticationOperation::SignIn)?;
         if ticket.authentication_scheme.is_none() {
             ticket.authentication_scheme = Some(handler.name().to_string());
         }
+        forget_cached_result(context, handler.name());
         handler.sign_in(context, &ticket).await
     }
 
@@ -412,6 +720,7 @@ impl AuthenticationService {
         properties: &AuthenticationProperties,
     ) -> WebResult<WebResponse> {
         let handler = self.resolve_handler(scheme, AuthenticationOperation::SignOut)?;
+        forget_cached_result(context, handler.name());
         handler.sign_out(context, properties).await
     }
 
@@ -444,17 +753,49 @@ impl AuthenticationService {
     }
 }
 
-fn browser_redirect_response(properties: &AuthenticationProperties) -> WebResponse {
-    let location = properties
+/// `302` to `path` with the return URL (the properties' redirect URI, or the current request's
+/// path and query) in `parameter`, like ASP.NET Core's cookie handler.
+fn browser_redirect_response(
+    context: &RequestContext,
+    properties: &AuthenticationProperties,
+    path: &str,
+    parameter: &str,
+) -> WebResponse {
+    let return_url = properties
         .redirect_uri
         .as_deref()
         .filter(|uri| !uri.is_empty())
-        .unwrap_or(DEFAULT_LOGIN_PATH);
-    let location = HeaderValue::from_str(location)
+        .unwrap_or_else(|| {
+            context
+                .uri()
+                .path_and_query()
+                .map_or("/", |value| value.as_str())
+        });
+
+    let mut location = String::with_capacity(path.len() + parameter.len() + return_url.len() * 3);
+    location.push_str(path);
+    location.push(if path.contains('?') { '&' } else { '?' });
+    location.push_str(parameter);
+    location.push('=');
+    escape_data_string(&mut location, return_url);
+
+    let location = HeaderValue::try_from(location)
+        .or_else(|_| HeaderValue::from_str(path))
         .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_LOGIN_PATH));
     let mut response = Results::status(StatusCode::FOUND);
     response.headers_mut().insert(header::LOCATION, location);
     response
+}
+
+/// Percent-encodes everything but RFC 3986 unreserved characters (.NET `Uri.EscapeDataString`).
+fn escape_data_string(out: &mut String, value: &str) {
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
 }
 
 pub(crate) fn challenge_failure_response(scheme: &str) -> WebResponse {
@@ -463,7 +804,11 @@ pub(crate) fn challenge_failure_response(scheme: &str) -> WebResponse {
         "Unauthorized",
         "Authentication is required to access this resource.",
     );
-    attach_www_authenticate(&mut response, scheme);
+    if let Ok(value) = HeaderValue::from_str(scheme) {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
     response
 }
 
@@ -473,12 +818,4 @@ pub(crate) fn forbid_failure_response() -> WebResponse {
         "Forbidden",
         "You do not have permission to access this resource.",
     )
-}
-
-fn attach_www_authenticate(response: &mut WebResponse, scheme: &str) {
-    if let Ok(value) = HeaderValue::from_str(scheme) {
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, value);
-    }
 }

@@ -94,8 +94,10 @@ impl AuthenticationHandler for ApiKeyHandler {
                 return AuthenticationResult::NoResult;
             };
             match (self.options.validator)(&key).await {
-                Some(principal) => AuthenticationResult::Success(principal),
-                None => AuthenticationResult::Fail("invalid API key".to_string()),
+                Some(principal) => {
+                    AuthenticationResult::success_for(principal, &self.options.scheme_name)
+                }
+                None => AuthenticationResult::fail("invalid API key"),
             }
         })
     }

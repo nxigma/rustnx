@@ -22,6 +22,7 @@ pub use policy::{
 };
 pub use scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
-    AuthenticationService, DEFAULT_LOGIN_PATH,
+    AuthenticationService, DEFAULT_ACCESS_DENIED_PATH, DEFAULT_LOGIN_PATH,
+    DEFAULT_RETURN_URL_PARAMETER, HandleRequestFuture,
 };
-pub use ticket::{AuthenticationProperties, AuthenticationTicket};
+pub use ticket::{AuthenticationParameters, AuthenticationProperties, AuthenticationTicket};

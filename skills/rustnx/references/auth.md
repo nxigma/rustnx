@@ -80,7 +80,8 @@ Protects every unmarked route; public routes must call `.allow_anonymous()`.
 ## Status Behavior
 
 - Unauthenticated request to a protected route: `401 Unauthorized` with Problem Details and `WWW-Authenticate: Bearer`.
-- Authenticated but policy/role failure: `403 Forbidden`.
+- Authenticated but policy/role failure: `403 Forbidden` (no `WWW-Authenticate`).
+- Browser schemes redirect instead: `302` to `login_path()` (challenge) or `access_denied_path()` (forbid) with `?ReturnUrl=`.
 
 ## API Keys
 
@@ -105,6 +106,7 @@ builder
 - Default header is `X-Api-Key`; change with `.with_header`.
 - Compare secrets with `constant_time_eq` or fixed-length cryptographic digests, never `==`.
 - The validator returns `Option<ClaimsPrincipal>`; `None` rejects the request.
+- Only the default scheme runs in `use_authentication()`. When JWT is the default, accept API keys on a route through its policy: `.add_authentication_schemes(["Bearer", "ApiKey"])`.
 
 ## Claims
 
