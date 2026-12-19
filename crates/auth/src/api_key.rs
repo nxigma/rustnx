@@ -14,17 +14,28 @@ type ApiKeyValidator = Arc<
     dyn Fn(&str) -> Pin<Box<dyn Future<Output = Option<ClaimsPrincipal>> + Send>> + Send + Sync,
 >;
 
-/// Configuration for [`ApiKeyHandler`].
+/// Configuration for [`ApiKeyHandler`], set in `add_api_key(|o| ...)`. A validator is
+/// required ([`Self::with_validator`]).
 #[derive(Clone)]
 pub struct ApiKeyOptions {
     pub scheme_name: String,
     pub header_name: String,
-    validator: ApiKeyValidator,
+    validator: Option<ApiKeyValidator>,
+}
+
+impl Default for ApiKeyOptions {
+    fn default() -> Self {
+        Self {
+            scheme_name: API_KEY_SCHEME.to_string(),
+            header_name: "X-Api-Key".to_string(),
+            validator: None,
+        }
+    }
 }
 
 /// Compares two byte slices in constant time with respect to their contents when lengths match.
 ///
-/// Use this inside [`ApiKeyOptions::new`] validators (or compare fixed-length cryptographic hashes)
+/// Use this inside [`ApiKeyOptions::with_validator`] validators (or compare fixed-length cryptographic hashes)
 /// instead of `==` to mitigate timing side-channel leaks.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -38,28 +49,52 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl ApiKeyOptions {
-    /// Creates options validating the API key header with `validator`.
+    /// Validates the API key header with `validator`, which returns the principal for a valid
+    /// key.
     ///
     /// # Security
     ///
     /// When comparing an incoming key against an in-memory secret, use [`constant_time_eq`] (or
     /// compare fixed-length cryptographic digests in constant time) instead of `==`, which
     /// short-circuits on the first mismatched byte and can leak key bytes via timing side channels.
-    pub fn new<F, Fut>(validator: F) -> Self
+    pub fn with_validator<F, Fut>(&mut self, validator: F) -> &mut Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Option<ClaimsPrincipal>> + Send + 'static,
     {
-        Self {
-            scheme_name: API_KEY_SCHEME.to_string(),
-            header_name: "X-Api-Key".to_string(),
-            validator: Arc::new(move |key| Box::pin(validator(key.to_string()))),
-        }
+        self.validator = Some(Arc::new(move |key| Box::pin(validator(key.to_string()))));
+        self
     }
 
-    pub fn with_header(mut self, header_name: impl Into<String>) -> Self {
+    /// Reads the key from `header_name` (default `X-Api-Key`).
+    pub fn with_header(&mut self, header_name: impl Into<String>) -> &mut Self {
         self.header_name = header_name.into();
         self
+    }
+
+    /// Names the scheme (default `"ApiKey"`).
+    pub fn with_scheme_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.scheme_name = name.into();
+        self
+    }
+
+    /// Checks the options. `add_api_key` runs this when the application is built.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.scheme_name.trim().is_empty() {
+            return Err("API key scheme name must not be empty".to_string());
+        }
+        if self.header_name.trim().is_empty()
+            || http::HeaderName::from_bytes(self.header_name.as_bytes()).is_err()
+        {
+            return Err(format!(
+                "API key header name {:?} is invalid",
+                self.header_name
+            ));
+        }
+        if self.validator.is_none() {
+            return Err("API key authentication needs with_validator(...)".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -72,8 +107,10 @@ pub struct ApiKeyHandler {
 }
 
 impl ApiKeyHandler {
-    pub fn new(options: ApiKeyOptions) -> Self {
-        Self { options }
+    /// Creates the handler, or the reason the options are invalid.
+    pub fn new(options: ApiKeyOptions) -> Result<Self, String> {
+        options.validate()?;
+        Ok(Self { options })
     }
 }
 
@@ -93,7 +130,10 @@ impl AuthenticationHandler for ApiKeyHandler {
             let Some(key) = key else {
                 return AuthenticationResult::NoResult;
             };
-            match (self.options.validator)(&key).await {
+            let Some(validator) = &self.options.validator else {
+                return AuthenticationResult::NoResult;
+            };
+            match validator(&key).await {
                 Some(principal) => {
                     AuthenticationResult::success_for(principal, &self.options.scheme_name)
                 }

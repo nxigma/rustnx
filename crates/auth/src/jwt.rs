@@ -40,6 +40,10 @@ pub const ACCESS_TOKEN_NAME: &str = "access_token";
 
 #[derive(Clone)]
 enum KeySource {
+    /// No key source configured yet; fails validation.
+    None,
+    /// A key source that was rejected when configured (for example a short HS256 secret).
+    Invalid(&'static str),
     Static {
         key: DecodingKey,
         algorithm: Algorithm,
@@ -49,17 +53,18 @@ enum KeySource {
     Jwks(String),
 }
 
-/// Configuration for [`JwtBearerHandler`].
+/// Configuration for [`JwtBearerHandler`], usually set in `add_jwt_bearer(|o| ...)`.
 ///
-/// Pick where signing keys come from with a constructor:
+/// Pick where signing keys come from (the last call wins):
 ///
-/// - [`Self::from_authority`] / [`Self::from_metadata_address`]: OpenID Connect discovery; the
+/// - [`Self::with_authority`] / [`Self::with_metadata_address`]: OpenID Connect discovery; the
 ///   issuer and its rotating key set are fetched and cached (see [`crate::jwks`]).
-/// - [`Self::from_jwks_uri`]: a rotating key set without discovery.
-/// - [`Self::from_jwk_set`]: a fixed key set.
-/// - [`Self::new`] / [`Self::with_hs256_secret`]: one fixed key.
+/// - [`Self::with_jwks_uri`]: a rotating key set without discovery.
+/// - [`Self::with_jwk_set`]: a fixed key set.
+/// - [`Self::with_signing_key`] / [`Self::with_hs256_secret`]: one fixed key.
 ///
-/// Key sets only accept asymmetric algorithms ([`Self::valid_algorithms`]) and require an
+/// Without a key source the build fails. Key sets only accept asymmetric algorithms
+/// ([`Self::valid_algorithms`]) and require an
 /// audience unless [`Self::validate_audience`] is turned off.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -96,42 +101,8 @@ pub struct JwtBearerOptions {
     clock: Option<Clock>,
 }
 
-impl JwtBearerOptions {
-    /// Creates options validating tokens with `decoding_key` and `algorithm`, for keys other
-    /// than an HS256 secret (for example RS256 or ES256 public keys).
-    pub fn new(decoding_key: DecodingKey, algorithm: Algorithm) -> Self {
-        Self::with_keys(KeySource::Static {
-            key: decoding_key,
-            algorithm,
-        })
-    }
-
-    /// Discovers the issuer and its signing keys from
-    /// `{authority}/.well-known/openid-configuration` (ASP.NET Core's `Authority`).
-    pub fn from_authority(authority: impl AsRef<str>) -> Self {
-        Self::from_metadata_address(metadata_address_for(authority.as_ref()))
-    }
-
-    /// Discovers the issuer and its signing keys from the discovery document at
-    /// `metadata_address` (ASP.NET Core's `MetadataAddress`).
-    pub fn from_metadata_address(metadata_address: impl Into<String>) -> Self {
-        Self::with_keys(KeySource::Metadata(metadata_address.into()))
-    }
-
-    /// Validates tokens with the rotating key set at `jwks_uri`, without discovery. Set the
-    /// issuer with [`Self::with_issuer`].
-    pub fn from_jwks_uri(jwks_uri: impl Into<String>) -> Self {
-        Self::with_keys(KeySource::Jwks(jwks_uri.into()))
-    }
-
-    /// Validates tokens with a fixed key set. Symmetric (`oct`) and encryption keys are ignored.
-    pub fn from_jwk_set(set: &JwkSet) -> Self {
-        Self::with_keys(KeySource::KeySet(Arc::new(
-            SigningConfiguration::from_jwk_set(set, None),
-        )))
-    }
-
-    fn with_keys(keys: KeySource) -> Self {
+impl Default for JwtBearerOptions {
+    fn default() -> Self {
         Self {
             scheme_name: JWT_BEARER_SCHEME.to_string(),
             issuer: None,
@@ -148,53 +119,47 @@ impl JwtBearerOptions {
             automatic_refresh_interval: DEFAULT_AUTOMATIC_REFRESH_INTERVAL,
             refresh_interval: DEFAULT_REFRESH_INTERVAL,
             events: JwtBearerEvents::default(),
-            keys,
+            keys: KeySource::None,
             http_client: None,
             clock: None,
         }
     }
+}
 
-    /// Creates options validating HS256 tokens signed with `secret` (at least
-    /// [`MIN_HS256_SECRET_BYTES`] bytes).
-    ///
-    /// Panics if `secret` is shorter than [`MIN_HS256_SECRET_BYTES`]; use
-    /// [`Self::try_with_hs256_secret`] for fallible construction.
-    pub fn with_hs256_secret(secret: impl AsRef<[u8]>) -> Self {
-        Self::try_with_hs256_secret(secret)
-            .expect("HS256 signing secret must be at least 32 bytes (256 bits)")
+impl JwtBearerOptions {
+    /// Discovers the issuer and its signing keys from
+    /// `{authority}/.well-known/openid-configuration` (ASP.NET Core's `Authority`).
+    pub fn with_authority(&mut self, authority: impl AsRef<str>) -> &mut Self {
+        self.with_metadata_address(metadata_address_for(authority.as_ref()))
     }
 
-    /// Creates options validating HS256 tokens signed with `secret`, returning an error if
-    /// `secret` is shorter than [`MIN_HS256_SECRET_BYTES`].
-    pub fn try_with_hs256_secret(secret: impl AsRef<[u8]>) -> Result<Self, &'static str> {
-        let secret = secret.as_ref();
-        if secret.len() < MIN_HS256_SECRET_BYTES {
-            return Err("HS256 signing secret must be at least 32 bytes (256 bits)");
-        }
-        Ok(Self::new(
-            DecodingKey::from_secret(secret),
-            Algorithm::HS256,
-        ))
-    }
-
-    pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
-        self.issuer = Some(issuer.into());
+    /// Discovers the issuer and its signing keys from the discovery document at
+    /// `metadata_address` (ASP.NET Core's `MetadataAddress`).
+    pub fn with_metadata_address(&mut self, metadata_address: impl Into<String>) -> &mut Self {
+        self.keys = KeySource::Metadata(metadata_address.into());
         self
     }
 
-    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
-        self.audience = Some(audience.into());
+    /// Validates tokens with the rotating key set at `jwks_uri`, without discovery. Set the
+    /// issuer with [`Self::with_issuer`].
+    pub fn with_jwks_uri(&mut self, jwks_uri: impl Into<String>) -> &mut Self {
+        self.keys = KeySource::Jwks(jwks_uri.into());
         self
     }
 
-    /// Turns audience validation on or off.
-    pub fn with_validate_audience(mut self, validate: bool) -> Self {
-        self.validate_audience = validate;
+    /// Validates tokens with a fixed key set. Symmetric (`oct`) and encryption keys are ignored.
+    pub fn with_jwk_set(&mut self, set: &JwkSet) -> &mut Self {
+        self.keys = KeySource::KeySet(Arc::new(SigningConfiguration::from_jwk_set(set, None)));
         self
     }
 
-    /// Uses one fixed key and algorithm instead of the current key source.
-    pub fn with_algorithm(mut self, algorithm: Algorithm, decoding_key: DecodingKey) -> Self {
+    /// Validates tokens with one fixed key and algorithm (for example an RS256 or ES256 public
+    /// key; ASP.NET Core's `IssuerSigningKey`).
+    pub fn with_signing_key(
+        &mut self,
+        decoding_key: DecodingKey,
+        algorithm: Algorithm,
+    ) -> &mut Self {
         self.keys = KeySource::Static {
             key: decoding_key,
             algorithm,
@@ -202,29 +167,66 @@ impl JwtBearerOptions {
         self
     }
 
+    /// Validates HS256 tokens signed with `secret`. A secret shorter than
+    /// [`MIN_HS256_SECRET_BYTES`] fails the build.
+    pub fn with_hs256_secret(&mut self, secret: impl AsRef<[u8]>) -> &mut Self {
+        let secret = secret.as_ref();
+        self.keys = if secret.len() < MIN_HS256_SECRET_BYTES {
+            KeySource::Invalid("JWT bearer HS256 secret must be at least 32 bytes (256 bits)")
+        } else {
+            KeySource::Static {
+                key: DecodingKey::from_secret(secret),
+                algorithm: Algorithm::HS256,
+            }
+        };
+        self
+    }
+
+    /// Names the scheme (default `"Bearer"`), for several JWT bearer schemes.
+    pub fn with_scheme_name(&mut self, name: impl Into<String>) -> &mut Self {
+        self.scheme_name = name.into();
+        self
+    }
+
+    pub fn with_issuer(&mut self, issuer: impl Into<String>) -> &mut Self {
+        self.issuer = Some(issuer.into());
+        self
+    }
+
+    pub fn with_audience(&mut self, audience: impl Into<String>) -> &mut Self {
+        self.audience = Some(audience.into());
+        self
+    }
+
+    /// Turns audience validation on or off.
+    pub fn with_validate_audience(&mut self, validate: bool) -> &mut Self {
+        self.validate_audience = validate;
+        self
+    }
+
     /// Restricts the algorithms accepted with key sets.
     pub fn with_valid_algorithms(
-        mut self,
+        &mut self,
         algorithms: impl IntoIterator<Item = Algorithm>,
-    ) -> Self {
+    ) -> &mut Self {
         self.valid_algorithms = algorithms.into_iter().collect();
         self
     }
 
     /// Stores the bearer token in the ticket (see [`Self::save_token`]).
-    pub fn with_save_token(mut self, save: bool) -> Self {
+    pub fn with_save_token(&mut self, save: bool) -> &mut Self {
         self.save_token = save;
         self
     }
 
     /// Allows `http` metadata addresses. Only for local development.
-    pub fn with_require_https_metadata(mut self, require: bool) -> Self {
+    pub fn with_require_https_metadata(&mut self, require: bool) -> &mut Self {
         self.require_https_metadata = require;
         self
     }
 
     /// Sets the scheduled and minimum key refresh intervals.
-    pub fn with_refresh_intervals(mut self, automatic: Duration, minimum: Duration) -> Self {
+    pub fn with_refresh_intervals(&mut self, automatic: Duration, minimum: Duration) -> &mut Self {
         self.automatic_refresh_interval = automatic;
         self.refresh_interval = minimum;
         self
@@ -232,14 +234,14 @@ impl JwtBearerOptions {
 
     /// Fetches metadata and keys with `client` instead of the `HttpClient` registered in DI (or
     /// a default one).
-    pub fn with_http_client(mut self, client: Arc<HttpClient>) -> Self {
+    pub fn with_http_client(&mut self, client: Arc<HttpClient>) -> &mut Self {
         self.http_client = Some(client);
         self
     }
 
     /// Replaces the clock used for key refresh scheduling (for tests). Token lifetimes are
     /// checked against the system clock.
-    pub fn with_clock<F>(mut self, clock: F) -> Self
+    pub fn with_clock<F>(&mut self, clock: F) -> &mut Self
     where
         F: Fn() -> SystemTime + Send + Sync + 'static,
     {
@@ -248,19 +250,34 @@ impl JwtBearerOptions {
     }
 
     /// Configures [`JwtBearerEvents`].
-    pub fn with_events(mut self, configure: impl FnOnce(&mut JwtBearerEvents)) -> Self {
+    pub fn with_events(&mut self, configure: impl FnOnce(&mut JwtBearerEvents)) -> &mut Self {
         configure(&mut self.events);
         self
     }
 
     fn uses_key_set(&self) -> bool {
-        !matches!(self.keys, KeySource::Static { .. })
+        matches!(
+            self.keys,
+            KeySource::KeySet(_) | KeySource::Metadata(_) | KeySource::Jwks(_)
+        )
     }
 
     /// Checks the options. `add_jwt_bearer` runs this when the application is built.
     pub fn validate(&self) -> Result<(), String> {
         if self.scheme_name.trim().is_empty() {
             return Err("JWT bearer scheme name must not be empty".to_string());
+        }
+        match &self.keys {
+            KeySource::None => {
+                return Err(
+                    "JWT bearer needs a signing key source: call with_authority(...), \
+                     with_metadata_address(...), with_jwks_uri(...), with_jwk_set(...), \
+                     with_signing_key(...), or with_hs256_secret(...)"
+                        .to_string(),
+                );
+            }
+            KeySource::Invalid(error) => return Err((*error).to_string()),
+            _ => {}
         }
         if self.refresh_interval > self.automatic_refresh_interval {
             return Err(
@@ -694,6 +711,9 @@ impl JwtBearerHandler {
                 algorithm: *algorithm,
             },
             KeySource::KeySet(set) => Keys::KeySet(Arc::clone(set)),
+            KeySource::None | KeySource::Invalid(_) => {
+                unreachable!("validate() rejects options without a usable key source")
+            }
             KeySource::Metadata(address) => {
                 let client = Self::client(&options, client);
                 Self::remote(

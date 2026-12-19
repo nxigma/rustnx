@@ -55,14 +55,14 @@ async fn facade_auth_protects_routes_with_web() {
     use http_body_util::Empty;
     use rustnx::auth::{
         AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt,
-        ClaimsPrincipal, JwtBearerOptions,
+        ClaimsPrincipal,
     };
     use rustnx::web::{Results, WebApplication};
 
     let mut builder = WebApplication::builder();
-    builder.services().add_authentication().add_jwt_bearer(
-        JwtBearerOptions::try_with_hs256_secret("facade-auth-secret-at-least-32-bytes!!").unwrap(),
-    );
+    builder.services().add_authentication().add_jwt_bearer(|o| {
+        o.with_hs256_secret("facade-auth-secret-at-least-32-bytes!!");
+    });
     builder.services().add_authorization();
 
     let mut app = builder.build();

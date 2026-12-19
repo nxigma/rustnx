@@ -7,7 +7,7 @@
 ```rust
 use rustnx::auth::{
     AuthRouteGroupExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt,
-    AuthWebApplicationExt, FromUser, JwtBearerOptions,
+    AuthWebApplicationExt, FromUser,
 };
 use rustnx::web::{Results, WebApplication};
 
@@ -15,9 +15,9 @@ let mut builder = WebApplication::builder();
 builder
     .services()
     .add_authentication()
-    .add_jwt_bearer(JwtBearerOptions::with_hs256_secret(
-        b"replace-with-a-32-byte-or-longer-secret",
-    ));
+    .add_jwt_bearer(|o| {
+        o.with_hs256_secret(b"replace-with-a-32-byte-or-longer-secret");
+    });
 builder
     .services()
     .add_authorization()
@@ -41,9 +41,10 @@ app.map_get("/me", |FromUser(user): FromUser| async move {
 - Endpoints configured with authorization metadata validate at startup (`WebApplication::start_host` / `validate`) and fail closed at request time if `use_authorization()` was not registered.
 - Use `set_fallback_policy(...)` on `add_authorization()` to protect all unmarked routes by default while opting out public routes with `.allow_anonymous()`.
 - Unauthenticated requests to protected routes return `401 Unauthorized` (Problem Details + `WWW-Authenticate` header). Authenticated requests failing policy or role checks return `403 Forbidden`.
-- `JwtBearerOptions::with_hs256_secret` / `try_with_hs256_secret` enforce a minimum secret length of 32 bytes (`MIN_HS256_SECRET_BYTES`), enable `validate_exp` and `validate_nbf` by default, and parse the `Authorization` scheme case-insensitively.
-- `JwtBearerOptions::new(decoding_key, algorithm)` validates tokens signed with a supplied public/PEM key (for example `RS256` or `ES256`); `with_issuer` / `with_audience` narrow validation.
-- When validating API keys in `ApiKeyOptions::new`, compare secrets using `constant_time_eq` (or fixed-length cryptographic digests) rather than `==`.
+- Schemes are configured with a closure on their options, like ASP.NET Core's `AddJwtBearer(options => ...)`: `add_jwt_bearer(|o| ...)`, `add_api_key(|o| ...)`, `add_cookie_authentication(|o| ...)`, `add_openid_connect(|o| ...)`. Missing required settings (a JWT key source, an API key validator) or invalid values fail at `build()` with a message naming the setting.
+- `with_hs256_secret` requires at least 32 bytes (`MIN_HS256_SECRET_BYTES`); JWT validation checks `exp` and `nbf` by default and parses the `Authorization` scheme case-insensitively.
+- `with_signing_key(decoding_key, algorithm)` validates tokens signed with a supplied public/PEM key (for example `RS256` or `ES256`); `with_issuer` / `with_audience` narrow validation.
+- API keys: `add_api_key(|o| { o.with_validator(|key| async move { ... }).with_header("X-Api-Key"); })`. Compare secrets using `constant_time_eq` (or fixed-length cryptographic digests) rather than `==`.
 
 ## Authentication Lifecycle
 
@@ -70,24 +71,26 @@ The authentication core follows ASP.NET Core's `IAuthenticationService`:
 
 ## JWT Bearer
 
-`add_jwt_bearer(options)` validates `Authorization: Bearer <token>`. Choose where the signing keys come from:
+`add_jwt_bearer(|o| ...)` (ASP.NET Core `AddJwtBearer(options => ...)`) validates `Authorization: Bearer <token>`. Choose where the signing keys come from; without one the build fails, and the last call wins:
 
-| Constructor | Keys |
+| Method | Keys |
 |---|---|
-| `JwtBearerOptions::from_authority("https://login.example.com/tenant")` | OpenID Connect discovery at `{authority}/.well-known/openid-configuration`; issuer and rotating key set fetched and cached |
-| `from_metadata_address(url)` | Same, with an explicit discovery URL |
-| `from_jwks_uri(url)` | A rotating key set without discovery (set `with_issuer`) |
-| `from_jwk_set(&set)` | A fixed JSON Web Key Set |
-| `new(decoding_key, algorithm)` / `with_hs256_secret(secret)` | One fixed key |
+| `with_authority("https://login.example.com/tenant")` | OpenID Connect discovery at `{authority}/.well-known/openid-configuration`; issuer and rotating key set fetched and cached (ASP.NET Core `Authority`) |
+| `with_metadata_address(url)` | Same, with an explicit discovery URL (`MetadataAddress`) |
+| `with_jwks_uri(url)` | A rotating key set without discovery (set `with_issuer`) |
+| `with_jwk_set(&set)` | A fixed JSON Web Key Set |
+| `with_signing_key(decoding_key, algorithm)` / `with_hs256_secret(secret)` | One fixed key (`IssuerSigningKey`) |
 
 ```rust
 builder.services().add_http_client(|_| {}); // optional: discovery uses it (timeouts, resilience)
-builder.services().add_authentication().add_jwt_bearer(
-    JwtBearerOptions::from_authority("https://login.example.com/tenant")
+builder.services().add_authentication().add_jwt_bearer(|o| {
+    o.with_authority("https://login.example.com/tenant")
         .with_audience("api://orders")
-        .with_save_token(true),
-);
+        .with_save_token(true);
+});
 ```
+
+A second JWT scheme gets its own name: `add_jwt_bearer(|o| { o.with_scheme_name("Internal").with_hs256_secret(secret); })`.
 
 - **Validation.** `exp` and `nbf` (with `leeway_secs`), `iss` (the configured issuer, or the discovery document's `issuer`), and `aud`. When an issuer or audience is configured, tokens without that claim are rejected. Key sets require an audience; turn it off with `with_validate_audience(false)` only if every token from the issuer is meant for your API.
 - **Algorithms.** Key sets accept only asymmetric algorithms (`RS*`, `PS*`, `ES256`, `ES384`, `EdDSA`; narrow them with `with_valid_algorithms`). A token's `alg` must be allowed and match the key type, so a published public key can never be used as an HMAC secret. Symmetric (`oct`) and encryption (`use: enc`) keys in a key set are ignored; `alg: none` is rejected.
@@ -99,7 +102,7 @@ builder.services().add_authentication().add_jwt_bearer(
 ### Events
 
 ```rust
-JwtBearerOptions::from_authority(authority)
+o.with_authority(authority)
     .with_audience("api")
     .with_events(|events| {
         events
@@ -126,7 +129,7 @@ JwtBearerOptions::from_authority(authority)
                 ctx.error_description = None; // or ctx.handle_response(custom)
                 ctx
             });
-    })
+    });
 ```
 
 `JwtTokenValidatedContext` exposes the principal, properties, and raw token; `JwtAuthenticationFailedContext::error` is a `JwtBearerError`; `JwtChallengeContext` exposes `error`, `error_description`, and `authentication_failure`.
