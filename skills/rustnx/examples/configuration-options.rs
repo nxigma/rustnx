@@ -1,4 +1,4 @@
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::hosting::{
     EnvironmentVariablesConfigurationProvider, MemoryConfigurationProvider, Options,
     OptionsServiceCollectionExt,

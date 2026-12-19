@@ -7,7 +7,7 @@
 Application and domain errors can be wrapped via `WebError::custom(err)` and handled by a FIFO chain of `ExceptionHandler` implementations:
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::web::{
     ExceptionHandler, ExceptionHandlerFuture, ProblemDetails, RequestContext, Results,
     WebApplication, WebError, WebResponse,

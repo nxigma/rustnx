@@ -24,14 +24,12 @@ This skill is the entry point. Read the linked reference or example for the task
 
 ```toml
 [dependencies]
-http = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
-use http::StatusCode;
-use rustnx::web::{FromRoute, Results, WebApplication};
+use rustnx::web::{FromRoute, Results, StatusCode, WebApplication};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

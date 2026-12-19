@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -29,6 +28,13 @@ use tracing::Instrument;
 
 #[cfg(feature = "tls")]
 use hyper_rustls::HttpsConnector;
+
+/// [`http`](https://docs.rs/http) types used to build requests and read responses, so callers
+/// do not need their own `http` dependency. They are the same types as `rustnx_web`'s
+/// re-exports.
+pub use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, header,
+};
 
 /// Buffered outbound request body.
 pub type HttpRequest = Request<Bytes>;

@@ -8,14 +8,13 @@ Add `rustnx` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-http = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use serde::{Deserialize, Serialize};
 use rustnx::web::{
     FromBody, FromRoute, FromServices, Results, WebApplication, WebResponse, WebResult,

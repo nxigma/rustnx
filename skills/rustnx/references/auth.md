@@ -38,7 +38,7 @@ HS256 secrets must be at least 32 bytes (`MIN_HS256_SECRET_BYTES`); a shorter on
 ## Protecting Endpoints and Groups
 
 ```rust
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::auth::{AuthRouteGroupExt, AuthRouteHandlerBuilderExt, FromUser};
 use rustnx::web::Results;
 

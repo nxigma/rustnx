@@ -1,4 +1,4 @@
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::auth::{
     AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt, FromUser,
 };

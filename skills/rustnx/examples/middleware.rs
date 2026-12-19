@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use http::StatusCode;
+use rustnx::web::StatusCode;
 use rustnx::web::{
     MiddlewareService, Next, RequestContext, Results, WebApplication, router::BoxFuture,
 };

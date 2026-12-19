@@ -1,5 +1,4 @@
-use http::StatusCode;
-use rustnx::web::{FromBody, FromHeader, FromQuery, FromRoute, Results, WebApplication};
+use rustnx::web::{FromBody, FromHeader, FromQuery, FromRoute, Results, StatusCode, WebApplication};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]

@@ -79,4 +79,10 @@ pub use rate_limit::{
 pub use response::{IntoResponse, Json, Results, WebBody, WebResponse};
 pub use router::{EndpointInfo, EndpointInvoker, Handler, RouteId, RouteMatch, Router};
 pub use rustnx_hosting::CancellationToken;
+
+/// The [`http`](https://docs.rs/http) crate RustNX is built on, so applications do not need their
+/// own (possibly mismatched) `http` dependency: `rustnx::web::http::{Method, Uri, header, ...}`.
+pub use http;
+/// Common [`http`] types, re-exported for handlers and middleware.
+pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 pub use sse::{BoxSseStream, IntoSseEvent, IntoSseStream, SseEvent, SseResponse};

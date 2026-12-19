@@ -30,7 +30,7 @@ app.use_authentication();
 app.use_authorization();
 
 app.map_get("/me", |FromUser(user): FromUser| async move {
-    Results::text(http::StatusCode::OK, user.subject().unwrap_or("anon"))
+    Results::text(rustnx::web::StatusCode::OK, user.subject().unwrap_or("anon"))
 })?
 .require_authorization();
 ```
