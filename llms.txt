@@ -1,6 +1,6 @@
 # RustNX
 
-> RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, JWT/API-key authentication, a built-in HTTP client with resilience pipelines, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
+> RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, cookie/JWT/API-key authentication, a built-in HTTP client with resilience pipelines, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
 
 RustNX v0.10.0 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
 
@@ -44,7 +44,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 
 ## Auth, Data & Operations
 
-- [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, JWT Bearer, API keys, policies, roles, fallback policies.
+- [Authentication & Authorization](docs/auth.md): `ClaimsPrincipal`, `FromUser`, cookie authentication, JWT Bearer, API keys, authentication lifecycle (sign-in/out, challenge/forbid), policies, roles, fallback policies.
 - [Data Protection](docs/data-protection.md): AEAD payload protection, purpose chains, key rotation/revocation, and key stores.
 - [Data Access](docs/data.md): `DbContext`, `DbSet`, change tracking, transactions/savepoints, unit of work, migrations, health checks.
 - [OpenAPI 3.1](docs/openapi.md): `api_*` introspection, `$ref` components, strict mode, Scalar UI, spec export.
@@ -68,7 +68,7 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 - [`rustnx`](crates/rustnx): Facade crate with feature-gated re-exports and `prelude`.
 - [`rustnx-hosting`](crates/hosting): DI container, configuration, options, host lifecycle.
 - [`rustnx-web`](crates/web): HTTP server, routing, extractors, middleware, Problem Details.
-- [`rustnx-auth`](crates/auth): JWT Bearer, API keys, policy/role authorization.
+- [`rustnx-auth`](crates/auth): cookie authentication, JWT Bearer, API keys, policy/role authorization.
 - [`rustnx-data`](crates/data): `DbContext`, `DbSet`, change tracking, transactions, migrations.
 - [`rustnx-data-build`](crates/data-build): Compile-time migration discovery and codegen for `build.rs`.
 - [`rustnx-openapi`](crates/openapi): OpenAPI 3.1 document generation, components, export, Scalar UI.

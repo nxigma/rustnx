@@ -1,5 +1,7 @@
 pub mod api_key;
 pub mod claims;
+pub mod context;
+pub mod cookie;
 pub mod jwt;
 pub mod middleware;
 pub mod policy;
@@ -8,6 +10,13 @@ pub mod ticket;
 
 pub use api_key::{API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, constant_time_eq};
 pub use claims::{AuthContextExt, Claim, ClaimsPrincipal, FromUser};
+pub use context::AuthenticationContextExt;
+pub use cookie::{
+    COOKIE_AUTHENTICATION_SCHEME, CookieAuthenticationEvents, CookieAuthenticationHandler,
+    CookieAuthenticationOptions, CookieSigningInContext, CookieValidatePrincipalContext,
+    DEFAULT_CHUNK_SIZE, DEFAULT_COOKIE_NAME, DEFAULT_EXPIRE_TIME_SPAN, DEFAULT_LOGOUT_PATH,
+    EventFuture, MAX_COOKIE_SIZE,
+};
 pub use jwt::{
     JWT_BEARER_SCHEME, JwtBearerHandler, JwtBearerOptions, MIN_HS256_SECRET_BYTES,
     issue_hs256_token,
@@ -23,6 +32,6 @@ pub use policy::{
 pub use scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
     AuthenticationService, DEFAULT_ACCESS_DENIED_PATH, DEFAULT_LOGIN_PATH,
-    DEFAULT_RETURN_URL_PARAMETER, HandleRequestFuture,
+    DEFAULT_RETURN_URL_PARAMETER, HandleRequestFuture, is_local_url,
 };
 pub use ticket::{AuthenticationParameters, AuthenticationProperties, AuthenticationTicket};

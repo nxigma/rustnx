@@ -761,6 +761,18 @@ fn browser_redirect_response(
     path: &str,
     parameter: &str,
 ) -> WebResponse {
+    let location = redirect_location(context, properties, path, parameter);
+    redirect_response(StatusCode::FOUND, &location, path)
+}
+
+/// `path?parameter=<escaped return URL>`. The return URL is the properties' redirect URI, or
+/// the current request's path and query.
+pub(crate) fn redirect_location(
+    context: &RequestContext,
+    properties: &AuthenticationProperties,
+    path: &str,
+    parameter: &str,
+) -> String {
     let return_url = properties
         .redirect_uri
         .as_deref()
@@ -778,13 +790,31 @@ fn browser_redirect_response(
     location.push_str(parameter);
     location.push('=');
     escape_data_string(&mut location, return_url);
+    location
+}
 
-    let location = HeaderValue::try_from(location)
-        .or_else(|_| HeaderValue::from_str(path))
+/// A response with `status` and `Location: location` (falling back to `fallback`, then the
+/// default login path, if `location` is not a valid header value).
+pub(crate) fn redirect_response(status: StatusCode, location: &str, fallback: &str) -> WebResponse {
+    let location = HeaderValue::from_str(location)
+        .or_else(|_| HeaderValue::from_str(fallback))
         .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_LOGIN_PATH));
-    let mut response = Results::status(StatusCode::FOUND);
+    let mut response = Results::status(status);
     response.headers_mut().insert(header::LOCATION, location);
     response
+}
+
+/// Whether `url` is a local, host-relative URL that is safe to redirect to (ASP.NET Core's
+/// `IsLocalUrl`): it starts with a single `/`, not `//` or `/\`, and has no control characters.
+/// Absolute URLs such as `https://evil.example` are rejected.
+pub fn is_local_url(url: &str) -> bool {
+    let bytes = url.as_bytes();
+    match bytes {
+        [b'/'] => true,
+        [b'/', b'/' | b'\\', ..] => false,
+        [b'/', rest @ ..] => !rest.iter().any(u8::is_ascii_control),
+        _ => false,
+    }
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters (.NET `Uri.EscapeDataString`).
