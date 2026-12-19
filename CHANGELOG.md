@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-20
+
 ### Added
 
 - **`http` re-exports (`rustnx-web`, `rustnx-http`, `rustnx`)**: the `http` types RustNX's API already uses are re-exported, so applications no longer need their own `http` dependency (which also rules out mismatched `http` versions). `rustnx::web` re-exports the crate as `rustnx::web::http` plus `StatusCode`, `Method`, `HeaderMap`, `HeaderName`, `HeaderValue`, `Uri`, and the `header` constants; `rustnx::http` (the client) re-exports the same types plus `Request` and `Response`; `rustnx::prelude` includes `StatusCode`. Docs and skill examples now use `rustnx::web::StatusCode` and drop `http = "1"`.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.12.1`. Additive release; no benchmark (the request path is unchanged).
 
 ## [0.12.0] - 2026-12-20
 
