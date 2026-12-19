@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use sea_query::{Expr, Order, Query, SelectStatement};
+use sea_query::{Expr, OnConflict, Order, Query, SelectStatement, SimpleExpr};
 use sqlx::Row;
 
 use crate::column::{Column, ColumnExpr};
@@ -60,6 +60,8 @@ impl<E: Entity> DbSet<E> {
             select,
             tracking: self.default_tracking,
             validation_error: None,
+            filters: Vec::new(),
+            unsupported_for_bulk: None,
             _marker: PhantomData,
         }
     }
@@ -96,6 +98,26 @@ impl<E: Entity> DbSet<E> {
     /// Counts all entities in this set.
     pub async fn count(&self) -> Result<i64> {
         self.query().count().await
+    }
+
+    /// Inserts `entity`, or updates every non-key column when a row with the same primary
+    /// key exists (`ON CONFLICT ... DO UPDATE` on SQLite and PostgreSQL, `ON DUPLICATE KEY
+    /// UPDATE` on MySQL). Returns the number of rows affected as reported by the database.
+    ///
+    /// Runs immediately, inside the active transaction if one is open, and does not touch
+    /// the change tracker.
+    pub async fn upsert(&self, entity: &E) -> Result<u64> {
+        self.upsert_many(std::slice::from_ref(entity)).await
+    }
+
+    /// Upserts several entities in one statement; see [`DbSet::upsert`].
+    pub async fn upsert_many(&self, entities: &[E]) -> Result<u64> {
+        if entities.is_empty() {
+            return Ok(0);
+        }
+        let stmt = upsert_statement(entities)?;
+        let (sql, values) = self.context.inner.pool.backend().build_insert(&stmt);
+        self.context.execute_bound(&sql, values).await
     }
 
     /// Marks an entity as `Added` in the change tracker.
@@ -148,12 +170,58 @@ fn apply_key_filter<E: Entity>(mut query: DbQuery<E>, key: &E::Key) -> DbQuery<E
     query
 }
 
+fn upsert_statement<E: Entity>(entities: &[E]) -> Result<sea_query::InsertStatement> {
+    let key_columns = E::key_columns();
+    let update_columns: Vec<_> = E::columns()
+        .iter()
+        .filter(|column| !key_columns.contains(column))
+        .map(|column| col(column))
+        .collect();
+    let mut on_conflict = OnConflict::columns(key_columns.iter().map(|column| col(column)));
+    if update_columns.is_empty() {
+        on_conflict.do_nothing();
+    } else {
+        on_conflict.update_columns(update_columns);
+    }
+
+    let mut stmt = Query::insert();
+    stmt.into_table(col(E::TABLE_NAME))
+        .columns(E::columns().iter().map(|column| col(column)));
+    for entity in entities {
+        stmt.values(entity.to_values().into_iter().map(SimpleExpr::from))
+            .map_err(|err| DataError::InvalidEntity(err.to_string()))?;
+    }
+    stmt.on_conflict(on_conflict);
+    Ok(stmt)
+}
+
+/// Column assignments for [`DbQuery::execute_update`] (EF Core `SetProperty`).
+pub struct UpdateSetters<E: Entity> {
+    assignments: Vec<(&'static str, sea_query::Value)>,
+    _marker: PhantomData<fn() -> E>,
+}
+
+impl<E: Entity> UpdateSetters<E> {
+    /// Sets `column` to `value` for every matching row.
+    pub fn set<T>(&mut self, column: Column<E, T>, value: impl Into<T>) -> &mut Self
+    where
+        T: Into<sea_query::Value>,
+    {
+        self.assignments.push((column.name(), value.into().into()));
+        self
+    }
+}
+
 /// Fluent LINQ-like query builder over a [`DbSet`].
 pub struct DbQuery<E: Entity> {
     context: DbContext,
     select: SelectStatement,
     tracking: bool,
     validation_error: Option<String>,
+    /// `WHERE` predicates, kept for set-based `execute_update` / `execute_delete`.
+    filters: Vec<SimpleExpr>,
+    /// The first clause set-based operations cannot honor (`skip`, `take`, `group_by`, ...).
+    unsupported_for_bulk: Option<&'static str>,
     _marker: PhantomData<fn() -> E>,
 }
 
@@ -164,6 +232,8 @@ impl<E: Entity> Clone for DbQuery<E> {
             select: self.select.clone(),
             tracking: self.tracking,
             validation_error: self.validation_error.clone(),
+            filters: self.filters.clone(),
+            unsupported_for_bulk: self.unsupported_for_bulk,
             _marker: PhantomData,
         }
     }
@@ -218,7 +288,9 @@ fn push_try_order<E: Entity>(
 impl<E: Entity> DbQuery<E> {
     /// Adds a typed `WHERE` predicate (combined with `AND`).
     pub fn filter(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
-        self.select.and_where(expr.into().into_simple_expr());
+        let expr = expr.into().into_simple_expr();
+        self.filters.push(expr.clone());
+        self.select.and_where(expr);
         self
     }
 
@@ -274,6 +346,7 @@ impl<E: Entity> DbQuery<E> {
 
     /// Adds a typed `GROUP BY` column.
     pub fn group_by<T>(mut self, column: Column<E, T>) -> Self {
+        self.unsupported_for_bulk.get_or_insert("group_by");
         let name = column.name();
         if validate_mapped_column::<E>(name).is_ok() {
             self.select.group_by_col(col(name));
@@ -285,6 +358,7 @@ impl<E: Entity> DbQuery<E> {
 
     /// Adds a typed `HAVING` predicate (combined with `AND`).
     pub fn having(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
+        self.unsupported_for_bulk.get_or_insert("having");
         self.select.and_having(expr.into().into_simple_expr());
         self
     }
@@ -307,12 +381,14 @@ impl<E: Entity> DbQuery<E> {
 
     /// Sets `OFFSET`.
     pub fn skip(mut self, offset: u64) -> Self {
+        self.unsupported_for_bulk.get_or_insert("skip");
         self.select.offset(offset);
         self
     }
 
     /// Sets `LIMIT`.
     pub fn take(mut self, limit: u64) -> Self {
+        self.unsupported_for_bulk.get_or_insert("take");
         self.select.limit(limit);
         self
     }
@@ -440,6 +516,72 @@ impl<E: Entity> DbQuery<E> {
             Ok(entity)
         });
         ValidatedStream::new(self.validation_error, stream)
+    }
+
+    /// Deletes every row matching the query's filters in one `DELETE` statement, without
+    /// loading entities (EF Core `ExecuteDelete`). Returns the number of rows deleted.
+    ///
+    /// Runs immediately, inside the active transaction if one is open. Tracked entities are
+    /// not updated. Only `filter` is honored: `skip`, `take`, `group_by`, and `having` are
+    /// rejected with [`DataError::InvalidEntity`].
+    pub async fn execute_delete(self) -> Result<u64> {
+        self.check_bulk("execute_delete")?;
+        let mut stmt = Query::delete();
+        stmt.from_table(col(E::TABLE_NAME));
+        for filter in self.filters {
+            stmt.and_where(filter);
+        }
+        let (sql, values) = self.context.inner.pool.backend().build_delete(&stmt);
+        self.context.execute_bound(&sql, values).await
+    }
+
+    /// Updates every row matching the query's filters in one `UPDATE` statement, without
+    /// loading entities (EF Core `ExecuteUpdate`). Returns the number of rows updated.
+    ///
+    /// ```ignore
+    /// let archived = db.orders.query()
+    ///     .filter(Order::STATUS.eq("cancelled"))
+    ///     .execute_update(|s| {
+    ///         s.set(Order::STATUS, "archived").set(Order::NOTE, None::<String>);
+    ///     })
+    ///     .await?;
+    /// ```
+    ///
+    /// The same rules as [`DbQuery::execute_delete`] apply; at least one `set` is required.
+    pub async fn execute_update(self, setters: impl FnOnce(&mut UpdateSetters<E>)) -> Result<u64> {
+        self.check_bulk("execute_update")?;
+        let mut builder = UpdateSetters {
+            assignments: Vec::new(),
+            _marker: PhantomData,
+        };
+        setters(&mut builder);
+        if builder.assignments.is_empty() {
+            return Err(DataError::InvalidEntity(
+                "execute_update needs at least one set() assignment".to_string(),
+            ));
+        }
+        let mut stmt = Query::update();
+        stmt.table(col(E::TABLE_NAME));
+        for (column, value) in builder.assignments {
+            stmt.value(col(column), value);
+        }
+        for filter in self.filters {
+            stmt.and_where(filter);
+        }
+        let (sql, values) = self.context.inner.pool.backend().build_update(&stmt);
+        self.context.execute_bound(&sql, values).await
+    }
+
+    fn check_bulk(&self, operation: &str) -> Result<()> {
+        if let Some(err) = &self.validation_error {
+            return Err(DataError::InvalidEntity(err.clone()));
+        }
+        if let Some(clause) = self.unsupported_for_bulk {
+            return Err(DataError::InvalidEntity(format!(
+                "{operation} supports filter() only; remove {clause}()"
+            )));
+        }
+        Ok(())
     }
 
     /// Returns the SQL this query sends to the database (EF Core `ToQueryString`), with
@@ -652,5 +794,72 @@ impl<T> Stream for ValidatedStream<T> {
             Some(inner) => Pin::new(inner).poll_next(cx),
             None => Poll::Ready(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::any::AnyRow;
+
+    use super::*;
+    use crate::backend::DbBackend;
+
+    #[derive(Clone)]
+    struct Item {
+        id: i64,
+        name: String,
+    }
+
+    impl Entity for Item {
+        type Key = i64;
+        const TABLE_NAME: &'static str = "items";
+        const KEY_COLUMN: &'static str = "id";
+
+        fn key(&self) -> i64 {
+            self.id
+        }
+
+        fn key_value(key: &i64) -> sea_query::Value {
+            (*key).into()
+        }
+
+        fn columns() -> &'static [&'static str] {
+            &["id", "name"]
+        }
+
+        fn to_values(&self) -> Vec<sea_query::Value> {
+            vec![self.id.into(), self.name.clone().into()]
+        }
+
+        fn from_row(_row: &AnyRow) -> Result<Self> {
+            unreachable!("not decoded in these tests")
+        }
+    }
+
+    #[test]
+    fn upsert_renders_per_backend() {
+        let items = [
+            Item {
+                id: 1,
+                name: "a".to_string(),
+            },
+            Item {
+                id: 2,
+                name: "b".to_string(),
+            },
+        ];
+        let stmt = upsert_statement(&items).unwrap();
+        assert_eq!(
+            DbBackend::Sqlite.build_insert(&stmt).0,
+            r#"INSERT INTO "items" ("id", "name") VALUES (?, ?), (?, ?) ON CONFLICT ("id") DO UPDATE SET "name" = "excluded"."name""#
+        );
+        assert_eq!(
+            DbBackend::Postgres.build_insert(&stmt).0,
+            r#"INSERT INTO "items" ("id", "name") VALUES ($1, $2), ($3, $4) ON CONFLICT ("id") DO UPDATE SET "name" = "excluded"."name""#
+        );
+        assert_eq!(
+            DbBackend::Mysql.build_insert(&stmt).0,
+            "INSERT INTO `items` (`id`, `name`) VALUES (?, ?), (?, ?) ON DUPLICATE KEY UPDATE `name` = VALUES(`name`)"
+        );
     }
 }

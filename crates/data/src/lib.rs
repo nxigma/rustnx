@@ -35,7 +35,7 @@ pub use model_builder::{
     OnModelCreating, PropertyBuilder, RelationBuilder, cached_model, cached_model_for,
 };
 pub use projection::{FromRow, Projection, SelectExpression};
-pub use query::{DbQuery, DbSelectQuery, DbSet};
+pub use query::{DbQuery, DbSelectQuery, DbSet, UpdateSetters};
 pub use rustnx_data_macros::{DbContext, Entity, FromRow};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;

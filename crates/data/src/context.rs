@@ -329,6 +329,29 @@ impl DbContext {
         self.inner.pool.execute_raw(sql).await
     }
 
+    fn accept_tracked_changes(&self) {
+        self.inner
+            .tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .accept_all_changes();
+    }
+
+    /// Executes a bound statement on the active transaction, or the pool when none is open.
+    pub(crate) async fn execute_bound(&self, sql: &str, values: SeaValues) -> Result<u64> {
+        let mut guard = self.inner.active_tx.lock().await;
+        if let Some(active) = guard.as_mut() {
+            ensure_not_poisoned(active)?;
+            let res = bind_any_query(sql, values).execute(&mut *active.tx).await?;
+            return Ok(res.rows_affected());
+        }
+        drop(guard);
+        let res = bind_any_query(sql, values)
+            .execute(self.inner.pool.inner())
+            .await?;
+        Ok(res.rows_affected())
+    }
+
     /// Opens an explicit database transaction on this [`DbContext`] (EF Core-style).
     ///
     /// Returns [`DataError::Transaction`] if a transaction is already active; use
@@ -370,6 +393,8 @@ impl DbContext {
         if let Some(active) = active_guard.as_mut() {
             ensure_not_poisoned(active)?;
             if statements.is_empty() {
+                // Entries marked modified without changes still become `Unchanged`.
+                self.accept_tracked_changes();
                 return Ok(0);
             }
 
@@ -435,6 +460,7 @@ impl DbContext {
         drop(active_guard);
 
         if statements.is_empty() {
+            self.accept_tracked_changes();
             return Ok(0);
         }
 
