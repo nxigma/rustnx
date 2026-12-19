@@ -6,6 +6,7 @@ pub mod cookie;
 pub mod jwks;
 pub mod jwt;
 pub mod middleware;
+pub mod oauth;
 pub mod oidc;
 pub mod policy;
 pub mod remote;
@@ -37,6 +38,11 @@ pub use jwt::{
 pub use middleware::{
     AuthServiceCollectionExt, AuthWebApplicationExt, AuthenticationBuilder, AuthorizationBuilder,
 };
+pub use oauth::{
+    ClaimActions, GITHUB_SCHEME, GOOGLE_SCHEME, MICROSOFT_ACCOUNT_SCHEME, OAUTH_SCHEME,
+    OAuthCreatingTicketContext, OAuthEvents, OAuthHandler, OAuthOptions, OAuthRedirectContext,
+    OAuthTokens,
+};
 pub use oidc::{
     ClientAssertionKey, ClientAuthenticationMethod, DEFAULT_CALLBACK_PATH,
     DEFAULT_REMOTE_AUTHENTICATION_TIMEOUT, DEFAULT_SIGNED_OUT_CALLBACK_PATH,
@@ -49,7 +55,7 @@ pub use policy::{
     AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationService, AuthorizeRule,
     endpoint_authorize_rule,
 };
-pub use remote::CORRELATION_COOKIE_PREFIX;
+pub use remote::{CORRELATION_COOKIE_PREFIX, RemoteRedirectContext};
 pub use scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,
     AuthenticationService, DEFAULT_ACCESS_DENIED_PATH, DEFAULT_LOGIN_PATH,

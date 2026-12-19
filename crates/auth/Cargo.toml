@@ -1,6 +1,6 @@
 [package]
 name = "rustnx-auth"
-description = "Authentication and policy-based authorization (ClaimsPrincipal, cookies, JWT Bearer with JWKS discovery, OpenID Connect, API Key) for RustNX"
+description = "Authentication and policy-based authorization (ClaimsPrincipal, cookies, JWT Bearer with JWKS discovery, OpenID Connect, OAuth, API Key) for RustNX"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

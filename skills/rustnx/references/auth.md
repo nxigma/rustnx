@@ -160,6 +160,24 @@ builder.services().add_authentication()
 - Log out with `sign_out_with_scheme("Cookies")` then return `sign_out_with_scheme("OpenIdConnect")` (needs `save_tokens` for `id_token_hint`).
 - Use `FormPost` only over HTTPS (correlation cookie is `SameSite=None; Secure`).
 
+## Sign In With Google, Microsoft, GitHub, Or Any OAuth Provider
+
+```rust
+builder.services().add_data_protection(|_| {})?;
+builder.services().add_authentication()
+    .add_cookie_authentication(|_| {})
+    .add_google(|o| { o.with_client_id(id).with_client_secret(secret); })
+    .add_microsoft_account(|o| { o.with_client_id(id).with_client_secret(secret); })
+    .add_github(|o| { o.with_client_id(id).with_client_secret(secret); })
+    .set_default_scheme("Cookies");
+// start sign-in: ctx.challenge_with_scheme("Google", &AuthenticationProperties::new().with_redirect_uri("/"))
+```
+
+- Callbacks are `/signin-google`, `/signin-microsoft`, `/signin-github`; register them at the provider.
+- Other providers: `add_oauth(|o| ...)` with endpoints, `with_callback_path`, and `with_claim_actions(|a| { a.map_json_key("sub", "id"); })`.
+- Prefer `add_openid_connect` when the provider supports OpenID Connect and you need a verified ID token.
+- Sign-out is local only (`sign_out_with_scheme("Cookies")`).
+
 ## CSRF With Cookies
 
 ```rust

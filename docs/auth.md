@@ -194,6 +194,65 @@ app.map_post("/logout", |ctx: RequestContext| async move {
 - **Events.** `on_redirect_to_identity_provider` (add `prompt`, `login_hint`, `acr_values` with `set_parameter`, or answer API calls with `401` via `handle_response`), `on_redirect_to_identity_provider_for_sign_out`, `on_token_validated` (edit the principal or `fail(...)` to refuse a user), and `on_remote_failure`.
 - **Validation at build.** `client_id`, an `authority` or `metadata_address`, the `openid` scope, local callback paths, a `DataProtectionProvider`, and `https` metadata (unless `with_require_https_metadata(false)` for development) are required. A public client without `client_secret` must keep PKCE on.
 
+## OAuth And Social Sign-In
+
+For providers that are not OpenID Connect, or when you only need their API's user profile, use the OAuth 2.0 handler (ASP.NET Core `AddOAuth`) or a preset: `add_google` (`AddGoogle`), `add_microsoft_account` (`AddMicrosoftAccount`), and `add_github` (the `AddGitHub` community provider). Like OpenID Connect it is a remote scheme: cookies keep the session.
+
+```rust
+builder.services().add_data_protection(|o| { /* persistent key store */ })?;
+builder
+    .services()
+    .add_authentication()
+    .add_cookie_authentication(|_| {})
+    .add_google(|o| {
+        o.with_client_id(std::env::var("GOOGLE_CLIENT_ID")?)
+            .with_client_secret(std::env::var("GOOGLE_CLIENT_SECRET")?);
+    })
+    .add_github(|o| {
+        o.with_client_id(github_id).with_client_secret(github_secret);
+    })
+    .set_default_scheme("Cookies");
+
+// "Sign in with ..." buttons link here.
+app.map_get("/login/{provider}", |ctx: RequestContext| async move {
+    let provider = ctx.path().trim_start_matches("/login/").to_string();
+    let properties = AuthenticationProperties::new().with_redirect_uri("/");
+    ctx.challenge_with_scheme(&provider, &properties).await
+})?;
+```
+
+| Preset | Scheme | Callback | Scopes | Claims |
+|---|---|---|---|---|
+| `add_google` | `Google` | `/signin-google` | `openid profile email` | `sub`, `name`, `given_name`, `family_name`, `email`, `email_verified`, `picture` |
+| `add_microsoft_account` | `Microsoft` | `/signin-microsoft` | Graph `User.Read` | `sub` (Graph id), `name`, `given_name`, `family_name`, `email` (`mail`, else `userPrincipalName`) |
+| `add_github` | `GitHub` | `/signin-github` | `read:user user:email` | `sub` (numeric id), `name` (else the login), `preferred_username`, `email`, `picture`, `urn:github:url` |
+
+Register `{scheme}://{host}{callback}` with the provider. Microsoft defaults to the `common` tenant; `with_microsoft_tenant("organizations" | "consumers" | tenant id or domain)` changes it. GitHub hides private emails from the profile, so the primary *verified* address is read from `/user/emails`.
+
+- **Generic providers.** `add_oauth(|o| ...)` needs `with_client_id`, `with_authorization_endpoint`, `with_token_endpoint`, and `with_callback_path`; add `with_user_information_endpoint` and claim actions to turn the user JSON into claims:
+
+  ```rust
+  .add_oauth(|o| {
+      o.with_scheme_name("Corp")
+          .with_client_id("app").with_client_secret(secret)
+          .with_authorization_endpoint("https://id.corp.test/authorize")
+          .with_token_endpoint("https://id.corp.test/token")
+          .with_user_information_endpoint("https://id.corp.test/me")
+          .with_callback_path("/signin-corp")
+          .with_claim_actions(|a| {
+              a.map_json_key("sub", "user_id")
+                  .map_json_sub_key("name", "profile", "display")
+                  .map_custom_json("email", |user| user["emails"][0].as_str().map(str::to_owned));
+          });
+  })
+  ```
+
+  `map_all()` maps every top-level key; `delete_claim` removes a preset's mapping. Numbers and booleans become text, arrays one claim per element.
+- **Security** is the same as OpenID Connect: PKCE `S256` (on by default; `with_pkce(false)` only for providers that reject it and only with a client secret), `state` protected with Data Protection, a single-use correlation cookie per sign-in, and local-only return URLs. There is no ID token: the identity is what the user endpoint returns for the access token, so trust only providers you registered.
+- **Client authentication** uses the same `ClientAuthenticationMethod` (default `client_secret_post`; `ClientSecretBasic`, `ClientSecretJwt`, `PrivateKeyJwt`). Token errors are reported even when the provider answers `200` with an `error` field (GitHub).
+- **Events.** `on_redirect_to_authorization_endpoint` (add `prompt`, `login_hint`, or answer API calls with `401`), `on_creating_ticket` (has the tokens, the user JSON, and `http_client` to call the provider's API; edit the principal or `fail(...)`), and `on_remote_failure`. `with_authorization_parameter("access_type", "offline")` adds a fixed parameter.
+- **Tokens and failures** work as in OpenID Connect: `with_save_tokens(true)` stores `access_token`, `refresh_token`, `token_type`, and `expires_at`; failures answer `400` Problem Details unless `on_remote_failure` handles them; `with_access_denied_path` handles a declined consent. OAuth has no federated sign-out: sign out of the cookie scheme only.
+
 ## Cookie Authentication
 
 `add_cookie_authentication` (ASP.NET Core's `AddCookie`) stores the authentication ticket in a cookie, encrypted and authenticated with [Data Protection](./data-protection.md). Register a `DataProtectionProvider` first; with a persistent, shared key store, cookies survive restarts and work across instances.
