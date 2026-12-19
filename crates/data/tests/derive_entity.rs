@@ -126,6 +126,7 @@ fn derived_entity_generates_columns_metadata_keys_and_relations() {
     assert_eq!(relation.target, std::any::type_name::<OrderItem>());
     assert_eq!(relation.kind, RelationKind::HasMany);
     assert_eq!(relation.foreign_key, None);
+    assert_eq!(relation.inverse, None);
     assert_eq!(relation.delete_behavior, None);
 
     let order = Order {

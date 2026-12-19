@@ -248,6 +248,7 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
                 kind: #kind,
                 foreign_key: ::core::option::Option::None,
                 principal_key: ::core::option::Option::None,
+                inverse: ::core::option::Option::None,
                 delete_behavior: ::core::option::Option::None,
             }
         }
@@ -305,9 +306,29 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
         }
     });
 
+    let navigation_consts = navigations.iter().map(|nav| {
+        let const_ident = format_ident!(
+            "{}",
+            ident_name(&nav.ident).to_ascii_uppercase(),
+            span = nav.ident.span()
+        );
+        let name = LitStr::new(&ident_name(&nav.ident), nav.ident.span());
+        let target_ty = &nav.target_ty;
+        let kind = if nav.has_many {
+            quote!(rustnx_data::RelationKind::HasMany)
+        } else {
+            quote!(rustnx_data::RelationKind::HasOne)
+        };
+        quote! {
+            pub const #const_ident: rustnx_data::Navigation<Self, #target_ty> =
+                rustnx_data::Navigation::new(#name, #kind);
+        }
+    });
+
     let expanded = quote! {
         impl #struct_ident {
             #(#column_consts)*
+            #(#navigation_consts)*
         }
 
         impl rustnx_data::Entity for #struct_ident {

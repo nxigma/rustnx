@@ -6,6 +6,7 @@ pub mod error;
 pub mod health;
 pub mod migration;
 pub mod model;
+pub mod model_builder;
 pub mod query;
 pub mod tracker;
 
@@ -24,8 +25,12 @@ pub use migration::{
     MigrationStatusEntry, Migrator, SchemaManager, SqlFileMigration, scaffold_sql_migration,
 };
 pub use model::{
-    ColumnMetadata, DeleteBehavior, EntityMetadata, IndexMetadata, KeyMetadata, PropertyConfig,
-    RelationKind, RelationMetadata,
+    ColumnMetadata, DeleteBehavior, EntityMetadata, IndexMetadata, KeyMetadata, Navigation,
+    PropertyConfig, RelationKind, RelationMetadata,
+};
+pub use model_builder::{
+    ColumnList, EntityTypeBuilder, EntityTypeConfiguration, ModelBuilder, ModelMetadata,
+    OnModelCreating, PropertyBuilder, RelationBuilder, cached_model, cached_model_for,
 };
 pub use query::{DbQuery, DbSet};
 pub use rustnx_data_macros::Entity;
