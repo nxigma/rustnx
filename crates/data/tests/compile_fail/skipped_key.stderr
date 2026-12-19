@@ -1,0 +1,5 @@
+error: a key field cannot be skipped with #[column(skip)]
+ --> tests/compile_fail/skipped_key.rs:6:5
+  |
+6 |     id: i64,
+  |     ^^

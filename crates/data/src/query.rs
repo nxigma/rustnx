@@ -65,17 +65,14 @@ impl<'a, E: Entity> DbSet<'a, E> {
 
     /// Finds an entity by primary key without attaching it to [`ChangeTracker`].
     pub async fn find_no_tracking(&self, key: E::Key) -> Result<Option<E>> {
-        self.query()
-            .as_no_tracking()
-            .filter(Expr::col(col(E::KEY_COLUMN)).eq(E::key_value(&key)))
+        apply_key_filter(self.query().as_no_tracking(), &key)
             .first_or_default()
             .await
     }
 
     /// Finds an entity by primary key and attaches it to the change tracker if found.
     pub async fn find(&self, key: E::Key) -> Result<Option<E>> {
-        self.query()
-            .filter(Expr::col(col(E::KEY_COLUMN)).eq(E::key_value(&key)))
+        apply_key_filter(self.query(), &key)
             .first_or_default()
             .await
     }
@@ -121,6 +118,15 @@ impl<'a, E: Entity> DbSet<'a, E> {
             .unwrap_or_else(|p| p.into_inner())
             .remove_by_key::<E>(key);
     }
+}
+
+fn apply_key_filter<'a, E: Entity>(mut query: DbQuery<'a, E>, key: &E::Key) -> DbQuery<'a, E> {
+    let columns = E::key_columns();
+    let values = E::key_values(key);
+    for (column, value) in columns.into_iter().zip(values) {
+        query = query.filter(Expr::col(col(column)).eq(value));
+    }
+    query
 }
 
 /// Fluent LINQ-like query builder over a [`DbSet`].

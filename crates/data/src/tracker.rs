@@ -47,8 +47,8 @@ pub(crate) trait TrackedEntry: Send + Sync {
 
 struct EntityEntry<E: Entity> {
     table: &'static str,
-    key_column: &'static str,
-    key_value: sea_query::Value,
+    key_columns: Vec<&'static str>,
+    key_values: Vec<sea_query::Value>,
     columns: &'static [&'static str],
     values: Vec<sea_query::Value>,
     state: EntityState,
@@ -59,13 +59,25 @@ impl<E: Entity> EntityEntry<E> {
     fn from_entity(entity: &E, state: EntityState) -> Self {
         Self {
             table: E::TABLE_NAME,
-            key_column: E::KEY_COLUMN,
-            key_value: E::key_value(&entity.key()),
+            key_columns: E::key_columns(),
+            key_values: E::key_values(&entity.key()),
             columns: E::columns(),
             values: entity.to_values(),
             state,
             _marker: PhantomData,
         }
+    }
+
+    fn key_where(&self) -> SimpleExpr {
+        let mut key = self.key_columns.iter().zip(self.key_values.iter());
+        let (column, value) = key
+            .next()
+            .expect("entity must have at least one key column");
+        let mut expr = Expr::col(col(column)).eq(value.clone());
+        for (column, value) in key {
+            expr = expr.and(Expr::col(col(column)).eq(value.clone()));
+        }
+        expr
     }
 }
 
@@ -73,8 +85,8 @@ impl<E: Entity> TrackedEntry for EntityEntry<E> {
     fn clone_box(&self) -> Box<dyn TrackedEntry> {
         Box::new(Self {
             table: self.table,
-            key_column: self.key_column,
-            key_value: self.key_value.clone(),
+            key_columns: self.key_columns.clone(),
+            key_values: self.key_values.clone(),
             columns: self.columns,
             values: self.values.clone(),
             state: self.state,
@@ -104,17 +116,16 @@ impl<E: Entity> TrackedEntry for EntityEntry<E> {
                 let mut stmt = Query::update();
                 stmt.table(col(self.table));
                 for (column, value) in self.columns.iter().zip(self.values.iter()) {
-                    if *column != self.key_column {
+                    if !self.key_columns.contains(column) {
                         stmt.value(col(column), value.clone());
                     }
                 }
-                stmt.and_where(Expr::col(col(self.key_column)).eq(self.key_value.clone()));
+                stmt.and_where(self.key_where());
                 backend.build_update(&stmt)
             }
             EntityState::Deleted => {
                 let mut stmt = Query::delete();
-                stmt.from_table(col(self.table))
-                    .and_where(Expr::col(col(self.key_column)).eq(self.key_value.clone()));
+                stmt.from_table(col(self.table)).and_where(self.key_where());
                 backend.build_delete(&stmt)
             }
         };
@@ -223,8 +234,8 @@ impl ChangeTracker {
             entry_key,
             Box::new(EntityEntry::<E> {
                 table: E::TABLE_NAME,
-                key_column: E::KEY_COLUMN,
-                key_value: E::key_value(key),
+                key_columns: E::key_columns(),
+                key_values: E::key_values(key),
                 columns: E::columns(),
                 values: Vec::new(),
                 state: EntityState::Deleted,

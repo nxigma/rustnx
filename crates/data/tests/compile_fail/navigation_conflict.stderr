@@ -1,0 +1,5 @@
+error: #[navigation] fields cannot also be keys, concurrency tokens, or columns
+  --> tests/compile_fail/navigation_conflict.rs:11:5
+   |
+11 |     parts: Vec<Part>,
+   |     ^^^^^
