@@ -5,6 +5,7 @@ mod caching;
 pub mod context;
 pub mod cookie;
 pub mod cors;
+pub mod data_protection;
 pub mod endpoint;
 pub mod error;
 pub mod extract;
@@ -41,6 +42,13 @@ pub use cookie::{
     CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values,
 };
 pub use cors::{CorsOptions, CorsPolicy, CorsPolicyBuilder, InvalidCorsPolicy};
+pub use data_protection::{
+    DATA_PROTECTION_PAYLOAD_OVERHEAD, DEFAULT_DATA_PROTECTION_APPLICATION_NAME,
+    DEFAULT_KEY_LIFETIME, DEFAULT_KEY_ROTATION_LEAD, DataProtectionAlgorithm, DataProtectionClock,
+    DataProtectionError, DataProtectionKey, DataProtectionOptions, DataProtectionProvider,
+    DataProtectionServiceCollectionExt, DataProtector, FileSystemKeyStore, InMemoryKeyStore,
+    KeyStore, MIN_KEY_LIFETIME,
+};
 pub use endpoint::Endpoint;
 pub use error::{
     BindingIssue, BindingSource, CustomError, REQUEST_BINDING_PROBLEM_TITLE,
