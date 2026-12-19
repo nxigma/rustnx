@@ -199,3 +199,50 @@ async fn builder_filters_apply_to_exact_and_wildcard_static_routes() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "uri: {uri}");
     }
 }
+
+#[tokio::test]
+async fn static_files_send_validators_and_answer_conditional_requests() {
+    let dir = fixture();
+    let mut app = WebApplication::builder().build();
+    app.map_static("/assets", dir.path()).unwrap();
+
+    let response = app.handle(request("GET", "/assets/app.js")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()[header::ETAG]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(etag.starts_with("W/\""), "etag: {etag}");
+    let last_modified = response.headers()[header::LAST_MODIFIED]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(response.headers().get(header::CACHE_CONTROL).is_none());
+
+    let not_modified = |name: header::HeaderName, value: String| {
+        Request::builder()
+            .uri("/assets/app.js")
+            .header(name, value)
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+
+    let response = app
+        .handle(not_modified(header::IF_NONE_MATCH, etag.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(response.headers()[header::ETAG], etag.as_str());
+
+    let response = app
+        .handle(not_modified(header::IF_MODIFIED_SINCE, last_modified))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+    // Changing the file changes the validator.
+    write(dir.path().join("app.js"), "console.log('changed, longer');");
+    let response = app
+        .handle(not_modified(header::IF_NONE_MATCH, etag.clone()))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_ne!(response.headers()[header::ETAG], etag.as_str());
+}

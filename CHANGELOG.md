@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Static asset and file caching (`rustnx-web`)**: `map_assets`, `map_fallback_to_file`, and `map_static` now send validators and answer conditional `GET`/`HEAD` requests with `304 Not Modified` (`If-None-Match` / `If-Modified-Since`, weak ETag comparison, `If-None-Match` precedence). `Asset` derives a strong SHA-256 ETag, defaults to `Cache-Control: no-cache`, accepts precomputed `.with_sha256` / `.with_last_modified`, and exposes `fingerprint()` / `fingerprinted_path(...)`; matching fingerprinted paths are served with `Cache-Control: public, max-age=31536000, immutable` unless the asset sets its own policy (stale fingerprints return 404). The `rust-embed` adapter uses build-time SHA-256 and modification metadata, `include_dir` borrows static bytes and caches digests per path, and `map_static` streams files with a weak size/mtime ETag plus `Last-Modified`.
+
 ## [0.10.0] - 2026-12-11
 
 ### Added

@@ -1,6 +1,7 @@
 pub mod antiforgery;
 pub mod app;
 pub mod assets;
+mod caching;
 pub mod context;
 pub mod cookie;
 pub mod cors;
@@ -31,7 +32,10 @@ pub use app::{
     DEFAULT_BODY_READ_TIMEOUT, DEFAULT_HEADER_READ_TIMEOUT, DEFAULT_MAX_BODY_SIZE_BYTES,
     DEFAULT_MAX_CONNECTIONS, HttpServerOptions, WebApplication, WebApplicationBuilder, WebServer,
 };
-pub use assets::{Asset, AssetProvider};
+pub use assets::{
+    ASSET_FINGERPRINT_LEN, Asset, AssetProvider, DEFAULT_ASSET_CACHE_CONTROL,
+    IMMUTABLE_CACHE_CONTROL,
+};
 pub use context::{HttpContext, RequestContext};
 pub use cookie::{
     CookieOptions, SameSite, append_set_cookie, format_set_cookie, parse_cookie_values,
