@@ -28,9 +28,9 @@ sha2 = "0.10.9"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["sync"] }
 tracing = "0.1.44"
-rustnx-hosting = { version = "0.11.0", path = "../hosting" }
-rustnx-http = { version = "0.11.0", path = "../http", default-features = false }
-rustnx-web = { version = "0.11.0", path = "../web" }
+rustnx-hosting = { version = "0.12.0", path = "../hosting" }
+rustnx-http = { version = "0.12.0", path = "../http", default-features = false }
+rustnx-web = { version = "0.12.0", path = "../web" }
 
 [dev-dependencies]
 ring = "0.17.14"

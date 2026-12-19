@@ -1,6 +1,6 @@
 # RustNX v0.12.0 Roadmap — EF Core-Style Data Model & Typed Queries
 
-- **Status:** Accepted
+- **Status:** Implemented in 0.12.0. Deviation: `add_db_context` now always takes the context type (`::<()>` keeps the untyped options) because the type cannot be inferred from the closure; see `CHANGELOG.md`.
 - **Date:** 2026-12-19
 - **Scope:** `rustnx-data` (data-only)
 - **Design:** [ADR 0002](./decisions/0002-ef-core-style-data-model-and-typed-queries.md)

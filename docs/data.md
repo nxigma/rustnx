@@ -1,29 +1,127 @@
 # Data Access (`rustnx::data`)
 
-`rustnx::data` (enable `data-sqlite`, `data-postgres`, or `data-mysql` on `rustnx`) provides an `Entity`, `DbSet<E>`, `ChangeTracker`, fluent `DbQuery`, `DbContext`, and `Migrator` layer built on `sqlx` (`AnyPool`) and `sea-query`.
+`rustnx::data` (enable `data-sqlite`, `data-postgres`, or `data-mysql` on `rustnx`) is an EF Core-style data layer built on `sqlx` (`AnyPool`) and `sea-query`: entities and model configuration, application contexts with typed `DbSet` fields, a typed query DSL (the LINQ equivalent), change tracking with partial updates and concurrency tokens, interceptors, global query filters, transactions, and migrations.
 
-## Registering `DbContext`
+A runnable tour of this page: `cargo run -p rustnx-data --example typed_queries`. Design notes and the LINQ mapping: [ADR 0002](decisions/0002-ef-core-style-data-model-and-typed-queries.md).
+
+## Entities
+
+`#[derive(Entity)]` maps a struct to a table and generates a typed column handle per field (`Order::TOTAL_CENTS`), used by queries, configuration, and writes instead of column-name strings.
+
+```rust
+use rustnx::data::Entity;
+
+#[derive(Debug, Clone, Entity)]
+#[entity(table = "orders")]
+struct Order {
+    #[key]
+    id: i64,
+    customer_id: i64,
+    #[column(max_length = 16)]
+    status: String,
+    #[column(name = "total_cents", precision = 18, scale = 2)]
+    total: i64,
+    #[concurrency_token]
+    version: i64,
+    deleted_at: Option<i64>,
+    #[column(skip)]
+    cached_label: String, // not mapped; filled with `Default::default()` when loaded
+    #[navigation]
+    customer: Option<Customer>, // relation metadata only; not loaded in 0.12
+}
+```
+
+| Attribute | Meaning |
+|---|---|
+| `#[entity(table = "...")]` | Table name (required). |
+| `#[key]` | Primary key. Put it on several fields for a composite key; `Entity::Key` is then a tuple. |
+| `#[column(name, max_length, precision, scale)]` | Column name and facets. |
+| `#[column(skip)]` | Field is not mapped. |
+| `#[concurrency_token]` | Checked by `UPDATE` / `DELETE` against the value that was loaded (EF `[ConcurrencyCheck]`). |
+| `#[navigation]` | Relation field (`Option<T>` or `Vec<T>`), configured with `has_one` / `with_many`. |
+
+`Option<T>` fields are nullable columns. Hand-written `impl Entity` (with `columns`, `to_values`, `from_row`) keeps working; use `Column::<E, T>::new("name")` to get typed columns for it.
+
+Column values go through `sqlx::Any`, so 0.12 supports its primitives: integers, `f32`/`f64`, `String`, `bool`, `Vec<u8>`, and `Option` of them. On SQLite, `bool` fields cannot be loaded (the `Any` driver decodes SQLite booleans as integers); map flags as `i64` (`0`/`1`) there, or use a nullable timestamp such as `deleted_at: Option<i64>`. Native types (`UUID`, `TIMESTAMPTZ`, `JSONB`, `Decimal`) and value converters come in 0.13.
+
+## Model Configuration
+
+The EF Core `IEntityTypeConfiguration<T>` equivalent is `EntityTypeConfiguration`:
+
+```rust
+use rustnx::data::{DeleteBehavior, EntityTypeBuilder, EntityTypeConfiguration};
+
+impl EntityTypeConfiguration for Order {
+    fn configure(builder: &mut EntityTypeBuilder<Self>) {
+        builder.property(Order::STATUS).has_max_length(32);
+        builder.property(Order::TOTAL).has_precision(18, 2);
+        builder.has_index((Order::CUSTOMER_ID, Order::STATUS));
+        builder
+            .has_one(Order::CUSTOMER)
+            .with_many(Customer::ORDERS)
+            .has_foreign_key(Order::CUSTOMER_ID)
+            .on_delete(DeleteBehavior::Restrict);
+    }
+}
+```
+
+`has_unique_index` and `has_key((A, B))` (composite keys) are also available. The model is validated when it is built: duplicate columns or tables, key and index columns that are not mapped, and relations with a missing or unknown foreign key return `DataError::InvalidEntity`. Foreign keys and navigations of the wrong entity do not compile. The metadata is for validation and future migration generation; 0.12 does not create tables.
+
+## Application Contexts
+
+`#[derive(DbContext)]` turns a struct with `DbSet` fields into an application context (EF Core `class AppDbContext : DbContext`). Every `DbSet` field's entity, with its `EntityTypeConfiguration` if it has one, is added to the model; `OnModelCreating` adds the rest. The model is built once per context type and cached.
+
+```rust
+use rustnx::data::{DbSet, ModelBuilder, OnModelCreating};
+
+#[derive(rustnx::data::DbContext)]
+struct ShopDb {
+    orders: DbSet<Order>,
+    customers: DbSet<Customer>,
+}
+
+impl OnModelCreating for ShopDb {
+    fn on_model_creating(model: &mut ModelBuilder) {
+        model.has_default_schema("sales");
+        model.has_query_filter::<Order>(|_| Ok(Order::DELETED_AT.is_null()));
+    }
+}
+```
+
+The derive adds `ShopDb::new(DbContext)`, `core()` (the underlying `DbContext`: `save_changes`, transactions, `execute_raw`), `pool()`, `set::<E>()`, and `model()`, and implements `DbContextBase`. `OnModelCreating` is optional.
+
+### Registering contexts
 
 ```rust
 use rustnx::data::{DataServiceCollectionExt, DbContext};
 use rustnx::web::{FromServices, Results, WebApplication};
 
 let mut builder = WebApplication::builder();
-builder
-    .services()
-    .add_db_context::<DbContext>(|options| options.connection_string = "sqlite::memory:".to_string());
-// Or bind from Configuration ("Database"):
-// builder.services().add_db_context_from_configuration::<DbContext>("Database");
+builder.services().add_db_context::<ShopDb>(|options| {
+    options.connection_string = "sqlite://shop.db?mode=rwc".to_string();
+});
+// Or bind from Configuration ("ShopDatabase"):
+// builder.services().add_db_context_from_configuration::<ShopDb>("ShopDatabase");
 
 let mut app = builder.build();
-app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
-    db.set::<OrderItem>().add(&OrderItem { id: 1, customer: "Alice".into(), total_cents: 1500 });
-    db.save_changes().await.unwrap();
+app.map_post("/orders", |FromServices(db): FromServices<ShopDb>| async move {
+    db.orders.add(&new_order());
+    db.core().save_changes().await.unwrap();
     Results::ok()
 })?;
 ```
 
-`DbPool` is registered as `Singleton` and `DbContext` is registered as `Scoped` (one unit-of-work + `ChangeTracker` per HTTP request). `DbContextOptions::default()` uses `max_connections = 10` and `min_connections = 1`; tune them in `add_db_context(|options| options.max_connections = 20)`. Unshared in-memory SQLite always gets a single connection.
+Like `AddDbContext<TContext>`, the context type is required:
+
+| Call | Registers | Options type |
+|---|---|---|
+| `add_db_context::<ShopDb>(...)` | `ContextPool<ShopDb>` (singleton) and `ShopDb` (scoped) | `DbContextOptions<ShopDb>` |
+| `add_db_context::<DbContext>(...)` | `DbPool` (singleton) and `DbContext` (scoped) | `DbContextOptions<DbContext>` |
+| `add_db_context::<()>(...)` | `DbPool` and `DbContext`, as before 0.12 | `DbContextOptions` |
+
+Each context type has its own options and pool, so one application can use several databases (`add_db_context::<SalesDb>` and `add_db_context::<BillingDb>`). A scoped context is one unit of work and `ChangeTracker` per HTTP request.
+
+`DbContextOptions::default()` uses `max_connections = 10` and `min_connections = 1`; unshared in-memory SQLite always gets a single connection so queries and transactions share the database. `options.query_tracking_behavior` sets the default tracking (below) and `options.add_interceptor(...)` adds a `SaveChangesInterceptor`.
 
 ### SQLite pragmas
 
@@ -32,7 +130,7 @@ app.map_post("/orders", |FromServices(db): FromServices<DbContext>| async move {
 ```rust
 use rustnx::data::{SqliteJournalMode, SqliteSynchronous};
 
-builder.services().add_db_context::<DbContext>(|options| {
+builder.services().add_db_context::<ShopDb>(|options| {
     options.connection_string = "sqlite://app.db?mode=rwc".to_string();
     options.sqlite.journal_mode = Some(SqliteJournalMode::Wal);
     options.sqlite.synchronous = Some(SqliteSynchronous::Normal);
@@ -40,7 +138,7 @@ builder.services().add_db_context::<DbContext>(|options| {
 });
 ```
 
-From configuration (`add_db_context_from_configuration::<DbContext>("Database")`):
+From configuration (`add_db_context_from_configuration::<ShopDb>("Database")`):
 
 ```json
 {
@@ -53,11 +151,165 @@ From configuration (`add_db_context_from_configuration::<DbContext>("Database")`
 
 `journal_mode` persists in the database file; an in-memory database stays in `memory` mode. The `sqlite` options are ignored for PostgreSQL and MySQL.
 
-## Querying & Change Tracking
+## Typed Queries
 
-- **Querying**: `db.set::<E>().find(id).await?`, `db.set::<E>().to_list().await?`, or fluent `db.set::<E>().query().filter(...).order_by(...).skip(...).take(...).as_no_tracking().to_list().await?`. Both `order_by` and `try_order_by` validate columns against `E::columns()` and reject unmapped columns with `DataError::InvalidEntity`.
-- **No-Tracking Shortcuts & Context Default**: Call `db.set::<E>().as_no_tracking()`, `db.set::<E>().find_no_tracking(id)`, or set `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` in `add_db_context` (or call `DbContext::with_query_tracking_behavior`) for read-heavy contexts, overriding per query with `.as_tracking()`.
-- **Unit of Work**: `add`, `update`, `remove`, and `remove_by_key` record `Added`, `Modified`, and `Deleted` states in `ChangeTracker` (`add` followed by `update` on the same key preserves `Added` so `INSERT` still executes with updated values). `db.save_changes().await?` executes all pending statements inside a single SQL transaction, rolling back automatically on error and returning `DataError::ConcurrencyConflict` if an update/delete affects 0 rows. Note: unshared in-memory SQLite (`sqlite::memory:`) pools automatically clamp to 1 persistent connection so queries and transactions share the same in-memory database.
+`db.orders.query()` (or `db.set::<Order>().query()`) returns a `DbQuery<Order>`, the `IQueryable<T>` equivalent: it builds SQL and runs nothing until a terminal method (`to_list`, `first_or_default`, `count`, `any`, `stream`). The results are a `Vec` (the `IEnumerable<T>`); materializing is always explicit.
+
+```rust
+use rustnx::data::{FromRow, count};
+
+// where / orderby / take
+let big: Vec<Order> = db
+    .orders
+    .query()
+    .filter(Order::STATUS.eq("paid").and(Order::TOTAL.ge(1000)))
+    .order_by_desc(Order::TOTAL)
+    .then_by(Order::ID)
+    .take(20)
+    .to_list()
+    .await?;
+
+// select into a tuple or a #[derive(FromRow)] DTO (fields in select order)
+let ids: Vec<(i64, i64)> = db.orders.query().select((Order::ID, Order::TOTAL)).to_list().await?;
+
+#[derive(FromRow)]
+struct CustomerRevenue {
+    customer_id: i64,
+    orders: i64,
+    revenue: i64,
+}
+
+// group by with aggregates and having
+let revenue: Vec<CustomerRevenue> = db
+    .orders
+    .query()
+    .group_by(Order::CUSTOMER_ID)
+    .having(count::<Order>().ge(2))
+    .select((Order::CUSTOMER_ID, count::<Order>(), Order::TOTAL.sum()))
+    .to_list()
+    .await?;
+```
+
+| LINQ | RustNX |
+|---|---|
+| `Where(o => o.Total >= 1000 && o.Status == "paid")` | `.filter(Order::TOTAL.ge(1000).and(Order::STATUS.eq("paid")))` |
+| `OrderBy` / `OrderByDescending` / `ThenBy` | `.order_by(col)` / `.order_by_desc(col)` / `.then_by(col)` / `.then_by_desc(col)` |
+| `Skip(n)` / `Take(n)` | `.skip(n)` / `.take(n)` |
+| `Select(o => new { o.Id, o.Total })` | `.select((Order::ID, Order::TOTAL))` |
+| `GroupBy(o => o.CustomerId).Select(g => new { g.Key, Sum = g.Sum(o => o.Total) })` | `.group_by(Order::CUSTOMER_ID).select((Order::CUSTOMER_ID, Order::TOTAL.sum()))` |
+| `Count()` / `Any()` / `FirstOrDefault()` | `.count()` / `.any()` / `.first_or_default()` |
+| `AsAsyncEnumerable()` | `.stream()` |
+| `AsNoTracking()` / `IgnoreQueryFilters()` | `.as_no_tracking()` / `.ignore_query_filters()` |
+| `ToQueryString()` | `.to_query_string()?` |
+
+- **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`; combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
+- **Aggregates**: `count::<E>()`, and `sum`, `avg`, `min`, `max`, `count` on numeric columns; use them in `select` and `having`.
+- **Streaming**: `.stream()` yields rows as they arrive instead of collecting them; nothing runs until it is polled and dropping it stops the query. Tracked streams attach each entity as it is yielded.
+- **Reusable fragments**: write an extension trait on `DbQuery<E>` (the pattern of C# extension methods on `IQueryable<T>`):
+
+  ```rust
+  trait OrderQueries {
+      fn paid(self) -> Self;
+  }
+  impl OrderQueries for DbQuery<Order> {
+      fn paid(self) -> Self {
+          self.filter(Order::STATUS.eq("paid"))
+      }
+  }
+  let paid = db.orders.query().paid().to_list().await?;
+  ```
+
+- `try_order_by("column", Order::Asc)` takes a column name, for sort keys chosen at run time; unmapped names fail with `DataError::InvalidEntity`.
+- Projections are never tracked. Navigations in projections and `include` come in 0.13.
+
+## Change Tracking & Writes
+
+- **Unit of work**: `add`, `update`, `remove`, and `remove_by_key` record `Added`, `Modified`, and `Deleted` states in the `ChangeTracker` (`add` then `update` on the same key keeps `Added`, so the `INSERT` uses the updated values). `db.core().save_changes().await?` runs all pending statements in one SQL transaction and rolls back on error.
+- **Partial updates**: entities loaded by a tracked query or `find` keep their original values; `UPDATE` writes only the columns that changed (including `NULL` transitions), and an entity with no changes sends no statement. Detached entities passed to `update` write every column.
+- **Concurrency tokens**: `UPDATE` and `DELETE` check `#[concurrency_token]` columns against the loaded value (or the value the detached entity carries). A changed or deleted row affects 0 rows and `save_changes` returns `DataError::ConcurrencyConflict`; nothing is saved. Change the token yourself when you edit (for example `order.version += 1`), or bump it with an interceptor.
+- **No tracking**: `.as_no_tracking()`, `find_no_tracking(id)`, or `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` (overridden per query with `.as_tracking()`).
+- **Upsert**: `db.orders.upsert(&order).await?` and `upsert_many(&[...])` run one `INSERT ... ON CONFLICT (key) DO UPDATE` (MySQL: `ON DUPLICATE KEY UPDATE`) immediately and return the affected row count.
+- **Set-based writes** (EF `ExecuteUpdate` / `ExecuteDelete`): run one statement for every row the query's filters match, without loading entities, inside the active transaction if one is open:
+
+  ```rust
+  let archived = db
+      .orders
+      .query()
+      .filter(Order::TOTAL.lt(1000))
+      .execute_update(|s| {
+          s.set(Order::STATUS, "archived");
+      })
+      .await?;
+  let purged = db.orders.query().filter(Order::DELETED_AT.is_not_null()).execute_delete().await?;
+  ```
+
+  They do not update tracked entities, and they fail on queries with `skip`, `take`, `group_by`, or `having`.
+
+## Interceptors
+
+A `SaveChangesInterceptor` (EF Core `SaveChangesInterceptor`) runs around `save_changes` and around every write command: the statements of `save_changes`, `upsert`, `execute_update`, and `execute_delete`. Add it with `options.add_interceptor(...)` when registering a context, or `DbContext::with_interceptor(...)`; interceptors run in the order they were added.
+
+```rust
+use rustnx::data::{EntityState, InterceptorFuture, SaveChangesEvent, SaveChangesInterceptor};
+
+struct Audit;
+
+impl SaveChangesInterceptor for Audit {
+    fn before_save<'a>(&'a self, event: &'a SaveChangesEvent<'a>) -> InterceptorFuture<'a> {
+        Box::pin(async move {
+            let now = unix_now();
+            event.for_each_entry(|entry| {
+                if entry.state() == EntityState::Deleted && entry.has_column("deleted_at") {
+                    entry.set_state(EntityState::Modified)?; // soft delete
+                    entry.set("deleted_at", now)?;
+                    return Ok(());
+                }
+                if entry.state() == EntityState::Added && entry.has_column("created_at") {
+                    entry.set("created_at", now)?;
+                }
+                if entry.has_column("updated_at") {
+                    entry.set("updated_at", now)?;
+                }
+                Ok(())
+            })
+        })
+    }
+}
+```
+
+| Hook | Runs | An error |
+|---|---|---|
+| `before_save(event)` | before any statement; `event.changes()` lists the pending entities, `for_each_entry` edits them | cancels the save |
+| `before_command(command)` | before each statement; `command.sql`, `table`, `kind` (`CommandKind`) | rolls the save back (or the command is not sent) |
+| `after_command(command, rows)` | after each statement | rolls the save back |
+| `after_save(event, rows)` | after the commit | is returned, but the changes are committed |
+
+`for_each_entry` gives an `EntityEntryMut` per pending entity: `table`, `state`, `key`, `is::<E>()`, `has_column`, `current_value`, `set("column", value)`, the typed `set_column(Order::UPDATED_AT, value)`, and `set_state` (only `Deleted` → `Modified` for soft deletes, and `Modified` → `Deleted`). Key columns, unmapped columns, and entities removed with `remove_by_key` (which carry no values) are rejected. Values set here are saved and tracked, but the entity structs you hold are copies and do not change; reload the entity to read them.
+
+## Global Query Filters
+
+`has_query_filter` (EF Core `HasQueryFilter`) adds a condition to every query of an entity: `to_list`, `find`, `count`, `any`, `first_or_default`, `stream`, projections, `to_query_string`, `execute_update`, and `execute_delete`. Several filters on one entity are combined with `AND`; `.ignore_query_filters()` skips them for one query.
+
+```rust
+use rustnx::data::{ModelBuilder, OnModelCreating};
+
+#[derive(Clone)]
+struct TenantId(String);
+
+impl OnModelCreating for ShopDb {
+    fn on_model_creating(model: &mut ModelBuilder) {
+        // Soft delete
+        model.has_query_filter::<Order>(|_| Ok(Order::DELETED_AT.is_null()));
+        // Multi-tenancy: reads a value set on the context for the current request
+        model.has_query_filter::<Order>(|f| Ok(Order::TENANT.eq(f.require::<TenantId>()?.0.clone())));
+    }
+}
+
+// Once per request, for example in middleware or the endpoint:
+db.core().set_filter_value(TenantId(claims.tenant_id.clone()));
+```
+
+The filters are part of the cached model; the values they read are per context. `FilterContext::get::<T>()` returns `Option<&T>`, and `require::<T>()` fails the query with `DataError::InvalidEntity` when the value was never set, so a missing tenant returns an error instead of every tenant's rows. `set_filter_value` is shared by every handle of the context and copied into `unit_of_work_new`. A filter for an entity outside the model fails the model build.
 
 ## Explicit Transactions, Savepoints & Nested Unit of Work
 

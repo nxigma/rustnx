@@ -30,7 +30,11 @@ Use this before finishing a RustNX change.
 ## Data
 
 - `DataError` does not implement `From` for `WebError`. Map it to Problem Details or an `IntoResponse` error type instead of `?` in a `WebResult` handler.
-- `DbSet::order_by` validates column names; unmapped names return `DataError::InvalidEntity`.
+- `add_db_context` needs the context type (`::<AppDb>`, `::<DbContext>`, or `::<()>`); without it the call does not compile.
+- `order_by` takes a typed column (`Order::TOTAL`); `try_order_by("name", Order::Asc)` validates run-time names and returns `DataError::InvalidEntity` for unmapped ones.
+- On SQLite, `bool` entity fields cannot be loaded through `sqlx::Any`; use `i64` flags or `Option<i64>` timestamps.
+- Values an interceptor sets in `before_save` are saved but not copied back into your entity structs; reload to read them.
+- A global filter using `f.require::<T>()` fails the query until `set_filter_value(T)` is called on the context.
 - A `save_changes()` update/delete that affects zero rows returns `DataError::ConcurrencyConflict`.
 - Do not run concurrent `unit_of_work` scopes on the same `&DbContext`; use `unit_of_work_new`.
 - Unshared `sqlite::memory:` forces one connection; do not raise `max_connections` and expect shared state.

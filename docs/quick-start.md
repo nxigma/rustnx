@@ -11,7 +11,7 @@ Add `rustnx` to your `Cargo.toml`:
 http = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.11", features = ["web"] }
+rustnx = { version = "0.12", features = ["web"] }
 ```
 
 ```rust
