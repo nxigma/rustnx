@@ -1,7 +1,7 @@
 # ADR 0002: EF Core-Style Data Model & Typed Queries
 
 - **Status:** Accepted; implemented in 0.12.0 (relations in queries, native types, and model-driven migrations remain for 0.13.0)
-- **Date:** 2026-12-19
+- **Date:** 2026-12-19 (updated 2026-12-20 to match the 0.12.0 implementation)
 - **Implementation:** [v0.12.0 roadmap](../roadmap-v0.12.0.md)
 
 ## Context
@@ -76,7 +76,7 @@ impl OnModelCreating for AppDbContext {
 builder.services().add_db_context::<AppDbContext>(|o| { /* connection string */ });
 ```
 
-`add_db_context::<T>` keys options per context type (`DbContextOptions<T>`), so several contexts and databases can coexist. The untyped `add_db_context(|o| ...)` stays as the shortcut for a plain `DbContext`.
+`add_db_context::<T>` keys options per context type (`DbContextOptions<T>`), so several contexts and databases can coexist. The type is always required, like `AddDbContext<TContext>`: `add_db_context::<DbContext>` registers a plain `DbContext`, and `add_db_context::<()>` keeps the pre-0.12 untyped options (see section 6).
 
 ### 3. Typed query DSL instead of LINQ lambdas
 
@@ -84,11 +84,14 @@ builder.services().add_db_context::<AppDbContext>(|o| { /* connection string */ 
 |---|---|
 | `.Where(c => c.IsActive && c.Email.EndsWith("@x"))` | `.filter(Customer::IS_ACTIVE.eq(true).and(Customer::EMAIL.ends_with("@x")))` |
 | `.OrderBy(c => c.Name)` / `.OrderByDescending(...)` | `.order_by(Customer::NAME)` / `.order_by_desc(...)` |
-| `.Select(o => new { o.Id, o.Customer.Name, ... })` | `.select((Order::ID, Order::CUSTOMER.then(Customer::NAME), ...))` into a tuple or a `#[derive(FromRow)]` DTO |
-| `o.Items.Sum(i => i.Quantity)` | `Order::ITEMS.sum(OrderItem::QUANTITY)` (correlated subquery) |
-| `.GroupBy(o => o.CustomerId).Select(g => ...)` | `.group_by(Order::CUSTOMER_ID).select((Order::CUSTOMER_ID, Order::TOTAL_AMOUNT.sum(), count()))` |
-| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)` / `.as_split_query()` |
-| `.FirstOrDefaultAsync(o => o.Id == 10)` | `.first_or_default(Order::ID.eq(10))` |
+| `.Select(o => new { o.Id, o.Status })` | `.select((Order::ID, Order::STATUS))` into a tuple or a `#[derive(FromRow)]` DTO |
+| `.Select(o => new { o.Id, o.Customer.Name })` | `.select((Order::ID, Order::CUSTOMER.then(Customer::NAME)))` (0.13.0) |
+| `o.Items.Sum(i => i.Quantity)` | `Order::ITEMS.sum(OrderItem::QUANTITY)` (correlated subquery, 0.13.0) |
+| `.GroupBy(o => o.CustomerId).Select(g => ...)` | `.group_by(Order::CUSTOMER_ID).select((Order::CUSTOMER_ID, Order::TOTAL_AMOUNT.sum(), count::<Order>()))` |
+| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)` / `.as_split_query()` (0.13.0) |
+| `.FirstOrDefaultAsync(o => o.Id == 10)` | `.filter(Order::ID.eq(10)).first_or_default()` |
+| `.ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "x"))` | `.execute_update(\|s\| { s.set(Order::STATUS, "x"); })` |
+| `.IgnoreQueryFilters()` / `.ToQueryString()` | `.ignore_query_filters()` / `.to_query_string()?` |
 
 Type errors (comparing an `i64` column with a string, reading a `Decimal` sum into a `String`) fail at compile time, where EF fails at runtime with "could not be translated". The cost is longer syntax, no anonymous types, and only the operations the DSL offers. A closure-syntax macro (`filter!(|c| c.is_active && ...)`) may be added later on top of the DSL, never instead of it.
 
@@ -106,7 +109,7 @@ Type errors (comparing an `i64` column with a string, reading a `Decimal` sum in
   }
   ```
 
-- A shared `Queryable` trait is introduced only if projection and grouping produce separate builder types.
+- Projection produces a separate builder, `DbSelectQuery<E>`, whose terminals are generic over the result type (`to_list::<P>()`, `first_or_default::<P>()`, `stream::<P>()`). Grouping stays on `DbQuery`. The two builders share no `Queryable` trait: no caller has needed to abstract over them, so it is not added in 0.12.
 
 ### 5. Phasing
 
@@ -119,15 +122,20 @@ The derive is built before driver-specific dispatch on purpose: dispatch changes
 
 These refine the sketch above and are binding for the 0.12.0 release; see the [roadmap](../roadmap-v0.12.0.md).
 
-- **`DbSet<E>` is owned.** It drops its lifetime parameter and stores an `Arc` to the shared context state, so a derived context can expose `pub orders: DbSet<Order>`. `DbContext::set::<E>()` returns the owned handle. This is a breaking change for code that names `DbSet<'a, E>` or `DbQuery<'a, E>` explicitly.
+- **`DbSet<E>` is owned.** `DbContext` became a cheap `Clone` handle over shared state (pool, change tracker, active transaction, model, filter values, interceptors), and `DbSet<E>` / `DbQuery<E>` hold a clone instead of a borrow, so a derived context can expose `pub orders: DbSet<Order>`. This is a breaking change for code that names `DbSet<'a, E>` or `DbQuery<'a, E>` explicitly.
 - **The context trait is `DbContextBase`.** The concrete `DbContext` type keeps its name; the derive macro stays `#[derive(DbContext)]` and implements `DbContextBase`.
-- **Options are per context type.** `DbContextOptions<T = ()>` keeps the untyped path working. `add_db_context::<T>` registers `Options<DbContextOptions<T>>`, a type-keyed `ContextPool<T>`, and a scoped `T`.
-- **0.12.0 stays on `sqlx::AnyPool` primitives.** The `Decimal` example above is illustrative; native types and `ValueConverter` remain 0.13.0 work. Navigation fields are not mapped to columns yet.
-- **Concurrency tokens are checked, not generated.** Updates and deletes add `WHERE key AND token = original`; the application updates the token value.
+- **Options are per context type, and the type is required.** `add_db_context::<T>` registers `Options<DbContextOptions<T>>`, a type-keyed `ContextPool<T>`, and a scoped `T`. The plan kept an untyped `add_db_context(|o| ...)`, but with `DbContextOptions<T = ()>` the type cannot be inferred from the closure, so every call names it: `::<AppDbContext>`, `::<DbContext>` (options `DbContextOptions<DbContext>`, scoped plain `DbContext`), or `::<()>` (untyped `DbContextOptions`, the pre-0.12 registration).
+- **The derives find the data crate.** Generated code names `::rustnx_data`, a renamed dependency, or `::rustnx::data`, read from the caller's `Cargo.toml`, so `#[derive(Entity)]` works through the facade without importing `rustnx_data`.
+- **0.12.0 stays on `sqlx::AnyPool` primitives.** The `Decimal` example above is illustrative; native types and `ValueConverter` remain 0.13.0 work. Navigation fields are not mapped to columns yet. A known gap: the `Any` driver decodes SQLite booleans as integers, so `bool` fields cannot be loaded on SQLite; documented, fixed by driver dispatch in 0.13.0.
+- **Partial updates from original values.** Entities loaded by tracked queries keep their original values; `UPDATE` sets only changed columns and an unchanged entity sends no statement. Detached entities passed to `update` write every column.
+- **Concurrency tokens are checked, not generated.** Updates and deletes add `WHERE key AND token = original`; the application (or an interceptor) updates the token value. `remove` of an untracked entity checks the token it carries.
+- **Set-based writes stay explicit.** `execute_update` / `execute_delete` run immediately, do not touch tracked entities, and reject `skip`, `take`, `group_by`, and `having` instead of guessing at backend-specific SQL.
+- **Interceptors use boxed futures.** `SaveChangesInterceptor` methods return `Pin<Box<dyn Future + Send>>` (like `MigrationFuture`) so the trait stays object-safe without `async-trait`. Command hooks cover every write path, including `upsert` and set-based writes. `before_save` can edit pending entities through `for_each_entry` (typed values stored as `sea_query::Value`); state changes are limited to `Deleted` → `Modified` (soft delete) and `Modified` → `Deleted`, because moving to `Unchanged` would mark unsaved values as saved. Edited values do not flow back into the caller's structs.
+- **Global filters fail closed.** Filters are closures stored in the cached model; per-request values (tenant, user) are set on the context with `set_filter_value` and read through `FilterContext`. A filter that `require`s a missing value fails the query rather than dropping the condition. Filters apply to `find` and set-based writes too, so a tenant cannot update or delete another tenant's rows; `to_query_string()` therefore returns `Result`.
 
 ## Consequences
 
-- New proc-macro crate (`rustnx-data-macros`) re-exported by `rustnx-data`; `syn` / `quote` are already in the dependency graph.
+- New proc-macro crate (`rustnx-data-macros`) re-exported by `rustnx-data`, published in lockstep (14 crates from 0.12.0); `syn` / `quote` were already in the dependency graph, and `toml` (parse only) reads the caller's manifest.
 - `Entity` grows metadata methods. Hand-written impls keep working in 0.12 through defaults; 0.13 changes `from_row` and is a breaking release for them.
 - Typed column handles become the public vocabulary shared by configuration, queries, `execute_update`, and migrations.
 
@@ -135,4 +143,4 @@ These refine the sketch above and are binding for the 0.12.0 release; see the [r
 
 - **CI databases for 0.13.0:** native types and driver dispatch need PostgreSQL (and MySQL) services in CI; SQLite alone cannot verify them.
 - **Single-query `Include`:** whether to offer JOIN-based loading next to split queries, given Cartesian explosion on collections.
-- **Closure-syntax macro:** worth it only if the DSL proves too verbose in practice.
+- **Closure-syntax macro:** worth it only if the DSL proves too verbose in practice. Exact LINQ syntax is out of reach without expression trees (`==` and `&&` cannot return expressions). The likely shape is a `query!` macro that rewrites closure syntax over field proxies (`|o| o.total >= 1000 && o.status == "paid"`) into DSL calls, as an optional layer that keeps the DSL as the source of truth.
