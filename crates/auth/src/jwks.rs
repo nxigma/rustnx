@@ -419,7 +419,7 @@ impl ConfigurationManager {
             Some(current) if !due => Ok(current),
             Some(current) => match self.refresh_lock.try_lock() {
                 Ok(_guard) => {
-                    self.refresh_once(generation).await;
+                    self.refresh_once(generation, None).await;
                     Ok(self.state().current.clone().unwrap_or(current))
                 }
                 Err(_) => Ok(current),
@@ -429,7 +429,7 @@ impl ConfigurationManager {
                     return Err(self.last_error());
                 }
                 let _guard = self.refresh_lock.lock().await;
-                self.refresh_once(generation).await;
+                self.refresh_once(generation, None).await;
                 let state = self.state();
                 state.current.clone().ok_or_else(|| {
                     state
@@ -454,7 +454,7 @@ impl ConfigurationManager {
             state.generation
         };
         let _guard = self.refresh_lock.lock().await;
-        {
+        let previous_request = {
             let mut state = self.state();
             if state.generation != generation {
                 // Another caller refreshed while this one waited.
@@ -463,9 +463,9 @@ impl ConfigurationManager {
             if self.recently_requested(&state) {
                 return None;
             }
-            state.last_requested_refresh = Some(self.now());
-        }
-        self.refresh_once(generation).await;
+            Some(state.last_requested_refresh.replace(self.now()))
+        };
+        self.refresh_once(generation, previous_request).await;
         self.state().current.clone()
     }
 
@@ -483,24 +483,34 @@ impl ConfigurationManager {
     }
 
     /// Runs one refresh unless another one finished since `generation` was read. The caller
-    /// holds `refresh_lock`.
-    async fn refresh_once(&self, generation: u64) {
-        let (metadata, jwks_etag, previous) = {
+    /// holds `refresh_lock`. `previous_request` is the `last_requested_refresh` an unknown-key
+    /// refresh replaced, restored if this refresh is abandoned.
+    async fn refresh_once(&self, generation: u64, previous_request: Option<Option<SystemTime>>) {
+        let (metadata, jwks_etag, previous, previous_attempt) = {
             let mut state = self.state();
             if state.generation != generation {
                 return;
             }
-            state.last_attempt = Some(self.now());
+            let previous_attempt = state.last_attempt.replace(self.now());
             state.refreshing = true;
             (
                 state.metadata.clone(),
                 state.jwks_etag.clone(),
                 state.current.clone(),
+                previous_attempt,
             )
         };
-        // Clears `refreshing` even if this future is dropped mid-fetch (client disconnect).
-        let _refreshing = RefreshingGuard(self);
+        // If this future is dropped mid-fetch (the client disconnected), the guard clears
+        // `refreshing` and gives back the attempt, so an abandoned refresh does not use up the
+        // rate limit and delay a rotated-in key by `refresh_interval`.
+        let mut guard = RefreshingGuard {
+            manager: self,
+            completed: false,
+            previous_attempt,
+            previous_request,
+        };
         let result = self.fetch(metadata, jwks_etag, previous.as_deref()).await;
+        guard.completed = true;
         let now = self.now();
         let mut state = self.state();
         state.generation += 1;
@@ -659,11 +669,23 @@ impl ConfigurationManager {
     }
 }
 
-struct RefreshingGuard<'a>(&'a ConfigurationManager);
+struct RefreshingGuard<'a> {
+    manager: &'a ConfigurationManager,
+    completed: bool,
+    previous_attempt: Option<SystemTime>,
+    previous_request: Option<Option<SystemTime>>,
+}
 
 impl Drop for RefreshingGuard<'_> {
     fn drop(&mut self) {
-        self.0.state().refreshing = false;
+        let mut state = self.manager.state();
+        state.refreshing = false;
+        if !self.completed {
+            state.last_attempt = self.previous_attempt;
+            if let Some(previous) = self.previous_request {
+                state.last_requested_refresh = previous;
+            }
+        }
     }
 }
 

@@ -303,6 +303,46 @@ async fn unknown_keys_refresh_once_and_are_rate_limited() {
 }
 
 #[tokio::test]
+async fn an_abandoned_refresh_does_not_use_up_the_rate_limit() {
+    let k1 = TestKey::es256("k1");
+    let k2 = TestKey::es256("k2");
+    let clock = TestClock::new();
+    let idp = FakeIdp::with_keys(&[&k1]);
+    let app = app(&idp, &clock);
+    assert_eq!(
+        get(&app, "/me", Some(&k1.sign(&claims("a")))).await.status,
+        StatusCode::OK
+    );
+
+    // k2 arrives while the issuer is slow; the client gives up mid-refresh, which drops the
+    // request (and its refresh) before the key set comes back.
+    idp.set_keys(&[&k1, &k2]);
+    idp.state().slow = true;
+    let token = k2.sign(&claims("b"));
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(5), get(&app, "/me", Some(&token))).await;
+    assert!(abandoned.is_err(), "the request should still be refreshing");
+
+    // The abandoned refresh does not count against the rate limit: the next request, still
+    // within refresh_interval, refreshes and gets k2 instead of failing for five minutes.
+    idp.state().slow = false;
+    let reply = tokio::time::timeout(Duration::from_secs(5), get(&app, "/me", Some(&token)))
+        .await
+        .expect("an abandoned refresh left the key cache stuck");
+    assert_eq!(reply.status, StatusCode::OK);
+    // Once that refresh completed, the rate limit applies again.
+    let random = TestKey::es256("random-kid");
+    let fetches = idp.jwks_fetches();
+    get(&app, "/me", Some(&random.sign(&claims("x")))).await;
+    assert_eq!(idp.jwks_fetches(), fetches);
+    // Keys known before the cancellation kept working throughout.
+    assert_eq!(
+        get(&app, "/me", Some(&k1.sign(&claims("c")))).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn scheduled_refresh_honours_cache_control_and_etag() {
     let key = TestKey::es256("k1");
     let clock = TestClock::new();
