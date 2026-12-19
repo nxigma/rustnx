@@ -1,6 +1,6 @@
 [package]
 name = "rustnx-auth"
-description = "Authentication and policy-based authorization (ClaimsPrincipal, cookies, JWT Bearer with JWKS discovery, API Key) for RustNX"
+description = "Authentication and policy-based authorization (ClaimsPrincipal, cookies, JWT Bearer with JWKS discovery, OpenID Connect, API Key) for RustNX"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,12 +16,15 @@ default = ["tls"]
 tls = ["rustnx-http/tls"]
 
 [dependencies]
+base64 = "0.22.1"
 bytes = "1.12.2"
 fastrand = "2.5.0"
+getrandom = "0.2.17"
 http = "1.6.0"
 jsonwebtoken = "9.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["sync"] }
 tracing = "0.1.44"
@@ -30,7 +33,6 @@ rustnx-http = { version = "0.10.0", path = "../http", default-features = false }
 rustnx-web = { version = "0.10.0", path = "../web" }
 
 [dev-dependencies]
-base64 = "0.22.1"
 ring = "0.17.14"
 http-body-util = "0.1.5"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }

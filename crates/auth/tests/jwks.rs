@@ -1,9 +1,8 @@
 //! JWT bearer with OpenID Connect discovery and rotating JSON Web Key Sets, against a fake
 //! identity provider served through `rustnx_http::Transport`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,8 +11,6 @@ use http::header::{AUTHORIZATION, CACHE_CONTROL, ETAG, IF_NONE_MATCH, WWW_AUTHEN
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 use rustnx_auth::{
     AuthContextExt, AuthRouteHandlerBuilderExt, AuthServiceCollectionExt, AuthWebApplicationExt,
     AuthenticationContextExt, Claim, JwkSet, JwtBearerOptions, SigningConfiguration,
@@ -22,77 +19,12 @@ use rustnx_http::{BoxHttpFuture, HttpClient, HttpRequest, Transport};
 use rustnx_web::{RequestContext, Results, WebApplication};
 use serde_json::{Value, json};
 
+mod common;
+
+use common::{TestClock, TestKey, now_secs};
+
 const ISSUER: &str = "https://id.test";
 const MINUTE: u64 = 60;
-
-#[derive(Clone)]
-struct TestClock(Arc<AtomicU64>);
-
-impl TestClock {
-    fn new() -> Self {
-        Self(Arc::new(AtomicU64::new(1_800_000_000)))
-    }
-    fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::SeqCst))
-    }
-    fn advance(&self, secs: u64) {
-        self.0.fetch_add(secs, Ordering::SeqCst);
-    }
-}
-
-struct TestKey {
-    kid: String,
-    algorithm: Algorithm,
-    encoding: EncodingKey,
-    jwk: Value,
-}
-
-impl TestKey {
-    fn es256(kid: &str) -> Self {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-        let public = pair.public_key().as_ref();
-        Self {
-            kid: kid.to_string(),
-            algorithm: Algorithm::ES256,
-            encoding: EncodingKey::from_ec_der(pkcs8.as_ref()),
-            jwk: json!({
-                "kty": "EC", "crv": "P-256", "use": "sig", "alg": "ES256", "kid": kid,
-                "x": URL_SAFE_NO_PAD.encode(&public[1..33]),
-                "y": URL_SAFE_NO_PAD.encode(&public[33..65]),
-            }),
-        }
-    }
-
-    fn ed25519(kid: &str) -> Self {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        Self {
-            kid: kid.to_string(),
-            algorithm: Algorithm::EdDSA,
-            encoding: EncodingKey::from_ed_der(pkcs8.as_ref()),
-            jwk: json!({
-                "kty": "OKP", "crv": "Ed25519", "kid": kid,
-                "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
-            }),
-        }
-    }
-
-    fn sign(&self, claims: &Value) -> String {
-        let mut header = Header::new(self.algorithm);
-        header.kid = Some(self.kid.clone());
-        encode(&header, claims, &self.encoding).unwrap()
-    }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
 
 fn claims(sub: &str) -> Value {
     json!({ "sub": sub, "iss": ISSUER, "aud": "api", "exp": now_secs() + 3600 })

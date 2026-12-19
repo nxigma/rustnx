@@ -878,7 +878,7 @@ pub fn is_local_url(url: &str) -> bool {
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters (.NET `Uri.EscapeDataString`).
-fn escape_data_string(out: &mut String, value: &str) {
+pub(crate) fn escape_data_string(out: &mut String, value: &str) {
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(byte as char);

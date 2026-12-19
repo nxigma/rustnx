@@ -1,6 +1,6 @@
 # Authentication & Authorization (`rustnx::auth`)
 
-`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, cookies, JWT Bearer (static keys or OpenID Connect discovery with rotating JWKS), and API Key support.
+`rustnx::auth` (enable the `auth` feature on `rustnx`) provides two-stage Authentication (`use_authentication`) and Policy-based Authorization (`use_authorization`) with `ClaimsPrincipal`, `FromUser`, cookies, OpenID Connect sign-in, JWT Bearer (static keys or OpenID Connect discovery with rotating JWKS), and API Key support.
 
 ## Setup
 
@@ -130,6 +130,66 @@ JwtBearerOptions::from_authority(authority)
 ```
 
 `JwtTokenValidatedContext` exposes the principal, properties, and raw token; `JwtAuthenticationFailedContext::error` is a `JwtBearerError`; `JwtChallengeContext` exposes `error`, `error_description`, and `authentication_failure`.
+
+## OpenID Connect
+
+`add_openid_connect(|o| ...)` (ASP.NET Core `AddOpenIdConnect`) signs users in with an external identity provider using the authorization code flow with PKCE. It is a *remote* scheme: it challenges by redirecting to the provider and never authenticates requests itself. A local scheme (cookies) keeps the session.
+
+```rust
+builder.services().add_data_protection(|o| { /* persistent key store */ })?;
+builder.services().add_http_client(|_| {}); // optional: timeouts and resilience for the provider
+builder
+    .services()
+    .add_authentication()
+    .add_cookie_authentication(|_| {})
+    .add_openid_connect(|o| {
+        o.with_authority("https://login.example.com/tenant")
+            .with_client_id("my-app")
+            .with_client_secret(std::env::var("OIDC_CLIENT_SECRET")?)
+            .with_scope("email")
+            .with_save_tokens(true);
+    })
+    .set_default_scheme("Cookies")
+    .set_default_challenge_scheme("OpenIdConnect");
+
+app.use_authentication(); // answers /signin-oidc and /signout-callback-oidc
+app.use_authorization();  // unauthenticated → redirect to the provider
+```
+
+Register `{scheme}://{host}/signin-oidc` and `/signout-callback-oidc` as redirect URIs at the provider (behind a proxy, `use_forwarded_headers` makes the scheme and host right).
+
+- **Challenge.** Redirects to the discovered `authorization_endpoint` with `response_type=code`, the scopes (`openid profile` by default), a random `nonce`, a PKCE `S256` challenge, and `state`. `state` carries the `AuthenticationProperties` (return URL, nonce, PKCE verifier) protected with Data Protection. An HttpOnly correlation cookie (`.RustNX.Correlation.{scheme}.{id}`, scoped to the callback path, 15 minutes) ties the round trip to this browser.
+- **Callback (`callback_path`, default `/signin-oidc`).** Verifies `state` and the correlation cookie, which is deleted so a callback works once. That stops login CSRF and replay. It then exchanges the code at the `token_endpoint` (with `code_verifier`), validates the ID token (signature against the provider's rotating JWKS, or the client secret for `HS256`/`HS384`/`HS512` tokens per OpenID Connect Core §10.1, issuer, `aud` = client id, `azp`, lifetime with 5 minutes of clock skew, and `nonce`), signs the user in with `sign_in_scheme` (default: the default sign-in scheme), and redirects to the return URL. Protocol claims (`nonce`, `aud`, `iss`, `exp`, ...) are removed; arrays such as `amr` become one claim per value. `with_user_info(true)` adds claims from the `userinfo_endpoint` after checking its `sub`.
+- **Client authentication** at the token endpoint (`ClientAuthenticationMethod`):
+  - `Auto` (default): `private_key_jwt` when a client assertion key is set; otherwise `client_secret_post`, unless discovery's `token_endpoint_auth_methods_supported` lists only `client_secret_basic`.
+  - `ClientSecretPost` / `ClientSecretBasic`: the secret in the body, or in `Authorization: Basic`. Basic credentials are form-encoded before Base64 (RFC 6749 §2.3.1), so secrets containing `:` or `+` work.
+  - `ClientSecretJwt`: a short-lived JWT (`iss` = `sub` = client id, `aud` = token endpoint, random `jti`, 5 minutes) signed HS256 with the secret; the secret itself is never sent.
+  - `PrivateKeyJwt`: the same assertion signed with the app's private key, so no shared secret exists. Register the public key (or a JWKS URL) with the provider:
+
+    ```rust
+    let key = EncodingKey::from_ec_pem(&std::fs::read("client-key.pem")?)?;
+    o.with_client_id("my-app")
+        .with_client_assertion_key(ClientAssertionKey::new(key, Algorithm::ES256, Some("key-1".into())));
+    ```
+
+  Public clients (no secret, no key) send no credentials and rely on PKCE. A method whose credential is missing, or an HMAC assertion key, fails the build.
+- **HMAC ID tokens** are accepted only when a `client_secret` is configured, and are verified with that secret. Public clients accept asymmetric algorithms only, and `oct` keys published in the JWKS are always ignored.
+- **Response mode.** `Query` (default) works with `SameSite=Lax`. `with_response_mode(OpenIdConnectResponseMode::FormPost)` makes the provider POST the response; the correlation cookie is then `SameSite=None; Secure`, so serve the app over HTTPS.
+- **Failures** (invalid state, correlation, provider errors, token or ID token problems) answer `400` Problem Details, or whatever `on_remote_failure` returns. With `with_access_denied_path("/denied")`, `error=access_denied` (the user declined) redirects there with the return URL.
+- **Tokens.** `with_save_tokens(true)` stores `id_token`, `access_token`, `refresh_token`, `token_type`, and `expires_at` in the cookie ticket; read them with `ctx.get_token("access_token").await?`. They make the cookie larger; chunking handles that.
+- **Sign-out.** Sign out of the cookie scheme, then of the OpenID Connect scheme, and return its response: it redirects to the provider's `end_session_endpoint` with `id_token_hint` (needs `save_tokens`), `client_id`, `post_logout_redirect_uri`, and `state`. The provider returns to `/signout-callback-oidc`, which continues to the return URL (or `signed_out_redirect_uri`, default `/`).
+
+```rust
+app.map_post("/logout", |ctx: RequestContext| async move {
+    let properties = AuthenticationProperties::new().with_redirect_uri("/");
+    ctx.sign_out_with_scheme("Cookies", &properties).await?;
+    ctx.sign_out_with_scheme("OpenIdConnect", &properties).await
+})?;
+```
+
+- **Return URLs** after sign-in and sign-out must be local (`/path`); absolute URLs fall back to `/` (or `signed_out_redirect_uri`), so passing a user-supplied `returnUrl` cannot become an open redirect.
+- **Events.** `on_redirect_to_identity_provider` (add `prompt`, `login_hint`, `acr_values` with `set_parameter`, or answer API calls with `401` via `handle_response`), `on_redirect_to_identity_provider_for_sign_out`, `on_token_validated` (edit the principal or `fail(...)` to refuse a user), and `on_remote_failure`.
+- **Validation at build.** `client_id`, an `authority` or `metadata_address`, the `openid` scope, local callback paths, a `DataProtectionProvider`, and `https` metadata (unless `with_require_https_metadata(false)` for development) are required. A public client without `client_secret` must keep PKCE on.
 
 ## Cookie Authentication
 

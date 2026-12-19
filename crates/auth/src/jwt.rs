@@ -519,6 +519,146 @@ pub fn issue_hs256_token(
     )
 }
 
+/// Validation rules shared by JWT bearer tokens and OpenID Connect ID tokens.
+#[derive(Clone)]
+pub(crate) struct TokenValidator {
+    /// Required `iss`; falls back to the signing configuration's issuer (discovery).
+    pub(crate) issuer: Option<String>,
+    pub(crate) audience: Option<String>,
+    pub(crate) validate_audience: bool,
+    pub(crate) validate_exp: bool,
+    pub(crate) validate_nbf: bool,
+    pub(crate) leeway_secs: u64,
+    /// Algorithms accepted with key sets.
+    pub(crate) valid_algorithms: Vec<Algorithm>,
+    /// Key for HMAC-signed tokens (OpenID Connect ID tokens signed with the client secret).
+    /// Never taken from a key set.
+    pub(crate) symmetric_key: Option<DecodingKey>,
+}
+
+impl TokenValidator {
+    pub(crate) fn validation(&self, algorithm: Algorithm, issuer: Option<&str>) -> Validation {
+        let mut validation = Validation::new(algorithm);
+        validation.validate_exp = self.validate_exp;
+        validation.validate_nbf = self.validate_nbf;
+        validation.leeway = self.leeway_secs;
+        let mut required = vec!["exp"];
+        if let Some(issuer) = issuer {
+            validation.set_issuer(&[issuer]);
+            required.push("iss");
+        }
+        if !self.validate_audience {
+            validation.validate_aud = false;
+        } else if let Some(audience) = &self.audience {
+            validation.set_audience(&[audience]);
+            required.push("aud");
+        }
+        validation.set_required_spec_claims(&required);
+        validation
+    }
+
+    /// Decodes the header of a key set token and checks its algorithm is allowed.
+    pub(crate) fn header(&self, token: &str) -> Result<Header, JwtBearerError> {
+        let header = decode_header(token).map_err(|_| JwtBearerError::Malformed)?;
+        if !self.valid_algorithms.contains(&header.alg) {
+            return Err(JwtBearerError::AlgorithmNotAllowed);
+        }
+        Ok(header)
+    }
+
+    pub(crate) fn verify_with(
+        &self,
+        configuration: &SigningConfiguration,
+        header: &Header,
+        token: &str,
+    ) -> Result<Map<String, Value>, JwtBearerError> {
+        let issuer = self.issuer.as_deref().or(configuration.issuer());
+        let validation = self.validation(header.alg, issuer);
+        let mut error = JwtBearerError::SigningKeyNotFound;
+        for key in configuration.candidates(header.kid.as_deref(), header.alg) {
+            match decode::<Map<String, Value>>(token, key.decoding_key(), &validation) {
+                Ok(data) => return Ok(data.claims),
+                Err(e) if matches!(e.kind(), ErrorKind::InvalidSignature) => {
+                    error = JwtBearerError::InvalidSignature;
+                }
+                Err(e) => return Err(map_error(e)),
+            }
+        }
+        Err(error)
+    }
+
+    /// Validates `token` with the manager's keys, refreshing once for an unknown key.
+    pub(crate) async fn validate_remote(
+        &self,
+        manager: &ConfigurationManager,
+        token: &str,
+    ) -> Result<Map<String, Value>, JwtBearerError> {
+        let header = self.header(token)?;
+        let configuration = manager
+            .get_configuration()
+            .await
+            .map_err(|error| JwtBearerError::KeysUnavailable(error.to_string()))?;
+        if is_hmac(header.alg) {
+            let key = self
+                .symmetric_key
+                .as_ref()
+                .ok_or(JwtBearerError::AlgorithmNotAllowed)?;
+            let issuer = self.issuer.as_deref().or(configuration.issuer());
+            return decode::<Map<String, Value>>(token, key, &self.validation(header.alg, issuer))
+                .map(|data| data.claims)
+                .map_err(map_error);
+        }
+        match self.verify_with(&configuration, &header, token) {
+            // The key may have been rotated in since the last refresh.
+            Err(JwtBearerError::SigningKeyNotFound) => match manager.request_refresh().await {
+                Some(refreshed) => self.verify_with(&refreshed, &header, token),
+                None => Err(JwtBearerError::SigningKeyNotFound),
+            },
+            result => result,
+        }
+    }
+}
+
+pub(crate) fn is_hmac(algorithm: Algorithm) -> bool {
+    matches!(
+        algorithm,
+        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
+    )
+}
+
+/// Converts JWT claims to a principal. Strings, numbers, and booleans become one claim; string
+/// arrays become one claim per value (`role_claim`, `roles`, and `role` map to `role`). Claim
+/// types in `skip` are dropped.
+pub(crate) fn claims_to_principal(
+    claims: Map<String, Value>,
+    authentication_type: &str,
+    role_claim: &str,
+    skip: &[&str],
+) -> ClaimsPrincipal {
+    let mut converted = Vec::new();
+    for (key, value) in claims {
+        if skip.contains(&key.as_str()) {
+            continue;
+        }
+        match value {
+            Value::String(s) => converted.push(Claim::new(key, s)),
+            Value::Number(n) => converted.push(Claim::new(key, n.to_string())),
+            Value::Bool(b) => converted.push(Claim::new(key, b.to_string())),
+            Value::Array(items) => {
+                let is_role = key == role_claim || key == "roles" || key == "role";
+                for item in items {
+                    if let Some(s) = item.as_str() {
+                        let claim_type = if is_role { "role" } else { key.as_str() };
+                        converted.push(Claim::new(claim_type, s));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ClaimsPrincipal::authenticated(authentication_type, converted)
+}
+
 enum Keys {
     Static {
         key: DecodingKey,
@@ -531,6 +671,7 @@ enum Keys {
 /// Validates `Authorization: Bearer <token>` headers as JWTs.
 pub struct JwtBearerHandler {
     options: JwtBearerOptions,
+    validator: TokenValidator,
     keys: Keys,
 }
 
@@ -568,7 +709,21 @@ impl JwtBearerHandler {
                 )?
             }
         };
-        Ok(Self { options, keys })
+        let validator = TokenValidator {
+            issuer: options.issuer.clone(),
+            audience: options.audience.clone(),
+            validate_audience: options.validate_audience,
+            validate_exp: options.validate_exp,
+            validate_nbf: options.validate_nbf,
+            leeway_secs: options.leeway_secs,
+            valid_algorithms: options.valid_algorithms.clone(),
+            symmetric_key: None,
+        };
+        Ok(Self {
+            options,
+            validator,
+            keys,
+        })
     }
 
     fn client(options: &JwtBearerOptions, client: Option<Arc<HttpClient>>) -> Arc<HttpClient> {
@@ -601,107 +756,31 @@ impl JwtBearerHandler {
         }
     }
 
-    fn validation(&self, algorithm: Algorithm, issuer: Option<&str>) -> Validation {
-        let mut validation = Validation::new(algorithm);
-        validation.validate_exp = self.options.validate_exp;
-        validation.validate_nbf = self.options.validate_nbf;
-        validation.leeway = self.options.leeway_secs;
-        let mut required = vec!["exp"];
-        if let Some(issuer) = issuer {
-            validation.set_issuer(&[issuer]);
-            required.push("iss");
-        }
-        if !self.options.validate_audience {
-            validation.validate_aud = false;
-        } else if let Some(audience) = &self.options.audience {
-            validation.set_audience(&[audience]);
-            required.push("aud");
-        }
-        validation.set_required_spec_claims(&required);
-        validation
-    }
-
-    fn verify_with(
-        &self,
-        configuration: &SigningConfiguration,
-        header: &Header,
-        token: &str,
-    ) -> Result<Map<String, Value>, JwtBearerError> {
-        let issuer = self.options.issuer.as_deref().or(configuration.issuer());
-        let validation = self.validation(header.alg, issuer);
-        let mut error = JwtBearerError::SigningKeyNotFound;
-        for key in configuration.candidates(header.kid.as_deref(), header.alg) {
-            match decode::<Map<String, Value>>(token, key.decoding_key(), &validation) {
-                Ok(data) => return Ok(data.claims),
-                Err(e) if matches!(e.kind(), ErrorKind::InvalidSignature) => {
-                    error = JwtBearerError::InvalidSignature;
-                }
-                Err(e) => return Err(map_error(e)),
-            }
-        }
-        Err(error)
-    }
-
     async fn validate_token(&self, token: &str) -> Result<Map<String, Value>, JwtBearerError> {
         match &self.keys {
             Keys::Static { key, algorithm } => {
-                let validation = self.validation(*algorithm, self.options.issuer.as_deref());
+                let validation = self
+                    .validator
+                    .validation(*algorithm, self.validator.issuer.as_deref());
                 decode::<Map<String, Value>>(token, key, &validation)
                     .map(|data| data.claims)
                     .map_err(map_error)
             }
             Keys::KeySet(configuration) => {
-                let header = self.key_set_header(token)?;
-                self.verify_with(configuration, &header, token)
+                let header = self.validator.header(token)?;
+                self.validator.verify_with(configuration, &header, token)
             }
-            Keys::Remote(manager) => {
-                let header = self.key_set_header(token)?;
-                let configuration = manager
-                    .get_configuration()
-                    .await
-                    .map_err(|error| JwtBearerError::KeysUnavailable(error.to_string()))?;
-                match self.verify_with(&configuration, &header, token) {
-                    // The key may have been rotated in since the last refresh.
-                    Err(JwtBearerError::SigningKeyNotFound) => {
-                        match manager.request_refresh().await {
-                            Some(refreshed) => self.verify_with(&refreshed, &header, token),
-                            None => Err(JwtBearerError::SigningKeyNotFound),
-                        }
-                    }
-                    result => result,
-                }
-            }
+            Keys::Remote(manager) => self.validator.validate_remote(manager, token).await,
         }
-    }
-
-    fn key_set_header(&self, token: &str) -> Result<Header, JwtBearerError> {
-        let header = decode_header(token).map_err(|_| JwtBearerError::Malformed)?;
-        if !self.options.valid_algorithms.contains(&header.alg) {
-            return Err(JwtBearerError::AlgorithmNotAllowed);
-        }
-        Ok(header)
     }
 
     fn principal(&self, claims: Map<String, Value>) -> ClaimsPrincipal {
-        let mut converted = Vec::new();
-        for (key, value) in claims {
-            match value {
-                Value::String(s) => converted.push(Claim::new(key, s)),
-                Value::Number(n) => converted.push(Claim::new(key, n.to_string())),
-                Value::Bool(b) => converted.push(Claim::new(key, b.to_string())),
-                Value::Array(items) => {
-                    let is_role = key == self.options.role_claim || key == "roles" || key == "role";
-                    for item in items {
-                        if let Some(s) = item.as_str() {
-                            let claim_type = if is_role { "role" } else { key.as_str() };
-                            converted.push(Claim::new(claim_type, s));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        ClaimsPrincipal::authenticated(&self.options.scheme_name, converted)
+        claims_to_principal(
+            claims,
+            &self.options.scheme_name,
+            &self.options.role_claim,
+            &[],
+        )
     }
 
     async fn run(&self, context: &RequestContext) -> AuthenticationResult {

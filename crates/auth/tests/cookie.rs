@@ -157,8 +157,9 @@ async fn sign_in_writes_a_protected_cookie_that_authenticates_later_requests() {
     }
     // A session cookie: no Max-Age unless the ticket is persistent.
     assert!(!set_cookie.contains("Max-Age"), "{set_cookie}");
-    // The ticket is encrypted: no claim value is readable in the cookie.
-    assert!(!set_cookie.contains("u1") && !set_cookie.contains("member"));
+    // The ticket is encrypted: no claim value is readable in the cookie. Only a long value is
+    // checked: a short one such as "u1" appears by chance in ~7% of random base64url cookies.
+    assert!(!set_cookie.contains("member"), "{set_cookie}");
     assert_eq!(body_text(login).await, "signed in");
 
     let cookie = set_cookie.split(';').next().unwrap().to_string();

@@ -92,7 +92,7 @@ pub trait AuthenticationContextExt {
     ) -> impl Future<Output = WebResult<Option<String>>> + Send + 'a;
 }
 
-fn service(context: &RequestContext) -> WebResult<Arc<AuthenticationService>> {
+pub(crate) fn service(context: &RequestContext) -> WebResult<Arc<AuthenticationService>> {
     context
         .services()
         .get_optional::<AuthenticationService>()?
