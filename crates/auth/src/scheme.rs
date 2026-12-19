@@ -4,9 +4,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use http::{HeaderValue, StatusCode, header};
-use rustnx_web::{RequestContext, Results, WebError, WebResponse, WebResult};
+use rustnx_web::{
+    Antiforgery, AntiforgeryTokenOptions, RequestContext, Results, WebError, WebResponse, WebResult,
+};
 
-use crate::claims::ClaimsPrincipal;
+use crate::claims::{AuthContextExt, ClaimsPrincipal};
 use crate::ticket::{AuthenticationProperties, AuthenticationTicket};
 
 /// Default login path browser schemes redirect to on challenge.
@@ -345,6 +347,7 @@ pub struct AuthenticationService {
     default_sign_in_scheme: Option<String>,
     default_sign_out_scheme: Option<String>,
     require_authenticated_sign_in: bool,
+    rotate_antiforgery: bool,
     handlers: Vec<Arc<dyn AuthenticationHandler>>,
     request_handlers: Vec<Arc<dyn AuthenticationHandler>>,
 }
@@ -373,6 +376,7 @@ impl AuthenticationService {
             default_sign_in_scheme: None,
             default_sign_out_scheme: None,
             require_authenticated_sign_in: true,
+            rotate_antiforgery: true,
             handlers,
             request_handlers,
         }
@@ -412,6 +416,14 @@ impl AuthenticationService {
     /// ASP.NET Core's `RequireAuthenticatedSignIn`).
     pub fn with_require_authenticated_sign_in(mut self, require: bool) -> Self {
         self.require_authenticated_sign_in = require;
+        self
+    }
+
+    /// Whether a successful `sign_in` / `sign_out` rotates the antiforgery tokens when an
+    /// [`Antiforgery`] service is registered (default `true`). Rotating stops a token issued
+    /// before login (or to another user) from being replayed after it.
+    pub fn with_rotate_antiforgery(mut self, rotate: bool) -> Self {
+        self.rotate_antiforgery = rotate;
         self
     }
 
@@ -700,7 +712,9 @@ impl AuthenticationService {
             ticket.authentication_scheme = Some(handler.name().to_string());
         }
         forget_cached_result(context, handler.name());
-        handler.sign_in(context, &ticket).await
+        let response = handler.sign_in(context, &ticket).await?;
+        self.rotate_antiforgery_tokens(context, Some(&ticket.principal))?;
+        Ok(response)
     }
 
     /// Signs out using the default sign-out scheme.
@@ -721,7 +735,43 @@ impl AuthenticationService {
     ) -> WebResult<WebResponse> {
         let handler = self.resolve_handler(scheme, AuthenticationOperation::SignOut)?;
         forget_cached_result(context, handler.name());
-        handler.sign_out(context, properties).await
+        let response = handler.sign_out(context, properties).await?;
+        self.rotate_antiforgery_tokens(context, None)?;
+        Ok(response)
+    }
+
+    /// Issues a fresh antiforgery cookie and request token for the user who is now signed in
+    /// (`Some`) or for an anonymous user (`None`). The tokens are available to the endpoint via
+    /// `Antiforgery::issued_tokens` / `get_and_store_tokens`.
+    fn rotate_antiforgery_tokens(
+        &self,
+        context: &RequestContext,
+        principal: Option<&ClaimsPrincipal>,
+    ) -> WebResult<()> {
+        if !self.rotate_antiforgery {
+            return Ok(());
+        }
+        let Some(antiforgery) = context.services().get_optional::<Antiforgery>()? else {
+            return Ok(());
+        };
+        let mut options = AntiforgeryTokenOptions::default();
+        options.rotate = true;
+        match principal {
+            // Resolve the binding as the new user: the session resolver reads the request's
+            // user, which sign-in does not change.
+            Some(principal) => {
+                let previous = context.user();
+                context.set_user(principal.clone());
+                let result = antiforgery.get_and_store_tokens_with(context, options);
+                context.set_user(previous);
+                result?;
+            }
+            None => {
+                options.session_token = Some(None);
+                antiforgery.get_and_store_tokens_with(context, options)?;
+            }
+        }
+        Ok(())
     }
 
     fn configured_default(&self, operation: AuthenticationOperation) -> Option<&str> {
