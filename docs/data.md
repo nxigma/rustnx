@@ -220,7 +220,7 @@ let revenue: Vec<CustomerRevenue> = db
   ```
 
 - `try_order_by("column", Order::Asc)` takes a column name, for sort keys chosen at run time; unmapped names fail with `DataError::InvalidEntity`.
-- Projections are never tracked. Navigations in projections and `include` come in 0.13.
+- Projections are never tracked. Navigations in projections and `include` come in 0.14.
 
 ## Change Tracking & Writes
 
