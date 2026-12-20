@@ -86,7 +86,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.12", features = ["web"] }
+rustnx = { version = "0.13", features = ["web"] }
 ```
 
 ```rust
@@ -165,7 +165,7 @@ Plan, design decisions, and acceptance criteria: [v0.13.0 roadmap](./docs/roadma
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
 - [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
-- [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (proposed)
+- [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (released in 0.13.0)
 
 ## Trademark Notice
 
