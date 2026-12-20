@@ -1,9 +1,10 @@
-#![cfg(feature = "sqlite")]
+mod common;
 
+use std::sync::Arc;
+
+use common::TestDb;
 use futures_util::StreamExt;
-use rustnx_data::{
-    Column, DataError, DbContext, DbContextOptions, DbPool, DbQuery, Entity, FromRow, count,
-};
+use rustnx_data::{Column, DataError, DbBackend, DbContext, DbQuery, Entity, FromRow, count};
 
 #[derive(Debug, Clone, PartialEq, Entity)]
 #[entity(table = "orders")]
@@ -56,14 +57,11 @@ fn order(id: i64, customer_id: i64, status: &str, total: i64) -> Order {
     }
 }
 
-async fn seeded_context() -> DbContext {
-    let pool = DbPool::connect(&DbContextOptions::new("sqlite::memory:"))
-        .await
-        .unwrap();
-    let db = DbContext::new(pool);
+async fn seeded_context(test_db: Arc<TestDb>) -> DbContext {
+    let db = test_db.context().await;
     db.execute_raw(
-        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, \
-         status TEXT NOT NULL, total INTEGER NOT NULL, note TEXT)",
+        "CREATE TABLE orders (id BIGINT PRIMARY KEY, customer_id BIGINT NOT NULL, \
+         status VARCHAR(64) NOT NULL, total BIGINT NOT NULL, note VARCHAR(255))",
     )
     .await
     .unwrap();
@@ -87,311 +85,566 @@ async fn seeded_context() -> DbContext {
 
 #[tokio::test]
 async fn typed_filters_and_ordering() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let ids: Vec<i64> = db
-        .set::<Order>()
-        .as_no_tracking()
-        .filter(
-            Order::STATUS
-                .eq("paid")
-                .and(Order::TOTAL.ge(1000))
-                .or(Order::NOTE.is_not_null()),
-        )
-        .order_by_desc(Order::CUSTOMER_ID)
-        .then_by(Order::TOTAL)
-        .to_list()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|o| o.id)
-        .collect();
-    assert_eq!(ids, [6, 5, 4, 1]);
+        let ids: Vec<i64> = db
+            .set::<Order>()
+            .as_no_tracking()
+            .filter(
+                Order::STATUS
+                    .eq("paid")
+                    .and(Order::TOTAL.ge(1000))
+                    .or(Order::NOTE.is_not_null()),
+            )
+            .order_by_desc(Order::CUSTOMER_ID)
+            .then_by(Order::TOTAL)
+            .to_list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|o| o.id)
+            .collect();
+        assert_eq!(ids, [6, 5, 4, 1]);
 
-    let page = db
-        .set::<Order>()
-        .query()
-        .order_by(Order::ID)
-        .skip(1)
-        .take(2)
-        .to_list()
-        .await
-        .unwrap();
-    assert_eq!(page.iter().map(|o| o.id).collect::<Vec<_>>(), [2, 3]);
+        let page = db
+            .set::<Order>()
+            .query()
+            .order_by(Order::ID)
+            .skip(1)
+            .take(2)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(page.iter().map(|o| o.id).collect::<Vec<_>>(), [2, 3]);
 
-    let refunded = db
-        .set::<Order>()
-        .query()
-        .filter(Order::NOTE.eq("refund"))
-        .first_or_default()
-        .await
-        .unwrap();
-    assert_eq!(refunded.map(|o| o.id), Some(6));
+        let refunded = db
+            .set::<Order>()
+            .query()
+            .filter(Order::NOTE.eq("refund"))
+            .first_or_default()
+            .await
+            .unwrap();
+        assert_eq!(refunded.map(|o| o.id), Some(6));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn query_fragments_compose_as_extension_traits() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let count = db
-        .set::<Order>()
-        .query()
-        .paid()
-        .at_least(1000)
-        .count()
-        .await;
-    assert_eq!(count.unwrap(), 3);
+        let count = db
+            .set::<Order>()
+            .query()
+            .paid()
+            .at_least(1000)
+            .count()
+            .await;
+        assert_eq!(count.unwrap(), 3);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn projection_into_tuples_scalars_and_dtos() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let tuples: Vec<(i64, String)> = db
-        .set::<Order>()
-        .query()
-        .filter(Order::CUSTOMER_ID.eq(20))
-        .select((Order::ID, Order::STATUS))
-        .order_by(Order::ID)
-        .to_list()
-        .await
-        .unwrap();
-    assert_eq!(tuples, [(3, "new".to_string()), (4, "paid".to_string())]);
+        let tuples: Vec<(i64, String)> = db
+            .set::<Order>()
+            .query()
+            .filter(Order::CUSTOMER_ID.eq(20))
+            .select((Order::ID, Order::STATUS))
+            .order_by(Order::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(tuples, [(3, "new".to_string()), (4, "paid".to_string())]);
 
-    let totals: Vec<i64> = db
-        .set::<Order>()
-        .query()
-        .select(Order::TOTAL)
-        .order_by_desc(Order::TOTAL)
-        .take(2)
-        .to_list()
-        .await
-        .unwrap();
-    assert_eq!(totals, [3000, 2500]);
+        let totals: Vec<i64> = db
+            .set::<Order>()
+            .query()
+            .select(Order::TOTAL)
+            .order_by_desc(Order::TOTAL)
+            .take(2)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(totals, [3000, 2500]);
 
-    let notes: Vec<Option<String>> = db
-        .set::<Order>()
-        .query()
-        .filter(Order::CUSTOMER_ID.eq(30))
-        .select(Order::NOTE)
-        .order_by(Order::ID)
-        .to_list()
-        .await
-        .unwrap();
-    assert_eq!(notes, [None, Some("refund".to_string())]);
+        let notes: Vec<Option<String>> = db
+            .set::<Order>()
+            .query()
+            .filter(Order::CUSTOMER_ID.eq(30))
+            .select(Order::NOTE)
+            .order_by(Order::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(notes, [None, Some("refund".to_string())]);
 
-    let summary: Option<OrderSummary> = db
-        .set::<Order>()
-        .query()
-        .select((Order::ID, Order::STATUS))
-        .order_by_desc(Order::ID)
-        .first_or_default()
-        .await
-        .unwrap();
-    assert_eq!(
-        summary,
-        Some(OrderSummary {
-            id: 6,
-            status: "cancelled".to_string()
-        })
-    );
+        let summary: Option<OrderSummary> = db
+            .set::<Order>()
+            .query()
+            .select((Order::ID, Order::STATUS))
+            .order_by_desc(Order::ID)
+            .first_or_default()
+            .await
+            .unwrap();
+        assert_eq!(
+            summary,
+            Some(OrderSummary {
+                id: 6,
+                status: "cancelled".to_string()
+            })
+        );
 
-    // Projections do not attach anything to the change tracker.
-    assert_eq!(db.tracked_count(), 0);
+        // Projections do not attach anything to the change tracker.
+        assert_eq!(db.tracked_count(), 0);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn group_by_with_aggregates_and_having() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let revenue: Vec<CustomerRevenue> = db
-        .set::<Order>()
-        .query()
-        .filter(Order::STATUS.eq("paid"))
-        .group_by(Order::CUSTOMER_ID)
-        .having(count::<Order>().ge(2).or(Order::TOTAL.sum().ge(3000)))
-        .select((Order::CUSTOMER_ID, Order::TOTAL.sum(), count::<Order>()))
-        .order_by(Order::CUSTOMER_ID)
-        .to_list()
-        .await
-        .unwrap();
-    assert_eq!(
-        revenue,
-        [
-            CustomerRevenue {
-                customer_id: 10,
-                revenue: 2000,
-                orders: 2
-            },
-            CustomerRevenue {
-                customer_id: 20,
-                revenue: 3000,
-                orders: 1
-            },
-        ]
-    );
+        let counts: Vec<(i64, i64)> = db
+            .set::<Order>()
+            .query()
+            .filter(Order::STATUS.eq("paid"))
+            .group_by(Order::CUSTOMER_ID)
+            .having(count::<Order>().ge(2))
+            .select((Order::CUSTOMER_ID, count::<Order>()))
+            .order_by(Order::CUSTOMER_ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(counts, [(10, 2)]);
 
-    let (min, max, avg, ids): (i64, i64, f64, i64) = db
-        .set::<Order>()
-        .query()
-        .filter(Order::STATUS.eq("paid"))
-        .select((
-            Order::TOTAL.min(),
-            Order::TOTAL.max(),
-            Order::TOTAL.avg(),
-            Order::ID.count(),
-        ))
-        .first_or_default()
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((min, max, ids), (500, 3000, 4));
-    assert!((avg - 1500.0).abs() < f64::EPSILON);
+        let (min, max, ids): (i64, i64, i64) = db
+            .set::<Order>()
+            .query()
+            .filter(Order::STATUS.eq("paid"))
+            .select((Order::TOTAL.min(), Order::TOTAL.max(), Order::ID.count()))
+            .first_or_default()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((min, max, ids), (500, 3000, 4));
+
+        // TODO(0.13.0 Phase 2): sqlx::Any cannot decode Postgres `Numeric` or MySQL `NewDecimal`
+        // returned by `SUM`/`AVG` on integer columns; enable on all backends once `DbRow` lands.
+        if db.pool().backend() == DbBackend::Sqlite {
+            let revenue: Vec<CustomerRevenue> = db
+                .set::<Order>()
+                .query()
+                .filter(Order::STATUS.eq("paid"))
+                .group_by(Order::CUSTOMER_ID)
+                .having(count::<Order>().ge(2).or(Order::TOTAL.sum().ge(3000)))
+                .select((Order::CUSTOMER_ID, Order::TOTAL.sum(), count::<Order>()))
+                .order_by(Order::CUSTOMER_ID)
+                .to_list()
+                .await
+                .unwrap();
+            assert_eq!(
+                revenue,
+                [
+                    CustomerRevenue {
+                        customer_id: 10,
+                        revenue: 2000,
+                        orders: 2
+                    },
+                    CustomerRevenue {
+                        customer_id: 20,
+                        revenue: 3000,
+                        orders: 1
+                    },
+                ]
+            );
+
+            let avg: f64 = db
+                .set::<Order>()
+                .query()
+                .filter(Order::STATUS.eq("paid"))
+                .select(Order::TOTAL.avg())
+                .first_or_default()
+                .await
+                .unwrap()
+                .unwrap();
+            assert!((avg - 1500.0).abs() < f64::EPSILON);
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn generated_sql_matches_snapshots() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let query = db
-        .set::<Order>()
-        .query()
-        .filter(Order::STATUS.eq("paid").and(Order::TOTAL.ge(1000)))
-        .order_by_desc(Order::ID)
-        .then_by(Order::CUSTOMER_ID)
-        .skip(20)
-        .take(10);
-    assert_eq!(
-        query.to_query_string().unwrap(),
-        r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" = ? AND "total" >= ? ORDER BY "id" DESC, "customer_id" ASC LIMIT ? OFFSET ?"#
-    );
+        let query = db
+            .set::<Order>()
+            .query()
+            .filter(Order::STATUS.eq("paid").and(Order::TOTAL.ge(1000)))
+            .order_by_desc(Order::ID)
+            .then_by(Order::CUSTOMER_ID)
+            .skip(20)
+            .take(10);
+        let expected_query = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" = ? AND "total" >= ? ORDER BY "id" DESC, "customer_id" ASC LIMIT ? OFFSET ?"#
+            }
+            DbBackend::Postgres => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" = $1 AND "total" >= $2 ORDER BY "id" DESC, "customer_id" ASC LIMIT $3 OFFSET $4"#
+            }
+            DbBackend::Mysql => {
+                "SELECT `id`, `customer_id`, `status`, `total`, `note` FROM `orders` WHERE `status` = ? AND `total` >= ? ORDER BY `id` DESC, `customer_id` ASC LIMIT ? OFFSET ?"
+            }
+        };
+        assert_eq!(query.to_query_string().unwrap(), expected_query);
 
-    let grouped = db
-        .set::<Order>()
-        .query()
-        .filter(Order::NOTE.is_null())
-        .group_by(Order::CUSTOMER_ID)
-        .having(count::<Order>().gt(1))
-        .select((Order::CUSTOMER_ID, Order::TOTAL.sum(), count::<Order>()));
-    assert_eq!(
-        grouped.to_query_string().unwrap(),
-        r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > ?"#
-    );
+        let grouped = db
+            .set::<Order>()
+            .query()
+            .filter(Order::NOTE.is_null())
+            .group_by(Order::CUSTOMER_ID)
+            .having(count::<Order>().gt(1))
+            .select((Order::CUSTOMER_ID, Order::TOTAL.sum(), count::<Order>()));
+        let expected_grouped = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > ?"#
+            }
+            DbBackend::Postgres => {
+                r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > $1"#
+            }
+            DbBackend::Mysql => {
+                "SELECT `customer_id`, SUM(`total`), COUNT(*) FROM `orders` WHERE `note` IS NULL GROUP BY `customer_id` HAVING COUNT(*) > ?"
+            }
+        };
+        assert_eq!(grouped.to_query_string().unwrap(), expected_grouped);
 
-    let search = db
-        .set::<Order>()
-        .query()
-        .filter(Order::STATUS.ends_with("_%"));
-    assert_eq!(
-        search.to_query_string().unwrap(),
-        r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" LIKE ? ESCAPE '\'"#
-    );
+        let search = db
+            .set::<Order>()
+            .query()
+            .filter(Order::STATUS.ends_with("_%"));
+        let expected_search = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" LIKE ? ESCAPE '\'"#
+            }
+            DbBackend::Postgres => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "status" LIKE $1 ESCAPE E'\\'"#
+            }
+            DbBackend::Mysql => {
+                r#"SELECT `id`, `customer_id`, `status`, `total`, `note` FROM `orders` WHERE `status` LIKE ? ESCAPE '\\'"#
+            }
+        };
+        assert_eq!(search.to_query_string().unwrap(), expected_search);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn streams_entities_and_projections() {
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
 
-    let mut stream = Box::pin(
-        db.set::<Order>()
+        let mut stream = Box::pin(
+            db.set::<Order>()
+                .query()
+                .filter(Order::STATUS.eq("paid"))
+                .order_by(Order::ID)
+                .stream(),
+        );
+        let mut ids = Vec::new();
+        while let Some(order) = stream.next().await {
+            ids.push(order.unwrap().id);
+        }
+        assert_eq!(ids, [1, 2, 4, 5]);
+        // Tracked streams attach entities as they are yielded.
+        assert_eq!(db.tracked_count(), 4);
+
+        let statuses: Vec<String> = db
+            .set::<Order>()
             .query()
-            .filter(Order::STATUS.eq("paid"))
+            .select(Order::STATUS)
             .order_by(Order::ID)
-            .stream(),
-    );
-    let mut ids = Vec::new();
-    while let Some(order) = stream.next().await {
-        ids.push(order.unwrap().id);
-    }
-    assert_eq!(ids, [1, 2, 4, 5]);
-    // Tracked streams attach entities as they are yielded.
-    assert_eq!(db.tracked_count(), 4);
-
-    let statuses: Vec<String> = db
-        .set::<Order>()
-        .query()
-        .select(Order::STATUS)
-        .order_by(Order::ID)
-        .stream::<String>()
-        .map(Result::unwrap)
-        .collect()
-        .await;
-    assert_eq!(statuses.len(), 6);
-    assert_eq!(statuses[2], "new");
+            .stream::<String>()
+            .map(Result::unwrap)
+            .collect()
+            .await;
+        assert_eq!(statuses.len(), 6);
+        assert_eq!(statuses[2], "new");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn dropping_a_stream_early_releases_the_connection() {
-    // A single-connection pool: a stream that kept its connection would block the next query.
-    let db = seeded_context().await;
+    common::for_each_backend(|test_db| async move {
+        // A single-connection pool: a stream that kept its connection would block the next query.
+        let db = seeded_context(test_db).await;
 
-    let first = Box::pin(
-        db.set::<Order>()
-            .as_no_tracking()
-            .order_by(Order::ID)
-            .stream(),
-    )
-    .next()
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(first.id, 1);
+        let first = Box::pin(
+            db.set::<Order>()
+                .as_no_tracking()
+                .order_by(Order::ID)
+                .stream(),
+        )
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.id, 1);
 
-    let total = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        db.set::<Order>().query().count(),
-    )
-    .await
-    .expect("the dropped stream released its connection")
-    .unwrap();
-    assert_eq!(total, 6);
+        let total = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db.set::<Order>().query().count(),
+        )
+        .await
+        .expect("the dropped stream released its connection")
+        .unwrap();
+        assert_eq!(total, 6);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn streams_read_inside_an_explicit_transaction() {
-    let db = seeded_context().await;
-    let tx = db.begin_transaction().await.unwrap();
-    db.execute_raw("INSERT INTO orders VALUES (7, 40, 'new', 10, NULL)")
-        .await
-        .unwrap();
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let tx = db.begin_transaction().await.unwrap();
+        db.execute_raw("INSERT INTO orders VALUES (7, 40, 'new', 10, NULL)")
+            .await
+            .unwrap();
 
-    let ids: Vec<i64> = db
-        .set::<Order>()
-        .as_no_tracking()
-        .filter(Order::CUSTOMER_ID.eq(40))
-        .stream()
-        .map(|order| order.unwrap().id)
-        .collect()
-        .await;
-    assert_eq!(ids, [7]);
+        let ids: Vec<i64> = db
+            .set::<Order>()
+            .as_no_tracking()
+            .filter(Order::CUSTOMER_ID.eq(40))
+            .stream()
+            .map(|order| order.unwrap().id)
+            .collect()
+            .await;
+        assert_eq!(ids, [7]);
 
-    tx.rollback().await.unwrap();
-    assert_eq!(db.set::<Order>().query().count().await.unwrap(), 6);
+        tx.rollback().await.unwrap();
+        assert_eq!(db.set::<Order>().query().count().await.unwrap(), 6);
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn invalid_columns_fail_every_terminal_operation() {
-    let db = seeded_context().await;
-    let unmapped = Column::<Order, String>::new("password_hash");
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let unmapped = Column::<Order, String>::new("password_hash");
 
-    let streamed: Vec<_> = db
-        .set::<Order>()
-        .query()
-        .order_by(unmapped)
-        .stream()
-        .collect()
-        .await;
-    assert!(matches!(
-        streamed.as_slice(),
-        [Err(DataError::InvalidEntity(_))]
-    ));
+        let streamed: Vec<_> = db
+            .set::<Order>()
+            .query()
+            .order_by(unmapped)
+            .stream()
+            .collect()
+            .await;
+        assert!(matches!(
+            streamed.as_slice(),
+            [Err(DataError::InvalidEntity(_))]
+        ));
 
-    let projected = db
-        .set::<Order>()
-        .query()
-        .group_by(unmapped)
-        .select(Order::ID)
-        .to_list::<i64>()
-        .await;
-    assert!(matches!(projected, Err(DataError::InvalidEntity(_))));
+        let projected = db
+            .set::<Order>()
+            .query()
+            .group_by(unmapped)
+            .select(Order::ID)
+            .to_list::<i64>()
+            .await;
+        assert!(matches!(projected, Err(DataError::InvalidEntity(_))));
+    })
+    .await;
+}
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "flags")]
+struct Flag {
+    #[key]
+    id: i64,
+    enabled: bool,
+    verified: Option<bool>,
+}
+
+#[tokio::test]
+async fn bool_columns_round_trip_and_filter_on_all_backends() {
+    common::for_each_backend(|test_db| async move {
+        let db = test_db.context().await;
+        db.execute_raw(
+            "CREATE TABLE flags (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL, verified BOOLEAN)",
+        )
+        .await
+        .unwrap();
+
+        let flags = db.set::<Flag>();
+        flags.add(&Flag {
+            id: 1,
+            enabled: true,
+            verified: Some(false),
+        });
+        flags.add(&Flag {
+            id: 2,
+            enabled: false,
+            verified: None,
+        });
+        db.save_changes().await.unwrap();
+        db.clear_tracker();
+
+        let enabled = flags
+            .as_no_tracking()
+            .filter(Flag::ENABLED.eq(true))
+            .order_by(Flag::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(
+            enabled,
+            [Flag {
+                id: 1,
+                enabled: true,
+                verified: Some(false)
+            }]
+        );
+
+        let all = flags.as_no_tracking().order_by(Flag::ID).to_list().await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(!all[1].enabled);
+        assert_eq!(all[1].verified, None);
+
+        let projected: Vec<(bool, Option<bool>)> = flags
+            .query()
+            .select((Flag::ENABLED, Flag::VERIFIED))
+            .order_by(Flag::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(projected, [(true, Some(false)), (false, None)]);
+    })
+    .await;
+}
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "primitive_records")]
+struct PrimitiveRecord {
+    #[key]
+    id: i64,
+    active: bool,
+    small: i16,
+    int_val: i32,
+    float_val: f32,
+    double_val: f64,
+    #[column(max_length = 64)]
+    label: String,
+    payload: Vec<u8>,
+    opt_label: Option<String>,
+    opt_bytes: Option<Vec<u8>>,
+}
+
+#[tokio::test]
+async fn all_primitives_and_options_round_trip_on_all_backends() {
+    use rustnx_data::ColumnType;
+
+    let meta = PrimitiveRecord::metadata();
+    assert_eq!(
+        meta.column("active").unwrap().column_type,
+        Some(ColumnType::Boolean)
+    );
+    assert_eq!(
+        meta.column("small").unwrap().column_type,
+        Some(ColumnType::SmallInt)
+    );
+    assert_eq!(
+        meta.column("int_val").unwrap().column_type,
+        Some(ColumnType::Integer)
+    );
+    assert_eq!(
+        meta.column("id").unwrap().column_type,
+        Some(ColumnType::BigInt)
+    );
+    assert_eq!(
+        meta.column("float_val").unwrap().column_type,
+        Some(ColumnType::Float)
+    );
+    assert_eq!(
+        meta.column("double_val").unwrap().column_type,
+        Some(ColumnType::Double)
+    );
+    assert_eq!(
+        meta.column("label").unwrap().column_type,
+        Some(ColumnType::String(Some(64)))
+    );
+    assert_eq!(
+        meta.column("payload").unwrap().column_type,
+        Some(ColumnType::Bytes)
+    );
+    assert_eq!(
+        meta.column("opt_label").unwrap().column_type,
+        Some(ColumnType::String(None))
+    );
+
+    common::for_each_backend(|test_db| async move {
+        let db = test_db.context().await;
+        let create_sql = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                "CREATE TABLE primitive_records (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, small SMALLINT NOT NULL, int_val INTEGER NOT NULL, float_val REAL NOT NULL, double_val REAL NOT NULL, label VARCHAR(64) NOT NULL, payload BLOB NOT NULL, opt_label VARCHAR(64), opt_bytes BLOB)"
+            }
+            DbBackend::Postgres => {
+                "CREATE TABLE primitive_records (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, small SMALLINT NOT NULL, int_val INTEGER NOT NULL, float_val REAL NOT NULL, double_val DOUBLE PRECISION NOT NULL, label VARCHAR(64) NOT NULL, payload BYTEA NOT NULL, opt_label VARCHAR(64), opt_bytes BYTEA)"
+            }
+            DbBackend::Mysql => {
+                "CREATE TABLE primitive_records (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, small SMALLINT NOT NULL, int_val INT NOT NULL, float_val FLOAT NOT NULL, double_val DOUBLE NOT NULL, label VARCHAR(64) NOT NULL, payload BLOB NOT NULL, opt_label VARCHAR(64), opt_bytes BLOB)"
+            }
+        };
+        db.execute_raw(create_sql).await.unwrap();
+
+        let first = PrimitiveRecord {
+            id: 1,
+            active: true,
+            small: -12,
+            int_val: 123_456,
+            float_val: 1.5,
+            double_val: 3.25,
+            label: "alpha".to_string(),
+            payload: vec![1, 2, 3, 255],
+            opt_label: Some("present".to_string()),
+            opt_bytes: Some(vec![9, 8]),
+        };
+        let second = PrimitiveRecord {
+            id: 2,
+            active: false,
+            small: 42,
+            int_val: -99,
+            float_val: -0.5,
+            double_val: 0.125,
+            label: "beta".to_string(),
+            payload: vec![],
+            opt_label: None,
+            opt_bytes: None,
+        };
+
+        let set = db.set::<PrimitiveRecord>();
+        set.add(&first);
+        set.add(&second);
+        db.save_changes().await.unwrap();
+        db.clear_tracker();
+
+        let loaded = set
+            .as_no_tracking()
+            .order_by(PrimitiveRecord::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(loaded, [first, second]);
+    })
+    .await;
 }

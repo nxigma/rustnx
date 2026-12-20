@@ -23,21 +23,26 @@ data = ["dep:rustnx-data"]
 data-sqlite = ["data", "rustnx-data/sqlite"]
 data-postgres = ["data", "rustnx-data/postgres"]
 data-mysql = ["data", "rustnx-data/mysql"]
+data-uuid = ["data", "rustnx-data/uuid"]
+data-chrono = ["data", "rustnx-data/chrono"]
+data-time = ["data", "rustnx-data/time"]
+data-decimal = ["data", "rustnx-data/decimal"]
+data-json = ["data", "rustnx-data/json"]
 resilience = ["dep:rustnx-resilience"]
 http = ["dep:rustnx-http"]
 telemetry = ["web", "dep:rustnx-telemetry"]
 full = ["web", "auth", "health-checks", "openapi-scalar", "data-sqlite", "resilience", "telemetry", "http"]
 
 [dependencies]
-rustnx-hosting = { version = "0.12.1", path = "../hosting" }
-rustnx-web = { version = "0.12.1", path = "../web", optional = true }
-rustnx-auth = { version = "0.12.1", path = "../auth", optional = true }
-rustnx-health-checks = { version = "0.12.1", path = "../health-checks", optional = true }
-rustnx-openapi = { version = "0.12.1", path = "../openapi", optional = true }
-rustnx-data = { version = "0.12.1", path = "../data", default-features = false, optional = true }
-rustnx-resilience = { version = "0.12.1", path = "../resilience", optional = true }
-rustnx-telemetry = { version = "0.12.1", path = "../telemetry", optional = true }
-rustnx-http = { version = "0.12.1", path = "../http", optional = true }
+rustnx-hosting = { version = "0.13.0", path = "../hosting" }
+rustnx-web = { version = "0.13.0", path = "../web", optional = true }
+rustnx-auth = { version = "0.13.0", path = "../auth", optional = true }
+rustnx-health-checks = { version = "0.13.0", path = "../health-checks", optional = true }
+rustnx-openapi = { version = "0.13.0", path = "../openapi", optional = true }
+rustnx-data = { version = "0.13.0", path = "../data", default-features = false, optional = true }
+rustnx-resilience = { version = "0.13.0", path = "../resilience", optional = true }
+rustnx-telemetry = { version = "0.13.0", path = "../telemetry", optional = true }
+rustnx-http = { version = "0.13.0", path = "../http", optional = true }
 
 [dev-dependencies]
 bytes = "1.12.2"

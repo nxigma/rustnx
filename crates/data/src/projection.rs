@@ -1,10 +1,10 @@
 use sea_query::SimpleExpr;
-use sqlx::Row;
-use sqlx::any::AnyRow;
 
+use crate::backend::DbRow;
 use crate::column::{AggregateExpr, Column};
 use crate::entity::Entity;
 use crate::error::Result;
+use crate::value::{ColumnRef, DbValue};
 
 /// Decodes a projected SQL row into a tuple, named DTO, or scalar value.
 ///
@@ -15,20 +15,20 @@ pub trait Projection: Sized {
     const COLUMN_COUNT: usize;
 
     /// Decodes this projection from `row`, starting at column `offset`.
-    fn from_projected_row(row: &AnyRow, offset: usize) -> Result<Self>;
+    fn from_projected_row(row: &DbRow, offset: usize) -> Result<Self>;
 }
 
 /// Convenience trait for decoding a value from column zero of a SQL row.
 pub trait FromRow: Sized {
     /// Decodes the value from a SQL row.
-    fn from_row(row: &AnyRow) -> Result<Self>;
+    fn from_row(row: &DbRow) -> Result<Self>;
 }
 
 impl<T> FromRow for T
 where
     T: Projection,
 {
-    fn from_row(row: &AnyRow) -> Result<Self> {
+    fn from_row(row: &DbRow) -> Result<Self> {
         Self::from_projected_row(row, 0)
     }
 }
@@ -39,8 +39,8 @@ macro_rules! impl_scalar_projection {
             impl Projection for $ty {
                 const COLUMN_COUNT: usize = 1;
 
-                fn from_projected_row(row: &AnyRow, offset: usize) -> Result<Self> {
-                    Ok(row.try_get::<$ty, _>(offset)?)
+                fn from_projected_row(row: &DbRow, offset: usize) -> Result<Self> {
+                    <$ty as DbValue>::from_row(row, ColumnRef::Index(offset))
                 }
             }
         )+
@@ -49,14 +49,51 @@ macro_rules! impl_scalar_projection {
 
 impl_scalar_projection!(bool, f32, f64, i16, i32, i64, String, Vec<u8>);
 
-impl<T> Projection for Option<T>
+#[cfg(feature = "uuid")]
+impl_scalar_projection!(uuid::Uuid);
+
+#[cfg(feature = "chrono")]
+impl_scalar_projection!(
+    chrono::DateTime<chrono::Utc>,
+    chrono::NaiveDateTime,
+    chrono::NaiveDate,
+    chrono::NaiveTime,
+);
+
+#[cfg(feature = "time")]
+impl_scalar_projection!(
+    time::OffsetDateTime,
+    time::PrimitiveDateTime,
+    time::Date,
+    time::Time,
+);
+
+#[cfg(feature = "decimal")]
+impl_scalar_projection!(rust_decimal::Decimal);
+
+#[cfg(feature = "json")]
+impl_scalar_projection!(serde_json::Value);
+
+#[cfg(feature = "json")]
+impl<T> Projection for crate::value::Json<T>
 where
-    T: sqlx::Type<sqlx::Any> + for<'r> sqlx::Decode<'r, sqlx::Any>,
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
 {
     const COLUMN_COUNT: usize = 1;
 
-    fn from_projected_row(row: &AnyRow, offset: usize) -> Result<Self> {
-        Ok(row.try_get::<Option<T>, _>(offset)?)
+    fn from_projected_row(row: &DbRow, offset: usize) -> Result<Self> {
+        <Self as DbValue>::from_row(row, ColumnRef::Index(offset))
+    }
+}
+
+impl<T> Projection for Option<T>
+where
+    T: DbValue,
+{
+    const COLUMN_COUNT: usize = 1;
+
+    fn from_projected_row(row: &DbRow, offset: usize) -> Result<Self> {
+        <Self as DbValue>::from_row(row, ColumnRef::Index(offset))
     }
 }
 
@@ -68,7 +105,7 @@ macro_rules! impl_projection_tuple {
         {
             const COLUMN_COUNT: usize = 0 $(+ <$ty as Projection>::COLUMN_COUNT)+;
 
-            fn from_projected_row(row: &AnyRow, offset: usize) -> Result<Self> {
+            fn from_projected_row(row: &DbRow, offset: usize) -> Result<Self> {
                 let mut __offset = offset;
                 $(
                     let $value = <$ty as Projection>::from_projected_row(row, __offset)?;
@@ -162,7 +199,7 @@ pub trait SelectExpression<E: Entity> {
     fn selection_exprs(&self) -> Vec<SimpleExpr>;
 }
 
-impl<E: Entity, T> SelectExpression<E> for Column<E, T> {
+impl<E: Entity, T: DbValue> SelectExpression<E> for Column<E, T> {
     fn selection_exprs(&self) -> Vec<SimpleExpr> {
         vec![sea_query::Expr::col(self.name()).into()]
     }

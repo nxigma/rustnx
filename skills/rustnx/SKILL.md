@@ -25,7 +25,7 @@ This skill is the entry point. Read the linked reference or example for the task
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.12", features = ["web"] }
+rustnx = { version = "0.13", features = ["web"] }
 ```
 
 ```rust

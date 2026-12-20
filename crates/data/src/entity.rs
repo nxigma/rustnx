@@ -2,8 +2,8 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use sea_query::{Alias, Value};
-use sqlx::any::AnyRow;
 
+use crate::backend::DbRow;
 use crate::error::Result;
 use crate::model::{ColumnMetadata, EntityMetadata, KeyMetadata};
 
@@ -72,8 +72,8 @@ pub trait Entity: Clone + Send + Sync + 'static {
     /// Ordered column values matching [`Entity::columns`].
     fn to_values(&self) -> Vec<sea_query::Value>;
 
-    /// Hydrates an entity from a `sqlx::any::AnyRow`.
-    fn from_row(row: &AnyRow) -> Result<Self>;
+    /// Hydrates an entity from a [`DbRow`].
+    fn from_row(row: &DbRow) -> Result<Self>;
 }
 
 /// Helper to create a `sea_query::Alias` for a column or table identifier.

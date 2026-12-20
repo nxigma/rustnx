@@ -1,20 +1,21 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use sea_query::{Expr, ExprTrait, Func, LikeExpr, SimpleExpr, Value};
+use sea_query::{Expr, ExprTrait, Func, LikeExpr, SimpleExpr};
 
 use crate::entity::{Entity, col};
+use crate::value::{ColumnInput, DbValue};
 
 /// Typed handle for a mapped entity column.
 ///
 /// The derive macro creates one associated constant per mapped field:
 /// `Order::TOTAL_AMOUNT: Column<Order, i64>`.
-pub struct Column<E: Entity, T> {
+pub struct Column<E: Entity, T: DbValue> {
     name: &'static str,
     _marker: PhantomData<fn() -> (E, T)>,
 }
 
-impl<E: Entity, T> Column<E, T> {
+impl<E: Entity, T: DbValue> Column<E, T> {
     /// Creates a column handle mapped to `name`.
     pub const fn new(name: &'static str) -> Self {
         Self {
@@ -29,15 +30,15 @@ impl<E: Entity, T> Column<E, T> {
     }
 }
 
-impl<E: Entity, T> Clone for Column<E, T> {
+impl<E: Entity, T: DbValue> Clone for Column<E, T> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<E: Entity, T> Copy for Column<E, T> {}
+impl<E: Entity, T: DbValue> Copy for Column<E, T> {}
 
-impl<E: Entity, T> fmt::Debug for Column<E, T> {
+impl<E: Entity, T: DbValue> fmt::Debug for Column<E, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Column").field(&self.name).finish()
     }
@@ -83,7 +84,7 @@ impl<E: Entity> ColumnExpr<E> {
     }
 }
 
-impl<E: Entity, T> Column<E, T> {
+impl<E: Entity, T: DbValue> Column<E, T> {
     fn col_expr(self) -> Expr {
         Expr::col(col(self.name))
     }
@@ -119,7 +120,7 @@ impl<E: Entity, T> Column<E, T> {
     }
 }
 
-impl<E: Entity, T> Column<E, T> {
+impl<E: Entity, T: DbValue> Column<E, T> {
     /// Builds `COUNT(column)`.
     pub fn count(self) -> AggregateExpr<E, i64> {
         AggregateExpr::new(self.col_expr().count())
@@ -136,7 +137,7 @@ impl<E: Entity, T> Column<E, T> {
     }
 }
 
-impl<E: Entity, T> Column<E, T>
+impl<E: Entity, T: DbValue> Column<E, T>
 where
     T: Numeric,
 {
@@ -151,38 +152,35 @@ where
     }
 }
 
-impl<E: Entity, T> Column<E, T>
-where
-    T: Into<Value>,
-{
+impl<E: Entity, T: ColumnInput> Column<E, T> {
     /// Builds `column = value`.
-    pub fn eq(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().eq(value.into().into()))
+    pub fn eq(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().eq(T::input_to_value(value.into())))
     }
 
     /// Builds `column <> value`.
-    pub fn ne(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().ne(value.into().into()))
+    pub fn ne(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().ne(T::input_to_value(value.into())))
     }
 
     /// Builds `column > value`.
-    pub fn gt(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gt(value.into().into()))
+    pub fn gt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().gt(T::input_to_value(value.into())))
     }
 
     /// Builds `column >= value`.
-    pub fn ge(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gte(value.into().into()))
+    pub fn ge(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().gte(T::input_to_value(value.into())))
     }
 
     /// Builds `column < value`.
-    pub fn lt(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lt(value.into().into()))
+    pub fn lt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().lt(T::input_to_value(value.into())))
     }
 
     /// Builds `column <= value`.
-    pub fn le(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lte(value.into().into()))
+    pub fn le(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(self.col_expr().lte(T::input_to_value(value.into())))
     }
 }
 
@@ -207,6 +205,8 @@ impl Numeric for i32 {}
 impl Numeric for i64 {}
 impl Numeric for f32 {}
 impl Numeric for f64 {}
+#[cfg(feature = "decimal")]
+impl Numeric for rust_decimal::Decimal {}
 
 /// Typed SQL aggregate expression over entity `E`.
 #[derive(Debug, Clone)]
@@ -235,36 +235,36 @@ impl<E: Entity, T> AggregateExpr<E, T> {
 
 impl<E: Entity, T> AggregateExpr<E, T>
 where
-    T: Into<Value>,
+    T: ColumnInput,
 {
     /// Builds `aggregate = value`.
-    pub fn eq(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::eq(self.expr, value.into().into()))
+    pub fn eq(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::eq(self.expr, T::input_to_value(value.into())))
     }
 
     /// Builds `aggregate <> value`.
-    pub fn ne(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::ne(self.expr, value.into().into()))
+    pub fn ne(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::ne(self.expr, T::input_to_value(value.into())))
     }
 
     /// Builds `aggregate > value`.
-    pub fn gt(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::gt(self.expr, value.into().into()))
+    pub fn gt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::gt(self.expr, T::input_to_value(value.into())))
     }
 
     /// Builds `aggregate >= value`.
-    pub fn ge(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::gte(self.expr, value.into().into()))
+    pub fn ge(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::gte(self.expr, T::input_to_value(value.into())))
     }
 
     /// Builds `aggregate < value`.
-    pub fn lt(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::lt(self.expr, value.into().into()))
+    pub fn lt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::lt(self.expr, T::input_to_value(value.into())))
     }
 
     /// Builds `aggregate <= value`.
-    pub fn le(self, value: impl Into<T>) -> ColumnExpr<E> {
-        ColumnExpr::new(ExprTrait::lte(self.expr, value.into().into()))
+    pub fn le(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
+        ColumnExpr::new(ExprTrait::lte(self.expr, T::input_to_value(value.into())))
     }
 }
 

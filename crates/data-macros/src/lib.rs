@@ -34,6 +34,17 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Derives `rustnx_data::DbValue` and `rustnx_data::Projection` for a single-field newtype
+/// struct or a unit enum.
+#[proc_macro_derive(DbValue, attributes(db_value))]
+pub fn derive_db_value(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_db_value(input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
 /// Derives `rustnx_data::DbContextBase` for an application context struct.
 ///
 /// Every named field must be a `DbSet<E>`; the derive adds each entity to the
@@ -131,7 +142,7 @@ fn expand_from_row(input: DeriveInput) -> syn::Result<TokenStream2> {
             const COLUMN_COUNT: usize = #count;
 
             fn from_projected_row(
-                row: &#krate::__private::sqlx::any::AnyRow,
+                row: &#krate::DbRow,
                 __offset: usize,
             ) -> #krate::Result<Self> {
                 let mut __offset = __offset;
@@ -275,6 +286,7 @@ struct ColumnConfig {
     precision: Option<u8>,
     scale: Option<u8>,
     skip: bool,
+    converter: Option<syn::Path>,
 }
 
 struct FieldSpec {
@@ -288,6 +300,7 @@ struct FieldSpec {
 
 struct MappedField {
     ident: Ident,
+    ty: Type,
     value_ty: Type,
     column_name: LitStr,
     const_ident: Ident,
@@ -296,6 +309,7 @@ struct MappedField {
     max_length: Option<u32>,
     precision: Option<u8>,
     scale: Option<u8>,
+    converter: Option<syn::Path>,
 }
 
 struct NavigationField {
@@ -308,6 +322,7 @@ struct KeyField {
     ident: Ident,
     ty: Type,
     column_name: LitStr,
+    converter: Option<syn::Path>,
 }
 
 fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
@@ -388,8 +403,6 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             continue;
         }
 
-        validate_column_type(&spec.ty)?;
-
         let (value_ty, nullable) = match outer_generic(&spec.ty, "Option") {
             Some(inner) => (inner.clone(), true),
             None => (spec.ty.clone(), false),
@@ -415,6 +428,7 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ident: spec.ident.clone(),
                 ty: spec.ty.clone(),
                 column_name: column_name.clone(),
+                converter: spec.column.converter.clone(),
             });
         }
 
@@ -425,6 +439,7 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
         );
         mapped.push(MappedField {
             ident: spec.ident,
+            ty: spec.ty,
             value_ty,
             column_name,
             const_ident,
@@ -433,6 +448,7 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             max_length: spec.column.max_length,
             precision: spec.column.precision,
             scale: spec.column.scale,
+            converter: spec.column.converter,
         });
     }
 
@@ -446,11 +462,14 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
     let struct_ident = &input.ident;
     let table_lit = &table;
     let mapped_cols: Vec<&LitStr> = mapped.iter().map(|f| &f.column_name).collect();
-    let mapped_idents: Vec<&Ident> = mapped.iter().map(|f| &f.ident).collect();
 
     let column_metas = mapped.iter().map(|field| {
         let name = &field.column_name;
         let type_name_ty = &field.value_ty;
+        let column_ty = match &field.converter {
+            Some(conv) => quote!(#krate::Converted<#conv>),
+            None => quote!(#type_name_ty),
+        };
         let nullable = field.nullable;
         let max_length = option_u32(field.max_length);
         let precision = option_u8(field.precision);
@@ -460,6 +479,11 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             #krate::ColumnMetadata {
                 name: #name,
                 type_name: ::core::any::type_name::<#type_name_ty>(),
+                column_type: ::core::option::Option::Some(
+                    <#column_ty as #krate::DbValue>::column_type()
+                        .with_max_length(#max_length)
+                        .with_precision_scale(#precision, #scale)
+                ),
                 nullable: #nullable,
                 max_length: #max_length,
                 precision: #precision,
@@ -498,11 +522,17 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
     let (key_type, key_method, key_value_method, key_values_method) = if keys.len() == 1 {
         let key_type = quote!(#(#key_tys)*);
         let key_method = quote!(self.#(#key_idents)*.clone());
+        let key_to_val = match &keys[0].converter {
+            Some(conv) => {
+                quote!(#krate::DbValue::to_value(&<#conv as #krate::ValueConverter>::to_provider(key)))
+            }
+            None => quote!(#krate::DbValue::to_value(key)),
+        };
         let key_value_method = quote! {
             fn key_value(
                 key: &Self::Key,
             ) -> #krate::__private::sea_query::Value {
-                #krate::__private::sea_query::Value::from(key.clone())
+                #key_to_val
             }
         };
         let key_values_method = quote! {
@@ -516,8 +546,14 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
     } else {
         let key_type = quote!((#(#key_tys),*));
         let key_method = quote!((#(self.#key_idents.clone()),*));
-        let key_values = tup_indices(keys.len())
-            .map(|idx| quote!(#krate::__private::sea_query::Value::from(key.#idx.clone())));
+        let key_values = tup_indices(keys.len()).zip(keys.iter()).map(|(idx, key)| {
+            match &key.converter {
+                Some(conv) => {
+                    quote!(#krate::DbValue::to_value(&<#conv as #krate::ValueConverter>::to_provider(&key.#idx)))
+                }
+                None => quote!(#krate::DbValue::to_value(&key.#idx)),
+            }
+        });
         let key_values_method = quote! {
             fn key_values(
                 key: &Self::Key,
@@ -535,10 +571,68 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
     let column_consts = mapped.iter().map(|field| {
         let const_ident = &field.const_ident;
         let value_ty = &field.value_ty;
+        let column_ty = match &field.converter {
+            Some(conv) => quote!(#krate::Converted<#conv>),
+            None => quote!(#value_ty),
+        };
         let column_name = &field.column_name;
         quote! {
-            pub const #const_ident: #krate::Column<Self, #value_ty> =
+            pub const #const_ident: #krate::Column<Self, #column_ty> =
                 #krate::Column::new(#column_name);
+        }
+    });
+
+    let to_value_exprs = mapped.iter().map(|field| {
+        let ident = &field.ident;
+        match &field.converter {
+            Some(conv) if field.nullable => quote! {
+                match &self.#ident {
+                    ::core::option::Option::Some(__v) => {
+                        #krate::DbValue::to_value(&<#conv as #krate::ValueConverter>::to_provider(__v))
+                    }
+                    ::core::option::Option::None => {
+                        <<#conv as #krate::ValueConverter>::Provider as #krate::DbValue>::column_type()
+                            .null_value()
+                    }
+                }
+            },
+            Some(conv) => quote! {
+                #krate::DbValue::to_value(&<#conv as #krate::ValueConverter>::to_provider(&self.#ident))
+            },
+            None => quote!(#krate::DbValue::to_value(&self.#ident)),
+        }
+    });
+
+    let from_row_inits = mapped.iter().map(|field| {
+        let ident = &field.ident;
+        let col = &field.column_name;
+        let ty = &field.ty;
+        match &field.converter {
+            Some(conv) if field.nullable => quote! {
+                #ident: if row.is_null(#col)? {
+                    ::core::option::Option::None
+                } else {
+                    ::core::option::Option::Some(
+                        <#conv as #krate::ValueConverter>::from_provider(
+                            <<#conv as #krate::ValueConverter>::Provider as #krate::DbValue>::from_row(
+                                row,
+                                #krate::ColumnRef::Name(#col),
+                            )?,
+                        )?
+                    )
+                }
+            },
+            Some(conv) => quote! {
+                #ident: <#conv as #krate::ValueConverter>::from_provider(
+                    <<#conv as #krate::ValueConverter>::Provider as #krate::DbValue>::from_row(
+                        row,
+                        #krate::ColumnRef::Name(#col),
+                    )?,
+                )?
+            },
+            None => quote! {
+                #ident: <#ty as #krate::DbValue>::from_row(row, #krate::ColumnRef::Name(#col))?
+            },
         }
     });
 
@@ -592,17 +686,14 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             fn to_values(
                 &self,
             ) -> ::std::vec::Vec<#krate::__private::sea_query::Value> {
-                ::std::vec![
-                    #(#krate::__private::sea_query::Value::from(self.#mapped_idents.clone())),*
-                ]
+                ::std::vec![#(#to_value_exprs),*]
             }
 
             fn from_row(
-                row: &#krate::__private::sqlx::any::AnyRow,
+                row: &#krate::DbRow,
             ) -> #krate::Result<Self> {
-                use #krate::__private::sqlx::Row as _;
                 ::core::result::Result::Ok(Self {
-                    #(#mapped_idents: row.try_get(#mapped_cols)?,)*
+                    #(#from_row_inits,)*
                     #(#skipped_defaults),*
                 })
             }
@@ -664,6 +755,7 @@ fn parse_field(ident: Ident, field: &syn::Field) -> syn::Result<FieldSpec> {
             precision: None,
             scale: None,
             skip: false,
+            converter: None,
         },
     };
 
@@ -718,9 +810,15 @@ fn parse_column_attr(attr: &Attribute, column: &mut ColumnConfig) -> syn::Result
                     return Err(meta.error("duplicate `skip` in #[column]"));
                 }
                 column.skip = true;
+            } else if meta.path.is_ident("converter") {
+                if column.converter.is_some() {
+                    return Err(meta.error("duplicate `converter` in #[column]"));
+                }
+                let path: syn::Path = meta.value()?.parse()?;
+                column.converter = Some(path);
             } else {
                 return Err(meta.error(
-                    "unsupported #[column] attribute; expected name, max_length, precision, scale, or skip",
+                    "unsupported #[column] attribute; expected name, max_length, precision, scale, skip, or converter",
                 ));
             }
             Ok(())
@@ -741,77 +839,6 @@ fn require_path_attr(attr: &Attribute, name: &str) -> syn::Result<()> {
             format!("#[{name}] takes no arguments"),
         ))
     }
-}
-
-fn validate_column_type(ty: &Type) -> syn::Result<()> {
-    let inner = outer_generic(ty, "Option").unwrap_or(ty);
-    if outer_generic(inner, "Option").is_some() {
-        return Err(unsupported_column_type(ty));
-    }
-    let is_supported = match inner {
-        Type::Path(type_path) if type_path.qself.is_none() => {
-            let Some(segment) = type_path.path.segments.last() else {
-                return Err(unsupported_column_type(ty));
-            };
-            let prefix = type_path
-                .path
-                .segments
-                .iter()
-                .take(type_path.path.segments.len() - 1)
-                .map(|s| s.ident.to_string())
-                .collect::<Vec<_>>()
-                .join("::");
-            if !matches!(
-                prefix.as_str(),
-                "" | "std"
-                    | "core"
-                    | "alloc"
-                    | "std::string"
-                    | "alloc::string"
-                    | "std::vec"
-                    | "alloc::vec"
-            ) {
-                return Err(unsupported_column_type(ty));
-            }
-            match segment.ident.to_string().as_str() {
-                "bool" | "f32" | "f64" | "i16" | "i32" | "i64" | "String" => {
-                    matches!(segment.arguments, PathArguments::None)
-                }
-                "Vec" => is_u8_vec(segment),
-                _ => false,
-            }
-        }
-        _ => false,
-    };
-    if is_supported {
-        Ok(())
-    } else {
-        Err(unsupported_column_type(ty))
-    }
-}
-
-fn is_u8_vec(segment: &syn::PathSegment) -> bool {
-    let PathArguments::AngleBracketed(args) = &segment.arguments else {
-        return false;
-    };
-    if args.args.len() != 1 {
-        return false;
-    }
-    let Some(GenericArgument::Type(Type::Path(inner))) = args.args.first() else {
-        return false;
-    };
-    if inner.qself.is_some() || inner.path.segments.len() != 1 {
-        return false;
-    }
-    inner.path.segments[0].ident == "u8"
-        && matches!(inner.path.segments[0].arguments, PathArguments::None)
-}
-
-fn unsupported_column_type(ty: &Type) -> syn::Error {
-    syn::Error::new_spanned(
-        ty,
-        "unsupported column type for #[derive(Entity)]; expected bool, f32, f64, i16, i32, i64, String, Vec<u8>, or Option<T> of one of those",
-    )
 }
 
 fn outer_generic<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
@@ -936,4 +963,387 @@ fn find_dependency() -> Option<DataDependency> {
         }
     }
     facade
+}
+
+#[derive(Clone, Copy)]
+enum RenameRule {
+    Lowercase,
+    Uppercase,
+    PascalCase,
+    CamelCase,
+    SnakeCase,
+    ScreamingSnakeCase,
+    KebabCase,
+}
+
+impl RenameRule {
+    fn parse(s: &str, span: Span) -> syn::Result<Self> {
+        match s {
+            "lowercase" => Ok(Self::Lowercase),
+            "UPPERCASE" => Ok(Self::Uppercase),
+            "PascalCase" => Ok(Self::PascalCase),
+            "camelCase" => Ok(Self::CamelCase),
+            "snake_case" => Ok(Self::SnakeCase),
+            "SCREAMING_SNAKE_CASE" => Ok(Self::ScreamingSnakeCase),
+            "kebab-case" => Ok(Self::KebabCase),
+            other => Err(syn::Error::new(
+                span,
+                format!(
+                    "unsupported rename_all `{other}`; expected lowercase, UPPERCASE, PascalCase, camelCase, snake_case, SCREAMING_SNAKE_CASE, or kebab-case"
+                ),
+            )),
+        }
+    }
+
+    fn apply(self, variant: &str) -> String {
+        let words = split_pascal_words(variant);
+        match self {
+            Self::Lowercase => variant.to_ascii_lowercase(),
+            Self::Uppercase => variant.to_ascii_uppercase(),
+            Self::PascalCase => variant.to_string(),
+            Self::CamelCase => {
+                let mut out = String::new();
+                for (idx, word) in words.iter().enumerate() {
+                    if idx == 0 {
+                        out.push_str(&word.to_ascii_lowercase());
+                    } else {
+                        out.push_str(&capitalize(word));
+                    }
+                }
+                out
+            }
+            Self::SnakeCase => words
+                .iter()
+                .map(|w| w.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join("_"),
+            Self::ScreamingSnakeCase => words
+                .iter()
+                .map(|w| w.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join("_"),
+            Self::KebabCase => words
+                .iter()
+                .map(|w| w.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join("-"),
+        }
+    }
+}
+
+fn split_pascal_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for ch in input.chars() {
+        if ch.is_ascii_uppercase() && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut s = first.to_ascii_uppercase().to_string();
+            s.push_str(&chars.as_str().to_ascii_lowercase());
+            s
+        }
+        None => String::new(),
+    }
+}
+
+fn expand_db_value(input: DeriveInput) -> syn::Result<TokenStream2> {
+    let krate = data_crate();
+    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "generic types are not supported by #[derive(DbValue)]",
+        ));
+    }
+    let ident = &input.ident;
+
+    match &input.data {
+        Data::Struct(data) => {
+            let (access, construct, inner_ty) = match &data.fields {
+                Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                    let ty = &fields.unnamed[0].ty;
+                    (quote!(&self.0), quote!(Self), ty)
+                }
+                Fields::Named(fields) if fields.named.len() == 1 => {
+                    let field_ident = fields.named[0]
+                        .ident
+                        .as_ref()
+                        .expect("named field has ident");
+                    let ty = &fields.named[0].ty;
+                    (
+                        quote!(&self.#field_ident),
+                        quote!(|v| Self { #field_ident: v }),
+                        ty,
+                    )
+                }
+                _ => {
+                    return Err(syn::Error::new(
+                        input.ident.span(),
+                        "#[derive(DbValue)] on structs requires a single-field newtype struct",
+                    ));
+                }
+            };
+
+            Ok(quote! {
+                impl #krate::DbValue for #ident {
+                    fn to_value(&self) -> #krate::__private::sea_query::Value {
+                        <#inner_ty as #krate::DbValue>::to_value(#access)
+                    }
+
+                    fn from_row(
+                        row: &#krate::DbRow,
+                        column: #krate::ColumnRef<'_>,
+                    ) -> #krate::Result<Self> {
+                        <#inner_ty as #krate::DbValue>::from_row(row, column).map(#construct)
+                    }
+
+                    fn column_type() -> #krate::ColumnType {
+                        <#inner_ty as #krate::DbValue>::column_type()
+                    }
+                }
+
+                impl #krate::Projection for #ident {
+                    const COLUMN_COUNT: usize = 1;
+
+                    fn from_projected_row(
+                        row: &#krate::DbRow,
+                        offset: usize,
+                    ) -> #krate::Result<Self> {
+                        <Self as #krate::DbValue>::from_row(row, #krate::ColumnRef::Index(offset))
+                    }
+                }
+
+                impl #krate::ColumnInput for #ident {
+                    type Input = Self;
+
+                    fn input_to_value(input: Self) -> #krate::__private::sea_query::Value {
+                        #krate::DbValue::to_value(&input)
+                    }
+                }
+            })
+        }
+        Data::Enum(data) => {
+            let mut rename_all: Option<RenameRule> = None;
+            let mut repr_ty: Option<Type> = None;
+
+            for attr in &input.attrs {
+                if !attr.path().is_ident("db_value") {
+                    continue;
+                }
+                attr.parse_nested_meta(|meta| {
+                    if meta.path.is_ident("rename_all") {
+                        if rename_all.is_some() {
+                            return Err(meta.error("duplicate `rename_all` in #[db_value]"));
+                        }
+                        let lit: LitStr = meta.value()?.parse()?;
+                        rename_all = Some(RenameRule::parse(&lit.value(), lit.span())?);
+                    } else if meta.path.is_ident("repr") {
+                        if repr_ty.is_some() {
+                            return Err(meta.error("duplicate `repr` in #[db_value]"));
+                        }
+                        let ty: Type = meta.value()?.parse()?;
+                        let valid = matches!(
+                            &ty,
+                            Type::Path(tp) if tp.qself.is_none()
+                                && tp.path.segments.len() == 1
+                                && matches!(
+                                    tp.path.segments[0].ident.to_string().as_str(),
+                                    "i16" | "i32" | "i64"
+                                )
+                        );
+                        if !valid {
+                            return Err(syn::Error::new_spanned(
+                                &ty,
+                                "unsupported #[db_value(repr = ...)]; expected i16, i32, or i64",
+                            ));
+                        }
+                        repr_ty = Some(ty);
+                    } else {
+                        return Err(meta.error(
+                            "unsupported #[db_value] attribute; expected rename_all or repr",
+                        ));
+                    }
+                    Ok(())
+                })?;
+            }
+
+            if repr_ty.is_some() && rename_all.is_some() {
+                return Err(syn::Error::new(
+                    input.ident.span(),
+                    "#[db_value(repr = ...)] cannot be combined with rename_all",
+                ));
+            }
+
+            if data.variants.is_empty() {
+                return Err(syn::Error::new(
+                    input.ident.span(),
+                    "#[derive(DbValue)] requires at least one enum variant",
+                ));
+            }
+
+            let mut variant_idents = Vec::with_capacity(data.variants.len());
+            let mut variant_names = Vec::with_capacity(data.variants.len());
+
+            for variant in &data.variants {
+                if !matches!(variant.fields, Fields::Unit) {
+                    return Err(syn::Error::new(
+                        variant.ident.span(),
+                        "#[derive(DbValue)] on enums supports unit variants only",
+                    ));
+                }
+                let mut explicit_rename: Option<LitStr> = None;
+                for attr in &variant.attrs {
+                    if !attr.path().is_ident("db_value") {
+                        continue;
+                    }
+                    attr.parse_nested_meta(|meta| {
+                        if meta.path.is_ident("rename") {
+                            if explicit_rename.is_some() {
+                                return Err(meta.error("duplicate `rename` in #[db_value]"));
+                            }
+                            let lit: LitStr = meta.value()?.parse()?;
+                            explicit_rename = Some(lit);
+                            Ok(())
+                        } else {
+                            Err(meta.error(
+                                "unsupported #[db_value] variant attribute; expected rename",
+                            ))
+                        }
+                    })?;
+                }
+                if repr_ty.is_some() && explicit_rename.is_some() {
+                    return Err(syn::Error::new(
+                        variant.ident.span(),
+                        "#[db_value(rename = ...)] cannot be used with #[db_value(repr = ...)]",
+                    ));
+                }
+                let name_lit = match explicit_rename {
+                    Some(lit) => lit,
+                    None => {
+                        let raw = variant.ident.to_string();
+                        let renamed = match rename_all {
+                            Some(rule) => rule.apply(&raw),
+                            None => raw,
+                        };
+                        LitStr::new(&renamed, variant.ident.span())
+                    }
+                };
+                variant_idents.push(&variant.ident);
+                variant_names.push(name_lit);
+            }
+
+            let enum_name = ident.to_string();
+            let db_value_impl = if let Some(repr) = repr_ty {
+                quote! {
+                    impl #krate::DbValue for #ident {
+                        fn to_value(&self) -> #krate::__private::sea_query::Value {
+                            let __disc: #repr = match self {
+                                #(Self::#variant_idents => Self::#variant_idents as #repr,)*
+                            };
+                            <#repr as #krate::DbValue>::to_value(&__disc)
+                        }
+
+                        fn from_row(
+                            row: &#krate::DbRow,
+                            column: #krate::ColumnRef<'_>,
+                        ) -> #krate::Result<Self> {
+                            let __disc = <#repr as #krate::DbValue>::from_row(row, column)?;
+                            match __disc {
+                                #(__x if __x == Self::#variant_idents as #repr => ::core::result::Result::Ok(Self::#variant_idents),)*
+                                __other => ::core::result::Result::Err(#krate::DataError::Database(
+                                    #krate::__private::sqlx::Error::ColumnDecode {
+                                        index: ::std::format!("{column:?}"),
+                                        source: ::std::format!(
+                                            "invalid integer value `{__other}` for enum `{}`",
+                                            #enum_name
+                                        )
+                                        .into(),
+                                    },
+                                )),
+                            }
+                        }
+
+                        fn column_type() -> #krate::ColumnType {
+                            <#repr as #krate::DbValue>::column_type()
+                        }
+                    }
+                }
+            } else {
+                quote! {
+                    impl #krate::DbValue for #ident {
+                        fn to_value(&self) -> #krate::__private::sea_query::Value {
+                            let __label: &'static str = match self {
+                                #(Self::#variant_idents => #variant_names,)*
+                            };
+                            #krate::__private::sea_query::Value::String(::core::option::Option::Some(
+                                ::std::boxed::Box::new(__label.to_string()),
+                            ))
+                        }
+
+                        fn from_row(
+                            row: &#krate::DbRow,
+                            column: #krate::ColumnRef<'_>,
+                        ) -> #krate::Result<Self> {
+                            let __label = <::std::string::String as #krate::DbValue>::from_row(row, column)?;
+                            match __label.as_str() {
+                                #(#variant_names => ::core::result::Result::Ok(Self::#variant_idents),)*
+                                __other => ::core::result::Result::Err(#krate::DataError::Database(
+                                    #krate::__private::sqlx::Error::ColumnDecode {
+                                        index: ::std::format!("{column:?}"),
+                                        source: ::std::format!(
+                                            "invalid string value `{__other}` for enum `{}`",
+                                            #enum_name
+                                        )
+                                        .into(),
+                                    },
+                                )),
+                            }
+                        }
+
+                        fn column_type() -> #krate::ColumnType {
+                            #krate::ColumnType::String(::core::option::Option::None)
+                        }
+                    }
+                }
+            };
+
+            Ok(quote! {
+                #db_value_impl
+
+                impl #krate::Projection for #ident {
+                    const COLUMN_COUNT: usize = 1;
+
+                    fn from_projected_row(
+                        row: &#krate::DbRow,
+                        offset: usize,
+                    ) -> #krate::Result<Self> {
+                        <Self as #krate::DbValue>::from_row(row, #krate::ColumnRef::Index(offset))
+                    }
+                }
+
+                impl #krate::ColumnInput for #ident {
+                    type Input = Self;
+
+                    fn input_to_value(input: Self) -> #krate::__private::sea_query::Value {
+                        #krate::DbValue::to_value(&input)
+                    }
+                }
+            })
+        }
+        Data::Union(_) => Err(syn::Error::new(
+            input.ident.span(),
+            "#[derive(DbValue)] does not support unions",
+        )),
+    }
 }
