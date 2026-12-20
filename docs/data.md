@@ -27,7 +27,7 @@ struct Order {
     #[column(skip)]
     cached_label: String, // not mapped; filled with `Default::default()` when loaded
     #[navigation]
-    customer: Option<Customer>, // relation metadata only; not loaded in 0.12
+    customer: Option<Customer>, // relation metadata only; loaded queries come in 0.14
 }
 ```
 
@@ -42,7 +42,7 @@ struct Order {
 
 `Option<T>` fields are nullable columns. Hand-written `impl Entity` (with `columns`, `to_values`, `from_row`) keeps working; use `Column::<E, T>::new("name")` to get typed columns for it.
 
-Column values go through `sqlx::Any`, so 0.12 supports its primitives: integers, `f32`/`f64`, `String`, `bool`, `Vec<u8>`, and `Option` of them. On SQLite, `bool` fields cannot be loaded (the `Any` driver decodes SQLite booleans as integers); map flags as `i64` (`0`/`1`) there, or use a nullable timestamp such as `deleted_at: Option<i64>`. Native types (`UUID`, `TIMESTAMPTZ`, `JSONB`, `Decimal`) and value converters come in 0.13.
+Column values implement `DbValue`, supporting primitives (`bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `String`, `Vec<u8>`), `Option<T>`, optional native types (`Uuid`, `chrono`, `time`, `Decimal`, `serde_json::Value`, `Json<T>`), and domain types (`#[derive(DbValue)]` or `ValueConverter`). See [Native Database Types](#native-database-types) and [Domain Types](#domain-types-derivedbvalue--valueconverter) below.
 
 ## Model Configuration
 
@@ -65,7 +65,7 @@ impl EntityTypeConfiguration for Order {
 }
 ```
 
-`has_unique_index` and `has_key((A, B))` (composite keys) are also available. The model is validated when it is built: duplicate columns or tables, key and index columns that are not mapped, and relations with a missing or unknown foreign key return `DataError::InvalidEntity`. Foreign keys and navigations of the wrong entity do not compile. The metadata is for validation and future migration generation; 0.12 does not create tables.
+`has_unique_index` and `has_key((A, B))` (composite keys) are also available. The model is validated when it is built: duplicate columns or tables, key and index columns that are not mapped, facet mismatches (`max_length` on non-string or `precision`/`scale` on non-numeric providers), and relations with a missing or unknown foreign key return `DataError::InvalidEntity`. Foreign keys and navigations of the wrong entity do not compile. The metadata is for validation and future migration generation (0.15); `#[derive(Entity)]` does not create tables automatically.
 
 ## Application Contexts
 
