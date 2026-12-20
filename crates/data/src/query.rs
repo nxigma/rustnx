@@ -4,7 +4,6 @@ use std::task::{Context, Poll};
 
 use futures_core::Stream;
 use sea_query::{Expr, OnConflict, Order, Query, SelectStatement, SimpleExpr};
-use sqlx::Row;
 
 use crate::column::{Column, ColumnExpr};
 use crate::context::{DbContext, RowStream, fetch_all_bound, fetch_optional_bound, stream_bound};
@@ -12,6 +11,7 @@ use crate::entity::{Entity, col};
 use crate::error::{DataError, Result};
 use crate::interceptor::CommandKind;
 use crate::projection::{Projection, SelectExpression};
+use crate::value::{ColumnInput, DbValue};
 
 /// Typed set of [`Entity`] records within a [`DbContext`](struct@crate::DbContext).
 pub struct DbSet<E: Entity> {
@@ -117,8 +117,9 @@ impl<E: Entity> DbSet<E> {
         if entities.is_empty() {
             return Ok(0);
         }
-        let stmt = upsert_statement(entities)?;
-        let (sql, values) = self.context.inner.pool.backend().build_insert(&stmt);
+        let backend = self.context.inner.pool.backend();
+        let stmt = upsert_statement(entities, backend)?;
+        let (sql, values) = backend.build_insert(&stmt);
         self.context
             .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::Upsert)
             .await
@@ -174,7 +175,10 @@ fn apply_key_filter<E: Entity>(mut query: DbQuery<E>, key: &E::Key) -> DbQuery<E
     query
 }
 
-fn upsert_statement<E: Entity>(entities: &[E]) -> Result<sea_query::InsertStatement> {
+fn upsert_statement<E: Entity>(
+    entities: &[E],
+    backend: crate::backend::DbBackend,
+) -> Result<sea_query::InsertStatement> {
     let key_columns = E::key_columns();
     let update_columns: Vec<_> = E::columns()
         .iter()
@@ -183,7 +187,15 @@ fn upsert_statement<E: Entity>(entities: &[E]) -> Result<sea_query::InsertStatem
         .collect();
     let mut on_conflict = OnConflict::columns(key_columns.iter().map(|column| col(column)));
     if update_columns.is_empty() {
-        on_conflict.do_nothing();
+        if backend == crate::backend::DbBackend::Mysql {
+            if let Some(first_key) = key_columns.first() {
+                // MySQL rejects `ON DUPLICATE KEY IGNORE` from sea-query's `do_nothing()`.
+                // Updating the key to its own value is a no-op that preserves existing rows.
+                on_conflict.update_columns([col(first_key)]);
+            }
+        } else {
+            on_conflict.do_nothing();
+        }
     } else {
         on_conflict.update_columns(update_columns);
     }
@@ -207,11 +219,13 @@ pub struct UpdateSetters<E: Entity> {
 
 impl<E: Entity> UpdateSetters<E> {
     /// Sets `column` to `value` for every matching row.
-    pub fn set<T>(&mut self, column: Column<E, T>, value: impl Into<T>) -> &mut Self
-    where
-        T: Into<sea_query::Value>,
-    {
-        self.assignments.push((column.name(), value.into().into()));
+    pub fn set<T: ColumnInput>(
+        &mut self,
+        column: Column<E, T>,
+        value: impl Into<T::Input>,
+    ) -> &mut Self {
+        self.assignments
+            .push((column.name(), T::input_to_value(value.into())));
         self
     }
 }
@@ -271,7 +285,7 @@ fn record_validation_error<E: Entity>(validation_error: &mut Option<String>, col
 fn push_order<E: Entity>(
     select: &mut SelectStatement,
     validation_error: &mut Option<String>,
-    column: Column<E, impl Sized>,
+    column: Column<E, impl DbValue>,
     order: Order,
 ) {
     let name = column.name();
@@ -302,7 +316,7 @@ impl<E: Entity> DbQuery<E> {
     }
 
     /// Adds an ascending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn order_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -313,7 +327,7 @@ impl<E: Entity> DbQuery<E> {
     }
 
     /// Adds a descending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by_desc<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn order_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -324,7 +338,7 @@ impl<E: Entity> DbQuery<E> {
     }
 
     /// Adds a subsequent ascending `ORDER BY` column.
-    pub fn then_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn then_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -335,7 +349,7 @@ impl<E: Entity> DbQuery<E> {
     }
 
     /// Adds a subsequent descending `ORDER BY` column.
-    pub fn then_by_desc<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn then_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -352,7 +366,7 @@ impl<E: Entity> DbQuery<E> {
     }
 
     /// Adds a typed `GROUP BY` column.
-    pub fn group_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn group_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         self.unsupported_for_bulk.get_or_insert("group_by");
         let name = column.name();
         if validate_mapped_column::<E>(name).is_ok() {
@@ -656,7 +670,7 @@ impl<E: Entity> DbSelectQuery<E> {
     }
 
     /// Adds an ascending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn order_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -667,7 +681,7 @@ impl<E: Entity> DbSelectQuery<E> {
     }
 
     /// Adds a descending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by_desc<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn order_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -678,7 +692,7 @@ impl<E: Entity> DbSelectQuery<E> {
     }
 
     /// Adds a subsequent ascending `ORDER BY` column.
-    pub fn then_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn then_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -689,7 +703,7 @@ impl<E: Entity> DbSelectQuery<E> {
     }
 
     /// Adds a subsequent descending `ORDER BY` column.
-    pub fn then_by_desc<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn then_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         push_order(
             &mut self.select,
             &mut self.validation_error,
@@ -700,7 +714,7 @@ impl<E: Entity> DbSelectQuery<E> {
     }
 
     /// Adds a typed `GROUP BY` column.
-    pub fn group_by<T>(mut self, column: Column<E, T>) -> Self {
+    pub fn group_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
         let name = column.name();
         if validate_mapped_column::<E>(name).is_ok() {
             self.select.group_by_col(col(name));
@@ -888,7 +902,7 @@ impl<T> Stream for ValidatedStream<T> {
 
 #[cfg(test)]
 mod tests {
-    use sqlx::any::AnyRow;
+    use crate::backend::DbRow;
 
     use super::*;
     use crate::backend::DbBackend;
@@ -920,7 +934,7 @@ mod tests {
             vec![self.id.into(), self.name.clone().into()]
         }
 
-        fn from_row(_row: &AnyRow) -> Result<Self> {
+        fn from_row(_row: &DbRow) -> Result<Self> {
             unreachable!("not decoded in these tests")
         }
     }
@@ -937,7 +951,7 @@ mod tests {
                 name: "b".to_string(),
             },
         ];
-        let stmt = upsert_statement(&items).unwrap();
+        let stmt = upsert_statement(&items, DbBackend::Sqlite).unwrap();
         assert_eq!(
             DbBackend::Sqlite.build_insert(&stmt).0,
             r#"INSERT INTO "items" ("id", "name") VALUES (?, ?), (?, ?) ON CONFLICT ("id") DO UPDATE SET "name" = "excluded"."name""#

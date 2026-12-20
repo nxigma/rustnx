@@ -12,12 +12,13 @@ pub mod model_builder;
 pub mod projection;
 pub mod query;
 pub mod tracker;
+mod value;
 
 extern crate self as rustnx_data;
 
 pub use backend::{
-    ContextPool, DbBackend, DbContextOptions, DbPool, SqliteJournalMode, SqliteOptions,
-    SqliteSynchronous,
+    ContextPool, DbBackend, DbColumnIndex, DbContextOptions, DbDecode, DbPool, DbRow,
+    SqliteJournalMode, SqliteOptions, SqliteSynchronous,
 };
 pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, count};
 pub use context::{DataServiceCollectionExt, DbContext, DbContextBase, DbTransaction};
@@ -43,10 +44,13 @@ pub use model_builder::{
 };
 pub use projection::{FromRow, Projection, SelectExpression};
 pub use query::{DbQuery, DbSelectQuery, DbSet, UpdateSetters};
-pub use rustnx_data_macros::{DbContext, Entity, FromRow};
+pub use rustnx_data_macros::{DbContext, DbValue, Entity, FromRow};
 pub use sea_query::{ColumnDef, Expr, Order, Table};
 pub use sqlx::Row;
 pub use tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
+#[cfg(feature = "json")]
+pub use value::Json;
+pub use value::{ColumnInput, ColumnRef, ColumnType, Converted, DbValue, ValueConverter};
 
 #[doc(hidden)]
 pub mod __private {

@@ -11,6 +11,32 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rustnx_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+          MYSQL_DATABASE: rustnx_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pmysql"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -24,6 +50,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # --all-features also builds feature-gated tests (scalar, auth, ...).
       - run: cargo test --workspace --all-features
+        env:
+          RUSTNX_TEST_DATABASES: sqlite,postgres,mysql
+          DATABASE_URL_POSTGRES: postgres://postgres:postgres@127.0.0.1:5432/rustnx_test
+          DATABASE_URL_MYSQL: mysql://root:mysql@127.0.0.1:3306/rustnx_test
 
   msrv:
     runs-on: ubuntu-latest

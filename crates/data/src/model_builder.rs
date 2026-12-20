@@ -11,6 +11,7 @@ use crate::model::{
     DeleteBehavior, EntityMetadata, IndexMetadata, KeyMetadata, Navigation, RelationKind,
     RelationMetadata,
 };
+use crate::value::{ColumnType, DbValue};
 
 /// Fluent configuration for one entity type.
 ///
@@ -36,7 +37,7 @@ pub trait ColumnList<E: Entity> {
     fn column_names(self) -> Vec<&'static str>;
 }
 
-impl<E: Entity, T> ColumnList<E> for Column<E, T> {
+impl<E: Entity, T: DbValue> ColumnList<E> for Column<E, T> {
     fn column_names(self) -> Vec<&'static str> {
         vec![self.name()]
     }
@@ -103,7 +104,7 @@ impl<E: Entity> EntityTypeBuilder<E> {
     ///
     /// The returned builder updates the metadata column matching the column
     /// handle. An unmapped column is reported when the model is built.
-    pub fn property<T>(&mut self, column: Column<E, T>) -> PropertyBuilder<'_, E, T> {
+    pub fn property<T: DbValue>(&mut self, column: Column<E, T>) -> PropertyBuilder<'_, E, T> {
         let column_index = self
             .metadata
             .columns
@@ -247,6 +248,10 @@ impl<E: Entity, T> PropertyBuilder<'_, E, T> {
             let column = &mut self.builder.metadata.columns[index];
             column.precision = Some(precision);
             column.scale = Some(scale);
+            if let Some(col_ty) = column.column_type {
+                column.column_type =
+                    Some(col_ty.with_precision_scale(Some(precision), Some(scale)));
+            }
         }
         self
     }
@@ -254,7 +259,12 @@ impl<E: Entity, T> PropertyBuilder<'_, E, T> {
     /// Sets numeric scale without changing precision.
     pub fn has_scale(&mut self, scale: u8) -> &mut Self {
         if let Some(index) = self.column_index {
-            self.builder.metadata.columns[index].scale = Some(scale);
+            let column = &mut self.builder.metadata.columns[index];
+            column.scale = Some(scale);
+            if let Some(col_ty) = column.column_type {
+                column.column_type =
+                    Some(col_ty.with_precision_scale(column.precision, Some(scale)));
+            }
         }
         self
     }
@@ -262,7 +272,11 @@ impl<E: Entity, T> PropertyBuilder<'_, E, T> {
     /// Sets the maximum length for a string-like column.
     pub fn has_max_length(&mut self, max_length: u32) -> &mut Self {
         if let Some(index) = self.column_index {
-            self.builder.metadata.columns[index].max_length = Some(max_length);
+            let column = &mut self.builder.metadata.columns[index];
+            column.max_length = Some(max_length);
+            if let Some(col_ty) = column.column_type {
+                column.column_type = Some(col_ty.with_max_length(Some(max_length)));
+            }
         }
         self
     }
@@ -290,7 +304,7 @@ impl<E: Entity, T: Entity> RelationBuilder<'_, E, T> {
     }
 
     /// Sets the foreign key column on this entity.
-    pub fn has_foreign_key<K>(&mut self, column: Column<E, K>) -> &mut Self {
+    pub fn has_foreign_key<K: DbValue>(&mut self, column: Column<E, K>) -> &mut Self {
         self.builder.metadata.relations[self.relation_index].foreign_key = Some(column.name());
         self
     }
@@ -312,6 +326,30 @@ fn validate_entity(metadata: &EntityMetadata) -> Vec<String> {
                 "entity '{}' declares duplicate column '{}'",
                 metadata.table, column.name
             ));
+        }
+        if let Some(col_ty) = column.column_type {
+            if column.max_length.is_some() && !matches!(col_ty, ColumnType::String(_)) {
+                errors.push(format!(
+                    "column '{}' on entity '{}' has max_length, which requires a string store type (got {:?})",
+                    column.name, metadata.table, col_ty
+                ));
+            }
+            if (column.precision.is_some() || column.scale.is_some())
+                && !matches!(
+                    col_ty,
+                    ColumnType::Decimal(_)
+                        | ColumnType::SmallInt
+                        | ColumnType::Integer
+                        | ColumnType::BigInt
+                        | ColumnType::Float
+                        | ColumnType::Double
+                )
+            {
+                errors.push(format!(
+                    "column '{}' on entity '{}' has precision/scale, which requires a numeric store type (got {:?})",
+                    column.name, metadata.table, col_ty
+                ));
+            }
         }
     }
 

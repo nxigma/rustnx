@@ -43,7 +43,7 @@ impl OnModelCreating for ShopDb {
 }
 ```
 
-- `#[derive(Entity)]` needs `#[entity(table = "...")]` and at least one `#[key]` (several for a composite key). Field attributes: `#[column(name, max_length, precision, scale)]`, `#[column(skip)]`, `#[concurrency_token]`, `#[navigation]` (relation metadata only in 0.12).
+- `#[derive(Entity)]` needs `#[entity(table = "...")]` and at least one `#[key]` (several for a composite key). Field attributes: `#[column(name, max_length, precision, scale, converter)]`, `#[column(skip)]`, `#[concurrency_token]`, `#[navigation]` (relation metadata only in 0.13).
 - Each field gets a typed column constant in `SCREAMING_SNAKE_CASE` (`Order::TOTAL_CENTS`); `Option<T>` fields are nullable.
 - `EntityTypeConfiguration` is EF `IEntityTypeConfiguration<T>` (`property(..).has_max_length / has_precision`, `has_index`, `has_unique_index`, `has_key`, `has_one(..).with_many(..).has_foreign_key(..).on_delete(..)`).
 - `#[derive(DbContext)]` adds every `DbSet` field's entity (with its configuration) to a model built once per context type; `OnModelCreating` is optional. The derive adds `new(DbContext)`, `core()`, `pool()`, `set::<E>()`, `model()`; don't define methods with those names.
@@ -69,6 +69,9 @@ app.map_get("/orders", |FromServices(db): FromServices<ShopDb>| async move {
 ```
 
 - The context type is required: `add_db_context::<ShopDb>` (options `DbContextOptions<ShopDb>`, singleton `ContextPool<ShopDb>`, scoped `ShopDb`), `add_db_context::<DbContext>` (scoped plain `DbContext`), or `add_db_context::<()>` (untyped `DbContextOptions`, pre-0.12 behavior). `add_db_context(|o| ...)` without a type does not compile.
+- Domain types: derive `DbValue` on newtypes and unit enums (`#[db_value(rename_all = "snake_case")]` or `#[db_value(repr = i32)]`), or implement `ValueConverter` with `#[column(converter = ...)]` for external types.
+- Native types: enable `data-uuid`, `data-chrono`, `data-time`, `data-decimal`, `data-json` on `rustnx` (or `uuid`, `chrono`, `time`, `decimal`, `json` on `rustnx-data`).
+- Raw `sqlx` access: use `pool.as_sqlite()`, `pool.as_postgres()`, or `pool.as_mysql()`. Hand-written `Entity::from_row` takes `&DbRow`.
 - One context type per database; each has its own options and pool. Bind from configuration with `add_db_context_from_configuration::<ShopDb>("Database")`.
 - Scoped contexts are one unit of work + `ChangeTracker` per request. `DbContext`, `DbSet`, and `DbQuery` are cheap `Clone` handles (no lifetimes).
 - Options: pool of 10 by default (unshared in-memory SQLite clamps to one connection), `query_tracking_behavior`, `add_interceptor(...)`, and SQLite pragmas `options.sqlite.journal_mode = Some(SqliteJournalMode::Wal)`, `synchronous`, `busy_timeout_ms`.

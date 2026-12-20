@@ -14,11 +14,9 @@ use sea_query::{
     Values as SeaValues,
 };
 use sha2::{Digest, Sha256};
-use sqlx::pool::PoolConnection;
-use sqlx::{Any, Executor, Row};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::backend::{DbBackend, DbPool, bind_any_query};
+use crate::backend::{DbBackend, DbPool, DbRow, DriverConnection};
 use crate::entity::col;
 use crate::error::{DataError, Result};
 
@@ -150,12 +148,12 @@ fn mysql_set_max_execution_time_sql(timeout: Duration) -> String {
     format!("SET SESSION max_execution_time = {ms}")
 }
 
-async fn sqlite_begin_immediate(conn: &mut PoolConnection<Any>, timeout: Duration) -> Result<()> {
+async fn sqlite_begin_immediate(conn: &mut DriverConnection, timeout: Duration) -> Result<()> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        match (&mut *conn).execute("BEGIN IMMEDIATE").await {
+        match conn.execute_raw("BEGIN IMMEDIATE").await {
             Ok(_) => return Ok(()),
-            Err(err) if is_sqlite_busy_error(&err) => {
+            Err(DataError::Database(err)) if is_sqlite_busy_error(&err) => {
                 if tokio::time::Instant::now() >= deadline {
                     return Err(DataError::Migration(format!(
                         "timed out after {}ms acquiring sqlite migration lock: {err}",
@@ -164,7 +162,7 @@ async fn sqlite_begin_immediate(conn: &mut PoolConnection<Any>, timeout: Duratio
                 }
                 tokio::time::sleep(LOCK_POLL_INTERVAL).await;
             }
-            Err(err) => return Err(DataError::Database(err)),
+            Err(err) => return Err(err),
         }
     }
 }
@@ -218,11 +216,14 @@ fn history_table_create_stmt() -> TableCreateStatement {
         .take()
 }
 
-async fn ensure_history_columns(backend: DbBackend, conn: &mut PoolConnection<Any>) -> Result<()> {
+async fn ensure_history_columns(backend: DbBackend, conn: &mut DriverConnection) -> Result<()> {
     match backend {
         DbBackend::Sqlite => {
-            let rows = sqlx::query(&format!("PRAGMA table_info('{MIGRATIONS_TABLE}')"))
-                .fetch_all(&mut **conn)
+            let rows = conn
+                .fetch_all_bound(
+                    &format!("PRAGMA table_info('{MIGRATIONS_TABLE}')"),
+                    SeaValues(Vec::new()),
+                )
                 .await?;
             let mut existing = HashSet::with_capacity(rows.len());
             for row in rows {
@@ -230,46 +231,38 @@ async fn ensure_history_columns(backend: DbBackend, conn: &mut PoolConnection<An
             }
             for (name, def) in AUDIT_COLUMNS {
                 if !existing.contains(name) {
-                    (&mut **conn)
-                        .execute(
-                            format!("ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN {name} {def}")
-                                .as_str(),
-                        )
-                        .await?;
+                    conn.execute_raw(&format!(
+                        "ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN {name} {def}"
+                    ))
+                    .await?;
                 }
             }
         }
         DbBackend::Postgres => {
             for (name, def) in AUDIT_COLUMNS {
-                (&mut **conn)
-                    .execute(
-                        format!(
-                            "ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN IF NOT EXISTS {name} {def}"
-                        )
-                        .as_str(),
-                    )
-                    .await?;
+                conn.execute_raw(&format!(
+                    "ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN IF NOT EXISTS {name} {def}"
+                ))
+                .await?;
             }
         }
         DbBackend::Mysql => {
-            let rows = sqlx::query(
-                "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?",
-            )
-            .bind(MIGRATIONS_TABLE)
-            .fetch_all(&mut **conn)
-            .await?;
+            let rows = conn
+                .fetch_all_bound(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?",
+                    SeaValues(vec![MIGRATIONS_TABLE.into()]),
+                )
+                .await?;
             let mut existing = HashSet::with_capacity(rows.len());
             for row in rows {
                 existing.insert(row.try_get::<String, _>(0)?.to_ascii_lowercase());
             }
             for (name, def) in AUDIT_COLUMNS {
                 if !existing.contains(name) {
-                    (&mut **conn)
-                        .execute(
-                            format!("ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN {name} {def}")
-                                .as_str(),
-                        )
-                        .await?;
+                    conn.execute_raw(&format!(
+                        "ALTER TABLE {MIGRATIONS_TABLE} ADD COLUMN {name} {def}"
+                    ))
+                    .await?;
                 }
             }
         }
@@ -291,7 +284,7 @@ fn applied_records_query(backend: DbBackend) -> (String, SeaValues) {
     backend.build_select(&select)
 }
 
-fn decode_applied_records(rows: Vec<sqlx::any::AnyRow>) -> Result<Vec<AppliedMigration>> {
+fn decode_applied_records(rows: Vec<DbRow>) -> Result<Vec<AppliedMigration>> {
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
         records.push(AppliedMigration {
@@ -307,7 +300,7 @@ fn decode_applied_records(rows: Vec<sqlx::any::AnyRow>) -> Result<Vec<AppliedMig
 /// Helper passed to [`Migration::up`] and [`Migration::down`] for DDL execution.
 pub struct SchemaManager<'a> {
     pool: &'a DbPool,
-    conn: &'a AsyncMutex<Option<PoolConnection<Any>>>,
+    conn: &'a AsyncMutex<Option<DriverConnection>>,
 }
 
 impl<'a> SchemaManager<'a> {
@@ -326,8 +319,7 @@ impl<'a> SchemaManager<'a> {
         let connection = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        let res = (&mut **connection).execute(sql).await?;
-        Ok(res.rows_affected())
+        connection.execute_raw(sql).await
     }
 
     pub async fn create_table(&self, stmt: &TableCreateStatement) -> Result<()> {
@@ -369,12 +361,12 @@ struct MigrationLock {
     lock_key: Option<String>,
     sqlite_in_tx: AtomicBool,
     force_close_on_release: AtomicBool,
-    conn: Arc<AsyncMutex<Option<PoolConnection<Any>>>>,
+    conn: Arc<AsyncMutex<Option<DriverConnection>>>,
 }
 
 impl MigrationLock {
     async fn acquire(pool: &DbPool, timeout: Duration, lock_key: Option<&str>) -> Result<Self> {
-        let mut conn = pool.inner().acquire().await?;
+        let mut conn = pool.acquire_connection().await?;
         let backend = pool.backend();
         let deadline = tokio::time::Instant::now() + timeout;
 
@@ -388,11 +380,15 @@ impl MigrationLock {
             DbBackend::Postgres => {
                 let try_sql = pg_try_lock_sql(lock_key);
                 loop {
-                    let row = match sqlx::query(&try_sql).fetch_one(&mut *conn).await {
-                        Ok(row) => row,
+                    let row = match conn.fetch_optional_raw(&try_sql).await {
+                        Ok(Some(row)) => row,
+                        Ok(None) => {
+                            let _ = conn.close().await;
+                            return Err(DataError::Database(sqlx::Error::RowNotFound));
+                        }
                         Err(err) => {
                             let _ = conn.close().await;
-                            return Err(DataError::Database(err));
+                            return Err(err);
                         }
                     };
                     let acquired = match row.try_get::<i64, _>(0) {
@@ -417,11 +413,15 @@ impl MigrationLock {
             }
             DbBackend::Mysql => {
                 let get_sql = mysql_get_lock_sql(lock_key, timeout.as_secs());
-                let row = match sqlx::query(&get_sql).fetch_one(&mut *conn).await {
-                    Ok(row) => row,
+                let row = match conn.fetch_optional_raw(&get_sql).await {
+                    Ok(Some(row)) => row,
+                    Ok(None) => {
+                        let _ = conn.close().await;
+                        return Err(DataError::Database(sqlx::Error::RowNotFound));
+                    }
                     Err(err) => {
                         let _ = conn.close().await;
-                        return Err(DataError::Database(err));
+                        return Err(err);
                     }
                 };
                 let status = match row.try_get::<i64, _>(0) {
@@ -467,7 +467,7 @@ impl MigrationLock {
         let conn = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        (&mut **conn).execute("COMMIT").await?;
+        conn.execute_raw("COMMIT").await?;
         self.sqlite_in_tx.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -580,8 +580,7 @@ impl MigrationLock {
         let conn = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        let res = (&mut **conn).execute(sql).await?;
-        Ok(res.rows_affected())
+        conn.execute_raw(sql).await
     }
 
     async fn execute_bound(&self, sql: &str, values: SeaValues) -> Result<u64> {
@@ -589,21 +588,15 @@ impl MigrationLock {
         let conn = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        let res = bind_any_query(sql, values).execute(&mut **conn).await?;
-        Ok(res.rows_affected())
+        conn.execute_bound(sql, values).await
     }
 
-    async fn fetch_all_bound(
-        &self,
-        sql: &str,
-        values: SeaValues,
-    ) -> Result<Vec<sqlx::any::AnyRow>> {
+    async fn fetch_all_bound(&self, sql: &str, values: SeaValues) -> Result<Vec<DbRow>> {
         let mut guard = self.conn.lock().await;
         let conn = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        let rows = bind_any_query(sql, values).fetch_all(&mut **conn).await?;
-        Ok(rows)
+        conn.fetch_all_bound(sql, values).await
     }
 
     async fn begin_step(&self, step_name: &str) -> Result<()> {
@@ -658,11 +651,11 @@ impl MigrationLock {
                     Ok(())
                 } else {
                     let sql = if commit_sqlite { "COMMIT" } else { "ROLLBACK" };
-                    if let Err(err) = (&mut **conn).execute(sql).await {
+                    if let Err(err) = conn.execute_raw(sql).await {
                         if commit_sqlite {
-                            let _ = (&mut **conn).execute("ROLLBACK").await;
+                            let _ = conn.execute_raw("ROLLBACK").await;
                         }
-                        Err(DataError::Database(err))
+                        Err(err)
                     } else {
                         self.sqlite_in_tx.store(false, Ordering::SeqCst);
                         Ok(())
@@ -671,8 +664,8 @@ impl MigrationLock {
             }
             DbBackend::Postgres => {
                 let unlock_sql = pg_unlock_sql(self.lock_key.as_deref());
-                match sqlx::query(&unlock_sql).fetch_one(&mut **conn).await {
-                    Ok(row) => match row.try_get::<i64, _>(0) {
+                match conn.fetch_optional_raw(&unlock_sql).await {
+                    Ok(Some(row)) => match row.try_get::<i64, _>(0) {
                         Ok(1) => Ok(()),
                         Ok(other) => {
                             tracing::warn!(
@@ -691,16 +684,17 @@ impl MigrationLock {
                             Err(DataError::Database(err))
                         }
                     },
+                    Ok(None) => Err(DataError::Database(sqlx::Error::RowNotFound)),
                     Err(err) => {
                         tracing::warn!(error = %err, "failed to execute pg_advisory_unlock");
-                        Err(DataError::Database(err))
+                        Err(err)
                     }
                 }
             }
             DbBackend::Mysql => {
                 let unlock_sql = mysql_release_lock_sql(self.lock_key.as_deref());
-                match sqlx::query(&unlock_sql).fetch_one(&mut **conn).await {
-                    Ok(row) => match row.try_get::<i64, _>(0) {
+                match conn.fetch_optional_raw(&unlock_sql).await {
+                    Ok(Some(row)) => match row.try_get::<i64, _>(0) {
                         Ok(1) => Ok(()),
                         Ok(other) => {
                             tracing::warn!(
@@ -719,9 +713,10 @@ impl MigrationLock {
                             Err(DataError::Database(err))
                         }
                     },
+                    Ok(None) => Err(DataError::Database(sqlx::Error::RowNotFound)),
                     Err(err) => {
                         tracing::warn!(error = %err, "failed to execute mysql RELEASE_LOCK");
-                        Err(DataError::Database(err))
+                        Err(err)
                     }
                 }
             }
@@ -904,12 +899,12 @@ impl Migrator {
 
     /// Ensures the migration history table exists with all audit columns.
     pub async fn ensure_history_table(&self) -> Result<()> {
-        let mut conn = self.pool.inner().acquire().await?;
+        let mut conn = self.pool.acquire_connection().await?;
         let create_sql = self
             .pool
             .backend()
             .build_table_create(&history_table_create_stmt());
-        (&mut *conn).execute(create_sql.as_str()).await?;
+        conn.execute_raw(create_sql.as_str()).await?;
         ensure_history_columns(self.pool.backend(), &mut conn).await
     }
 
@@ -922,7 +917,7 @@ impl Migrator {
         let conn = guard
             .as_mut()
             .ok_or_else(|| DataError::Migration("migration connection closed".to_string()))?;
-        (&mut **conn).execute(create_sql.as_str()).await?;
+        conn.execute_raw(create_sql.as_str()).await?;
         ensure_history_columns(self.pool.backend(), conn).await
     }
 

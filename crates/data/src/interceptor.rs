@@ -12,6 +12,7 @@ use crate::context::DbContext;
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
 use crate::tracker::{EntityState, TrackedEntry};
+use crate::value::ColumnInput;
 
 /// Future returned by [`SaveChangesInterceptor`] hooks.
 pub type InterceptorFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
@@ -219,10 +220,14 @@ impl EntityEntryMut<'_> {
     }
 
     /// Sets a typed column of an `E`; fails when the entry is not an `E`.
-    pub fn set_column<E, T>(&mut self, column: Column<E, T>, value: impl Into<T>) -> Result<()>
+    pub fn set_column<E, T>(
+        &mut self,
+        column: Column<E, T>,
+        value: impl Into<T::Input>,
+    ) -> Result<()>
     where
         E: Entity,
-        T: Into<Value>,
+        T: ColumnInput,
     {
         if !self.is::<E>() {
             return Err(DataError::InvalidEntity(format!(
@@ -231,7 +236,7 @@ impl EntityEntryMut<'_> {
                 std::any::type_name::<E>()
             )));
         }
-        self.set(column.name(), value.into())
+        self.set(column.name(), T::input_to_value(value.into()))
     }
 
     /// Changes the entry's state.

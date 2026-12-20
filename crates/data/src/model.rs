@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::entity::Entity;
+use crate::value::ColumnType;
 
 /// Fluent configuration overrides for one mapped property.
 ///
@@ -30,6 +31,8 @@ pub struct ColumnMetadata {
     pub name: &'static str,
     /// Rust type of the column value (`std::any::type_name`).
     pub type_name: &'static str,
+    /// Store type from [`DbValue::column_type`](crate::DbValue::column_type) plus configured facets.
+    pub column_type: Option<ColumnType>,
     /// Whether the column accepts `NULL`.
     pub nullable: bool,
     /// Optional maximum length for string-like columns.
@@ -48,6 +51,7 @@ impl ColumnMetadata {
         Self {
             name,
             type_name,
+            column_type: None,
             nullable: false,
             max_length: None,
             precision: None,

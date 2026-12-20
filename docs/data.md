@@ -324,3 +324,103 @@ The filters are part of the cached model; the values they read are per context. 
 - **Compile-time discovery (`rustnx-data-build`)**: Call `rustnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `rustnx::data::include_migrations!()` (bringing `use rustnx::data as rustnx_data;` into scope when depending only on `rustnx`).
 - **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` (or inspect/dry-run via `status_detailed()` and `plan_migrate()`, with structured `tracing` migration logs), or manage them from the terminal with `rustnx db add <name>` (fails rather than overwriting existing files), `rustnx db status` (reporting `[applied]`, `[pending]`, `[checksum mismatch]`, and `[missing]`), `rustnx db migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rustnx db rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`).
 - Register `DatabaseHealthCheck::new(pool)` with `rustnx::health_checks` for `SELECT 1` readiness probes (raw database error messages are logged via `tracing::warn!` and hidden from public health payloads unless `.with_error_details(true)` is enabled).
+
+
+## Native Database Types
+
+`rustnx-data` dispatches directly to `sqlx::SqlitePool`, `PgPool`, and `MySqlPool` (configured via the existing `sqlite`, `postgres`, and `mysql` features). Native column types are gated behind optional features (also exposed on `rustnx` as `data-<feature>`):
+
+| Feature | Crate | Rust types |
+|---|---|---|
+| `uuid` | `uuid` 1 | `Uuid` |
+| `chrono` | `chrono` 0.4 | `DateTime<Utc>`, `NaiveDateTime`, `NaiveDate`, `NaiveTime` |
+| `time` | `time` 0.3 | `OffsetDateTime`, `PrimitiveDateTime`, `Date`, `Time` |
+| `decimal` | `rust_decimal` 1 | `Decimal` |
+| `json` | `serde_json` 1 | `serde_json::Value`, `Json<T>` |
+
+Backend store type mapping:
+
+| Rust | PostgreSQL | MySQL | SQLite |
+|---|---|---|---|
+| `bool` | `BOOLEAN` | `TINYINT(1)` / `BOOL` | `INTEGER` (0/1) |
+| `Uuid` | `UUID` | `BINARY(16)` | `BLOB` |
+| `DateTime<Utc>` / `OffsetDateTime` | `TIMESTAMPTZ` | `DATETIME(6)` | `TEXT` (RFC 3339) |
+| `Decimal` | `NUMERIC(p, s)` | `DECIMAL(p, s)` | `TEXT` |
+| `Json<T>` / `serde_json::Value` | `JSONB` | `JSON` | `TEXT` |
+
+Run the native types tour (uses `DATABASE_URL_POSTGRES` when set, otherwise in-memory SQLite):
+
+```bash
+cargo run -p rustnx-data --all-features --example native_types
+```
+
+## Domain Types (`#[derive(DbValue)]` & `ValueConverter`)
+
+- **Owned newtypes & unit enums** derive `DbValue`:
+
+  ```rust
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, DbValue)]
+  struct OrderId(i64);
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, DbValue)]
+  #[db_value(rename_all = "snake_case")]
+  enum OrderStatus {
+      New,
+      InReview,
+      #[db_value(rename = "paid_full")]
+      Paid,
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, DbValue)]
+  #[db_value(repr = i32)]
+  enum Priority {
+      Low = 1,
+      High = 2,
+  }
+  ```
+
+- **External types** implement `ValueConverter` and attach with `#[column(converter = ...)]`:
+
+  ```rust
+  struct EndpointAsText;
+  impl ValueConverter for EndpointAsText {
+      type Model = Endpoint;
+      type Provider = String;
+      fn to_provider(model: &Endpoint) -> String { format!("{}:{}", model.host, model.port) }
+      fn from_provider(raw: String) -> Result<Endpoint> { /* ... */ }
+  }
+
+  #[derive(Clone, Entity)]
+  #[entity(table = "webhooks")]
+  struct Webhook {
+      #[key]
+      id: OrderId,
+      #[column(converter = EndpointAsText, max_length = 128)]
+      target: Endpoint,
+  }
+  ```
+
+  `Webhook::TARGET` has type `Column<Webhook, Converted<EndpointAsText>>`, and queries still accept `Endpoint` directly (`Webhook::TARGET.eq(endpoint)`). Model validation rejects facets that do not match the provider's store type (e.g. `max_length` on a non-string provider or `precision`/`scale` on a non-numeric provider).
+
+## Raw `sqlx` Access
+
+Use the driver-specific accessors on `DbPool` and `DbRow`:
+
+```rust
+if let Some(pg) = pool.as_postgres() {
+    // &sqlx::PgPool
+}
+if let Some(sqlite) = pool.as_sqlite() {
+    // &sqlx::SqlitePool
+}
+if let Some(mysql) = pool.as_mysql() {
+    // &sqlx::MySqlPool
+}
+```
+
+## Migrating from 0.12
+
+1. **Hand-written `Entity::from_row`:** change `fn from_row(row: &sqlx::any::AnyRow) -> Result<Self>` to `fn from_row(row: &rustnx_data::DbRow) -> Result<Self>`. `#[derive(Entity)]` and `#[derive(FromRow)]` update automatically.
+2. **`DbPool::inner()` removed:** `sqlx::AnyPool` is replaced by driver-specific pools. Replace `pool.inner()` with `pool.as_sqlite()`, `pool.as_postgres()`, or `pool.as_mysql()`.
+3. **`Column<E, T>` requires `T: DbValue`:** custom column types must derive `DbValue` or use `#[column(converter = ...)]`.
+4. **Native types:** enable `uuid`, `chrono`, `time`, `decimal`, or `json` on `rustnx-data` (or `data-uuid`, `data-chrono`, `data-time`, `data-decimal`, `data-json` on `rustnx`).

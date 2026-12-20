@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-20
+
+Driver-dispatched pools and rows, native database types, `DbValue` / `ValueConverter` domain types, and multi-database CI for `rustnx-data`. Plan: [v0.13.0 roadmap](docs/roadmap-v0.13.0.md); guide: [docs/data.md](docs/data.md). Tour: `cargo run -p rustnx-data --all-features --example native_types`.
+
+### Added
+
+- **Driver-specific pools and rows (`rustnx-data`)**: `DbPool` now dispatches directly to `sqlx::SqlitePool`, `PgPool`, and `MySqlPool` with per-driver parameter binding (`BindNative`) and `DbRow` decoding (fixing 0.12's SQLite `bool` decoding gap). Added `DbPool::as_sqlite()`, `as_postgres()`, `as_mysql()`, and `close()`, plus `DbRow::try_get`, `get`, `get_at`, `is_null`, `as_sqlite()`, `as_postgres()`, and `as_mysql()`.
+- **`DbValue` contract & `ColumnType` metadata (`rustnx-data`, `rustnx-data-macros`)**: `DbValue`, `ColumnRef`, `ColumnInput`, and `ColumnType` (recorded on `ColumnMetadata::column_type` with configured `max_length`, `precision`, and `scale` facets). `#[derive(Entity)]` delegates `to_values`, `from_row`, `key_value`, and `ColumnMetadata::column_type` to `DbValue`.
+- **Native database types behind features (`rustnx-data`, `rustnx`)**: added optional `uuid` (`Uuid`), `chrono` (`DateTime<Utc>`, `NaiveDateTime`, `NaiveDate`, `NaiveTime`), `time` (`OffsetDateTime`, `PrimitiveDateTime`, `Date`, `Time`), `decimal` (`Decimal`, including `Numeric` for `SUM`/`AVG`), and `json` (`serde_json::Value`, `Json<T>`) features, also exposed on `rustnx` as `data-uuid`, `data-chrono`, `data-time`, `data-decimal`, and `data-json`.
+- **Domain types (`rustnx-data`, `rustnx-data-macros`)**: `#[derive(DbValue)]` for single-field newtype structs and unit enums (`#[db_value(rename_all = "...")]`, `#[db_value(rename = "...")]`, and `#[db_value(repr = i16 | i32 | i64)]`), plus `ValueConverter` / `Converted<C>` and `#[column(converter = ...)]` for external types. `ModelBuilder` validates that `max_length` and `precision`/`scale` facets match the provider's store type.
+- **Multi-database CI & test harness**: CI `check` job runs the data suites against SQLite, PostgreSQL 16, and MySQL 8 via `RUSTNX_TEST_DATABASES`; local `cargo test` defaults to in-memory SQLite with no external server required.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.13.0`.
+- Fixed key-only entity `upsert` on MySQL (`sea-query`'s `do_nothing()` generated invalid `ON DUPLICATE KEY IGNORE`; now emits a no-op `ON DUPLICATE KEY UPDATE` on the key column).
+
+### Breaking
+
+- **Removed `sqlx/any` (`rustnx-data`)**: `DbPool::inner() -> &AnyPool` is removed; use `DbPool::as_sqlite()`, `as_postgres()`, or `as_mysql()`. Hand-written `Entity::from_row` implementations must take `&DbRow` instead of `&sqlx::any::AnyRow`.
+- **`Column<E, T>` requires `T: DbValue` (`rustnx-data`)**: custom column types must derive `DbValue` or use `#[column(converter = ...)]`.
+
 ## [0.12.1] - 2026-12-20
 
 ### Added

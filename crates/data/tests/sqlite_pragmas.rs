@@ -10,7 +10,7 @@ fn file_db(dir: &tempfile::TempDir) -> String {
     format!("sqlite://{}?mode=rwc", dir.path().join("app.db").display())
 }
 
-async fn pragma(conn: &mut sqlx::AnyConnection, name: &str) -> String {
+async fn pragma(conn: &mut sqlx::SqliteConnection, name: &str) -> String {
     let row = sqlx::query(&format!("PRAGMA {name}"))
         .fetch_one(&mut *conn)
         .await
@@ -33,8 +33,8 @@ async fn applies_pragmas_to_every_connection() {
     let pool = DbPool::connect(&options).await.unwrap();
 
     // Hold two connections at once so both are fresh pool connections.
-    let mut first = pool.inner().acquire().await.unwrap();
-    let mut second = pool.inner().acquire().await.unwrap();
+    let mut first = pool.as_sqlite().unwrap().acquire().await.unwrap();
+    let mut second = pool.as_sqlite().unwrap().acquire().await.unwrap();
     for conn in [&mut *first, &mut *second] {
         assert_eq!(pragma(conn, "journal_mode").await, "wal");
         assert_eq!(pragma(conn, "synchronous").await, "1"); // NORMAL
@@ -48,7 +48,7 @@ async fn leaves_sqlite_defaults_when_unset() {
     let pool = DbPool::connect(&DbContextOptions::new(file_db(&dir)))
         .await
         .unwrap();
-    let mut conn = pool.inner().acquire().await.unwrap();
+    let mut conn = pool.as_sqlite().unwrap().acquire().await.unwrap();
     assert_eq!(pragma(&mut conn, "journal_mode").await, "delete");
     assert_eq!(pragma(&mut conn, "synchronous").await, "2"); // FULL
     assert_eq!(pragma(&mut conn, "busy_timeout").await, "5000"); // sqlx default

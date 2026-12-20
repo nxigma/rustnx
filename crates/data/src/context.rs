@@ -3,11 +3,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rustnx_hosting::{Options, OptionsServiceCollectionExt, ServiceCollection};
 use sea_query::Values as SeaValues;
-use sqlx::any::AnyRow;
-use sqlx::{Any, Executor, Transaction};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::backend::{ContextPool, DbContextOptions, DbPool, bind_any_query};
+use crate::backend::{ContextPool, DbContextOptions, DbPool, DbRow, DriverTransaction};
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
 use crate::filters::FilterValues;
@@ -21,7 +19,7 @@ use crate::tracker::{
 };
 
 pub(crate) struct ActiveTransaction {
-    pub(crate) tx: Transaction<'static, Any>,
+    pub(crate) tx: DriverTransaction,
     pub(crate) savepoint_seq: u64,
     pub(crate) poisoned: Option<String>,
 }
@@ -177,11 +175,10 @@ fn release_active_transaction(active_tx: &SharedActiveTx) {
     }
 }
 
-async fn rollback_savepoint_on(tx: &mut Transaction<'static, Any>, name: &str) -> Result<()> {
-    tx.execute(format!("ROLLBACK TO SAVEPOINT {name}").as_str())
+async fn rollback_savepoint_on(tx: &mut DriverTransaction, name: &str) -> Result<()> {
+    tx.execute_raw(&format!("ROLLBACK TO SAVEPOINT {name}"))
         .await?;
-    tx.execute(format!("RELEASE SAVEPOINT {name}").as_str())
-        .await?;
+    tx.execute_raw(&format!("RELEASE SAVEPOINT {name}")).await?;
     Ok(())
 }
 
@@ -376,8 +373,7 @@ impl DbContext {
         let mut guard = self.inner.active_tx.lock().await;
         if let Some(active) = guard.as_mut() {
             ensure_not_poisoned(active)?;
-            let res = active.tx.execute(sql).await?;
-            return Ok(res.rows_affected());
+            return active.tx.execute_raw(sql).await;
         }
         drop(guard);
         self.inner.pool.execute_raw(sql).await
@@ -406,16 +402,10 @@ impl DbContext {
             let mut guard = self.inner.active_tx.lock().await;
             if let Some(active) = guard.as_mut() {
                 ensure_not_poisoned(active)?;
-                bind_any_query(sql, values)
-                    .execute(&mut *active.tx)
-                    .await?
-                    .rows_affected()
+                active.tx.execute_bound(sql, values).await?
             } else {
                 drop(guard);
-                bind_any_query(sql, values)
-                    .execute(self.inner.pool.inner())
-                    .await?
-                    .rows_affected()
+                self.inner.pool.execute_bound(sql, values).await?
             }
         };
         interceptor::after_command(&interceptors, &command, rows).await?;
@@ -434,7 +424,7 @@ impl DbContext {
             ));
         }
 
-        let tx = self.inner.pool.inner().begin().await?;
+        let tx = self.inner.pool.begin_transaction().await?;
         *guard = Some(ActiveTransaction {
             tx,
             savepoint_seq: 0,
@@ -487,10 +477,7 @@ impl DbContext {
             let auto_sp = if self.auto_savepoints_enabled {
                 active.savepoint_seq += 1;
                 let name = format!("rustnx_auto_sp_{}", active.savepoint_seq);
-                active
-                    .tx
-                    .execute(format!("SAVEPOINT {name}").as_str())
-                    .await?;
+                active.tx.execute_raw(&format!("SAVEPOINT {name}")).await?;
                 Some(name)
             } else {
                 None
@@ -516,9 +503,9 @@ impl DbContext {
                     }
                     return Err(err);
                 }
-                match bind_any_query(&sql, values).execute(&mut *active.tx).await {
-                    Ok(res) => {
-                        let affected = res.rows_affected() as usize;
+                match active.tx.execute_bound(&sql, values).await {
+                    Ok(rows_affected) => {
+                        let affected = rows_affected as usize;
                         if matches!(state, EntityState::Modified | EntityState::Deleted)
                             && affected == 0
                         {
@@ -528,8 +515,7 @@ impl DbContext {
                             return Err(concurrency_conflict_error(state, table, &key_repr));
                         }
                         if let Err(err) =
-                            interceptor::after_command(interceptors, &command, res.rows_affected())
-                                .await
+                            interceptor::after_command(interceptors, &command, rows_affected).await
                         {
                             if let Some(name) = auto_sp {
                                 rollback_savepoint_or_poison(active, &name).await;
@@ -542,7 +528,7 @@ impl DbContext {
                         if let Some(name) = auto_sp {
                             rollback_savepoint_or_poison(active, &name).await;
                         }
-                        return Err(DataError::Database(err));
+                        return Err(err);
                     }
                 }
             }
@@ -550,7 +536,7 @@ impl DbContext {
             if let Some(name) = auto_sp {
                 active
                     .tx
-                    .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+                    .execute_raw(&format!("RELEASE SAVEPOINT {name}"))
                     .await?;
             }
             drop(active_guard);
@@ -570,7 +556,7 @@ impl DbContext {
             return Ok(0);
         }
 
-        let mut tx = self.inner.pool.inner().begin().await?;
+        let mut tx = self.inner.pool.begin_transaction().await?;
         let mut total_affected = 0usize;
 
         for stmt in statements {
@@ -588,12 +574,12 @@ impl DbContext {
             };
             // Errors return early and drop `tx`, which rolls the save back.
             interceptor::before_command(interceptors, &command).await?;
-            let res = bind_any_query(&sql, values).execute(&mut *tx).await?;
-            let affected = res.rows_affected() as usize;
+            let rows_affected = tx.execute_bound(&sql, values).await?;
+            let affected = rows_affected as usize;
             if matches!(state, EntityState::Modified | EntityState::Deleted) && affected == 0 {
                 return Err(concurrency_conflict_error(state, table, &key_repr));
             }
-            interceptor::after_command(interceptors, &command, res.rows_affected()).await?;
+            interceptor::after_command(interceptors, &command, rows_affected).await?;
             total_affected += affected;
         }
 
@@ -633,20 +619,10 @@ impl DbContext {
                 ensure_not_poisoned(active).map_err(E::from)?;
                 active.savepoint_seq += 1;
                 let name = format!("rustnx_uow_{}", active.savepoint_seq);
-                active
-                    .tx
-                    .execute(format!("SAVEPOINT {name}").as_str())
-                    .await
-                    .map_err(DataError::Database)?;
+                active.tx.execute_raw(&format!("SAVEPOINT {name}")).await?;
                 (false, Some(name))
             } else {
-                let tx = self
-                    .inner
-                    .pool
-                    .inner()
-                    .begin()
-                    .await
-                    .map_err(DataError::Database)?;
+                let tx = self.inner.pool.begin_transaction().await?;
                 *guard = Some(ActiveTransaction {
                     tx,
                     savepoint_seq: 0,
@@ -693,7 +669,7 @@ impl DbContext {
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
                                 }
-                                return Err(E::from(DataError::Database(err)));
+                                return Err(E::from(err));
                             }
                         }
                     } else if let Some(name) = savepoint_name {
@@ -713,7 +689,7 @@ impl DbContext {
                             }
                             if let Err(err) = active
                                 .tx
-                                .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+                                .execute_raw(&format!("RELEASE SAVEPOINT {name}"))
                                 .await
                             {
                                 rollback_savepoint_or_poison(active, &name).await;
@@ -726,7 +702,7 @@ impl DbContext {
                                         .unwrap_or_else(|p| p.into_inner())
                                         .restore(snap);
                                 }
-                                return Err(E::from(DataError::Database(err)));
+                                return Err(E::from(err));
                             }
                         }
                         drop_guard.disarm();
@@ -803,10 +779,9 @@ impl DbContext {
         let tx = isolated
             .inner
             .pool
-            .inner()
-            .begin()
+            .begin_transaction()
             .await
-            .map_err(DataError::Database)?;
+            .map_err(E::from)?;
         *isolated.inner.active_tx.lock().await = Some(ActiveTransaction {
             tx,
             savepoint_seq: 0,
@@ -824,7 +799,7 @@ impl DbContext {
                                 "active transaction is poisoned and was rolled back: {reason}"
                             ))));
                         }
-                        active.tx.commit().await.map_err(DataError::Database)?;
+                        active.tx.commit().await.map_err(E::from)?;
                     }
                     Ok(value)
                 }
@@ -892,10 +867,7 @@ impl DbTransaction<'_> {
             .as_mut()
             .ok_or_else(|| DataError::Transaction("no active transaction".to_string()))?;
         ensure_not_poisoned(active)?;
-        active
-            .tx
-            .execute(format!("SAVEPOINT {name}").as_str())
-            .await?;
+        active.tx.execute_raw(&format!("SAVEPOINT {name}")).await?;
         Ok(())
     }
 
@@ -914,7 +886,7 @@ impl DbTransaction<'_> {
         ensure_not_poisoned(active)?;
         active
             .tx
-            .execute(format!("ROLLBACK TO SAVEPOINT {name}").as_str())
+            .execute_raw(&format!("ROLLBACK TO SAVEPOINT {name}"))
             .await?;
         Ok(())
     }
@@ -934,7 +906,7 @@ impl DbTransaction<'_> {
         ensure_not_poisoned(active)?;
         active
             .tx
-            .execute(format!("RELEASE SAVEPOINT {name}").as_str())
+            .execute_raw(&format!("RELEASE SAVEPOINT {name}"))
             .await?;
         Ok(())
     }
@@ -989,14 +961,11 @@ pub(crate) async fn fetch_all_bound(
     active_tx: &SharedActiveTx,
     sql: &str,
     values: SeaValues,
-) -> Result<Vec<AnyRow>> {
+) -> Result<Vec<DbRow>> {
     let mut guard = active_tx.lock().await;
     if let Some(active) = guard.as_mut() {
         ensure_not_poisoned(active)?;
-        let rows = bind_any_query(sql, values)
-            .fetch_all(&mut *active.tx)
-            .await?;
-        return Ok(rows);
+        return active.tx.fetch_all_bound(sql, values).await;
     }
     drop(guard);
     pool.fetch_all_bound(sql, values).await
@@ -1007,14 +976,11 @@ pub(crate) async fn fetch_optional_bound(
     active_tx: &SharedActiveTx,
     sql: &str,
     values: SeaValues,
-) -> Result<Option<AnyRow>> {
+) -> Result<Option<DbRow>> {
     let mut guard = active_tx.lock().await;
     if let Some(active) = guard.as_mut() {
         ensure_not_poisoned(active)?;
-        let row = bind_any_query(sql, values)
-            .fetch_optional(&mut *active.tx)
-            .await?;
-        return Ok(row);
+        return active.tx.fetch_optional_bound(sql, values).await;
     }
     drop(guard);
     pool.fetch_optional_bound(sql, values).await
@@ -1070,7 +1036,7 @@ pub(crate) fn stream_bound<T, F>(
 ) -> RowStream<T>
 where
     T: Send + 'static,
-    F: FnMut(&AnyRow) -> Result<T> + Send + 'static,
+    F: FnMut(&DbRow) -> Result<T> + Send + 'static,
 {
     let (tx, rx) = tokio::sync::mpsc::channel(STREAM_BUFFER);
     let producer = async move {
@@ -1080,12 +1046,12 @@ where
                 let _ = tx.send(Err(err)).await;
                 return;
             }
-            let rows = bind_any_query(&sql, values).fetch(&mut *active.tx);
+            let rows = active.tx.fetch_stream_bound(&sql, values);
             forward_rows(rows, &tx, &mut decode).await;
             return;
         }
         drop(guard);
-        let rows = bind_any_query(&sql, values).fetch(context.inner.pool.inner());
+        let rows = context.inner.pool.fetch_stream_bound(&sql, values);
         forward_rows(rows, &tx, &mut decode).await;
     };
     RowStream {
@@ -1100,15 +1066,15 @@ async fn forward_rows<S, T, F>(
     tx: &tokio::sync::mpsc::Sender<Result<T>>,
     decode: &mut F,
 ) where
-    S: futures_core::Stream<Item = std::result::Result<AnyRow, sqlx::Error>> + Unpin,
-    F: FnMut(&AnyRow) -> Result<T>,
+    S: futures_core::Stream<Item = Result<DbRow>> + Unpin,
+    F: FnMut(&DbRow) -> Result<T>,
 {
     loop {
         let next = std::future::poll_fn(|cx| std::pin::Pin::new(&mut rows).poll_next(cx)).await;
         let item = match next {
             None => return,
             Some(Ok(row)) => decode(&row),
-            Some(Err(err)) => Err(err.into()),
+            Some(Err(err)) => Err(err),
         };
         let failed = item.is_err();
         if tx.send(item).await.is_err() || failed {
