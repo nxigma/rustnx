@@ -105,15 +105,6 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-### 0.13.0 — Native database types & driver dispatch (`rustnx-data`)
-
-Plan, design decisions, and acceptance criteria: [v0.13.0 roadmap](./docs/roadmap-v0.13.0.md).
-
-- **Driver-specific `DbPool`** (SQLite, PostgreSQL, MySQL pools instead of `sqlx::AnyPool`), with `DbRow` and native binding; fixes SQLite `bool` columns.
-- **Native types** behind features: `uuid`, `chrono` / `time`, `decimal`, `json` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `NUMERIC`, `JSONB` and their MySQL / SQLite counterparts).
-- **Domain types**: `#[derive(DbValue)]` for newtypes and enums, and `ValueConverter` (EF `HasConversion`) for external types.
-- PostgreSQL and MySQL in CI; the data suite runs on all three databases. Breaking for hand-written `Entity::from_row`.
-
 ### 0.14.0 — Relations in queries (`rustnx-data`)
 
 - `include` / `then_include` with batched split queries (no lazy-loading proxies), and tracking of included entities.
