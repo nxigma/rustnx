@@ -54,6 +54,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](docs/decisions/0001-openapi-3-1-and-schema-binding.md): Architecture and trade-offs for OpenAPI generation.
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted, implemented in 0.12.0): Model metadata, `#[derive(Entity)]` / `#[derive(DbContext)]`, a typed query DSL as the LINQ equivalent, and the 0.12/0.13 data phasing.
 - [v0.12.0 Roadmap](docs/roadmap-v0.12.0.md): Milestones, design decisions, acceptance criteria, and risks for the EF Core-style data model and typed queries.
+- [v0.13.0 Roadmap](docs/roadmap-v0.13.0.md) (proposed): Driver-specific pools, native types, `DbValue` / `ValueConverter`, and multi-database CI; relations move to 0.14.0 and model-driven migrations to 0.15.0.
 
 ## CLI
 

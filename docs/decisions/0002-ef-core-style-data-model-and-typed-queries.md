@@ -1,6 +1,6 @@
 # ADR 0002: EF Core-Style Data Model & Typed Queries
 
-- **Status:** Accepted; implemented in 0.12.0 (relations in queries, native types, and model-driven migrations remain for 0.13.0)
+- **Status:** Accepted; implemented in 0.12.0 (native types in 0.13.0, relations in queries in 0.14.0, model-driven migrations in 0.15.0)
 - **Date:** 2026-12-19 (updated 2026-12-20 to match the 0.12.0 implementation)
 - **Implementation:** [v0.12.0 roadmap](../roadmap-v0.12.0.md)
 
@@ -85,10 +85,10 @@ builder.services().add_db_context::<AppDbContext>(|o| { /* connection string */ 
 | `.Where(c => c.IsActive && c.Email.EndsWith("@x"))` | `.filter(Customer::IS_ACTIVE.eq(true).and(Customer::EMAIL.ends_with("@x")))` |
 | `.OrderBy(c => c.Name)` / `.OrderByDescending(...)` | `.order_by(Customer::NAME)` / `.order_by_desc(...)` |
 | `.Select(o => new { o.Id, o.Status })` | `.select((Order::ID, Order::STATUS))` into a tuple or a `#[derive(FromRow)]` DTO |
-| `.Select(o => new { o.Id, o.Customer.Name })` | `.select((Order::ID, Order::CUSTOMER.then(Customer::NAME)))` (0.13.0) |
-| `o.Items.Sum(i => i.Quantity)` | `Order::ITEMS.sum(OrderItem::QUANTITY)` (correlated subquery, 0.13.0) |
+| `.Select(o => new { o.Id, o.Customer.Name })` | `.select((Order::ID, Order::CUSTOMER.then(Customer::NAME)))` (0.14.0) |
+| `o.Items.Sum(i => i.Quantity)` | `Order::ITEMS.sum(OrderItem::QUANTITY)` (correlated subquery, 0.14.0) |
 | `.GroupBy(o => o.CustomerId).Select(g => ...)` | `.group_by(Order::CUSTOMER_ID).select((Order::CUSTOMER_ID, Order::TOTAL_AMOUNT.sum(), count::<Order>()))` |
-| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)` / `.as_split_query()` (0.13.0) |
+| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)` / `.as_split_query()` (0.14.0) |
 | `.FirstOrDefaultAsync(o => o.Id == 10)` | `.filter(Order::ID.eq(10)).first_or_default()` |
 | `.ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "x"))` | `.execute_update(\|s\| { s.set(Order::STATUS, "x"); })` |
 | `.IgnoreQueryFilters()` / `.ToQueryString()` | `.ignore_query_filters()` / `.to_query_string()?` |
@@ -116,7 +116,10 @@ Type errors (comparing an `i64` column with a string, reading a `Decimal` sum in
 The derive is built before driver-specific dispatch on purpose: dispatch changes `Entity::from_row`, and once entities come from the derive that change lands in one macro instead of every hand-written impl.
 
 - **0.12.0:** model metadata and `#[derive(Entity)]` (attributes, `EntityTypeConfiguration`, composite keys, relations declared but not yet used by queries); `#[derive(DbContext)]`, `ModelBuilder`, `add_db_context::<T>`; typed filters, ordering, projection to tuples/DTOs, `GroupBy` and aggregates, `.stream()`; `upsert` / `upsert_many`, `execute_update` / `execute_delete`; dirty-field tracking with partial `UPDATE` and `#[concurrency_token]`; `SaveChangesInterceptor` and global query filters with `.ignore_query_filters()`. Everything is testable with in-memory SQLite, as today.
-- **0.13.0:** driver-specific `DbPool` dispatch and `ValueConverter` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, custom types); `Include` with split queries and navigations inside projections; model snapshots and schema diffing that generate migrations.
+- **After 0.12.0**, the remaining work is split in three releases (decided 2026-12-20) so each stays reviewable and relations do not wait for migration generation:
+  - **0.13.0:** driver-specific `DbPool` dispatch, `DbValue` and `ValueConverter` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, custom types), PostgreSQL and MySQL in CI ([v0.13.0 roadmap](../roadmap-v0.13.0.md)).
+  - **0.14.0:** `Include` with split queries and navigations inside projections.
+  - **0.15.0:** model snapshots and schema diffing that generate migrations.
 
 ### 6. Implementation decisions for 0.12.0
 
@@ -141,6 +144,6 @@ These refine the sketch above and are binding for the 0.12.0 release; see the [r
 
 ## Open Questions
 
-- **CI databases for 0.13.0:** native types and driver dispatch need PostgreSQL (and MySQL) services in CI; SQLite alone cannot verify them.
+- **CI databases for 0.13.0:** resolved in the [v0.13.0 roadmap](../roadmap-v0.13.0.md) (D6): PostgreSQL and MySQL service containers, SQLite-only by default for local runs.
 - **Single-query `Include`:** whether to offer JOIN-based loading next to split queries, given Cartesian explosion on collections.
 - **Closure-syntax macro:** worth it only if the DSL proves too verbose in practice. Exact LINQ syntax is out of reach without expression trees (`==` and `&&` cannot return expressions). The likely shape is a `query!` macro that rewrites closure syntax over field proxies (`|o| o.total >= 1000 && o.status == "paid"`) into DSL calls, as an optional layer that keeps the DSL as the source of truth.

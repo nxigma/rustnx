@@ -105,11 +105,23 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-### 0.13.0 — Native database types, relations, and migrations (`rustnx-data`)
+### 0.13.0 — Native database types & driver dispatch (`rustnx-data`)
 
-- **Driver-specific `DbPool` dispatch** beyond `sqlx::AnyPool` primitive bindings, and `ValueConverter` for native types such as PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, and custom domain types. Requires PostgreSQL (and MySQL) services in CI.
-- **Relations in queries**: `include` with batched split queries (no lazy-loading proxies) and navigations inside projections (`Order::CUSTOMER.then(Customer::NAME)`, `Order::ITEMS.sum(...)`).
-- **Migrations from the model**: model snapshots and schema diffing that generate migrations.
+Plan, design decisions, and acceptance criteria: [v0.13.0 roadmap](./docs/roadmap-v0.13.0.md).
+
+- **Driver-specific `DbPool`** (SQLite, PostgreSQL, MySQL pools instead of `sqlx::AnyPool`), with `DbRow` and native binding; fixes SQLite `bool` columns.
+- **Native types** behind features: `uuid`, `chrono` / `time`, `decimal`, `json` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `NUMERIC`, `JSONB` and their MySQL / SQLite counterparts).
+- **Domain types**: `#[derive(DbValue)]` for newtypes and enums, and `ValueConverter` (EF `HasConversion`) for external types.
+- PostgreSQL and MySQL in CI; the data suite runs on all three databases. Breaking for hand-written `Entity::from_row`.
+
+### 0.14.0 — Relations in queries (`rustnx-data`)
+
+- `include` / `then_include` with batched split queries (no lazy-loading proxies), and tracking of included entities.
+- Navigations inside projections (`Order::CUSTOMER.then(Customer::NAME)`) and correlated aggregates (`Order::ITEMS.sum(...)`).
+
+### 0.15.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
+
+- Model snapshots and schema diffing that generate migrations (`rustnx db migrations add <name>`), using the store types recorded in 0.13.0.
 
 ### Later
 
@@ -153,6 +165,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
 - [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
+- [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (proposed)
 
 ## Trademark Notice
 
