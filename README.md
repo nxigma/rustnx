@@ -105,6 +105,10 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
+### 0.14.1 — Workspace tooling (`rustnx-cli`, `rustnx-core`)
+
+- `--affected` builds and tests, crate boundary checks from `rustnx.toml` (including external dependencies per layer, usable from `cargo test`), and `rustnx target size` / `gc` / `tune` to keep `target/` small ([v0.14.1 roadmap](./docs/roadmap-v0.14.1.md)).
+
 ### 0.15.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
 - Model snapshots and schema diffing that generate migrations (`rustnx db migrations add <name>`), using the store types recorded in 0.13.0.
@@ -117,7 +121,6 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
   - Zero-copy serving for small assets and an optional built-in embedding macro.
 - **Typed responses & unified OpenAPI routing (`rustnx-web`, `rustnx-openapi`)**: introduce `TypedResults` concrete response types (`Ok<T>`, `Created<T>`, `NoContent`, `NotFound`, `SseResponse`, and union/branching helpers) that emit OpenAPI status/payload metadata directly from handler return types, and unify `map_*` / `api_*` into a single registration path.
 - **Auth polish (`rustnx-auth`, `rustnx-web`)**: `IClaimsTransformation`, `AddPolicyScheme` (cookie vs bearer per request), `CookieSecurePolicy` + HTTPS redirection, and certificate/Negotiate schemes if needed.
-- Affected-package build/test orchestration (`--affected`) and configurable crate layer boundary checks in `rustnx-cli` / `rustnx-core`
 
 ## Documentation
 
