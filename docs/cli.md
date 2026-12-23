@@ -37,6 +37,11 @@ rustnx watch test --workspace
 rustnx graph
 rustnx graph --json
 
+rustnx target size
+rustnx target gc --dry-run
+rustnx target gc --older-than 14d
+rustnx target tune
+
 rustnx affected
 rustnx affected --base origin/main --json
 rustnx test --affected
@@ -67,6 +72,7 @@ rustnx db rollback --steps 1
 - `watch` polls `.rs`, `Cargo.toml`, `Cargo.lock`, and `appsettings*.json` files and restarts `cargo <run|test|build|check>` when changes are detected.
 - `graph` reads the resolved Cargo dependency graph and prints a `Workspace Project Graph: "<name>"` header, the topological build order with package kinds, and per-project dependency/dependent details (`--json` for tooling).
 - `affected` lists the packages a change touches and everything that depends on them, with the reason for each (`--json` for CI); `build`, `check`, and `test` accept `--affected` (and `--base <ref>`) to run Cargo with one `-p` per affected package, or nothing when no package is affected. See [Affected packages](#affected-packages).
+- `target` reports what fills `target/` (`size`), removes artifacts no current build can use (`gc`), and writes dev-profile settings that shrink future builds (`tune`). See [Target directory](#target-directory).
 - `boundaries` checks every workspace dependency against the `[boundaries]` rules in `rustnx.toml` and exits 1 on a violation (`--json` for CI); `ref add` warns when the new reference breaks a rule. See [Crate boundaries](#crate-boundaries).
 - `workspace` initializes (`init`), lists (`list`), adds (`add`), and removes (`remove`) workspace members using `toml_edit`, respecting existing member globs such as `crates/*`.
 - `workspace init` defaults to `apps/*` and `crates/*` members, creates both directories, and writes `Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`, `rust-toolchain.toml`, and `.gitignore`. Existing files are not overwritten.
@@ -98,6 +104,35 @@ rustnx test --affected -- --nocapture
 ```
 
 Dependencies Cargo does not know about, such as a file read by another crate's build script, are not detected; list those files in `global`.
+
+## Target directory
+
+Rust's `target/` grows by gigabytes: every dependency is compiled once per profile, feature set, and toolchain, and old versions are never removed.
+
+`rustnx target size` breaks the directory down per profile (`debug`, `release`, `<triple>/debug`) and category (executables, `rlib`, `rmeta`, proc macros, incremental caches, debuginfo) and lists the largest packages; `--json` for tooling. On btrfs it says whether the filesystem compresses, because sizes are then counted before compression (`compsize target` shows the real use).
+
+`rustnx target gc` removes only what no current build can use:
+
+- artifacts of packages, and of package versions, that are no longer in `Cargo.lock` (a dependency was upgraded, downgraded, or removed);
+- artifacts built by another `rustc` than the toolchain active in the workspace (after a toolchain update);
+- all but the newest incremental session of each crate;
+- with `--older-than 14d` (units `s`, `m`, `h`, `d`, `w`), also artifacts not rebuilt within that time. Cargo does not touch artifacts that are still fresh, so this also removes some that are in use; the next build recompiles them.
+
+`--dry-run` lists what would go and the space it frees; `--json` for tooling. `gc` holds Cargo's build lock while it works and refuses to start while a build, test, or rust-analyzer check is running. It identifies artifacts through their Cargo fingerprints, in both the classic (`deps/`, `.fingerprint/`) and the `build-dir` (`build/<package>/<hash>/`) layouts, and stops without deleting anything if it finds a layout it does not recognise. When `target/` is outside the workspace (a shared `CARGO_TARGET_DIR`), packages missing from this workspace's `Cargo.lock` are kept, because they may belong to another project. Checking the build lock needs a Unix system; on Windows, use `cargo clean`.
+
+`rustnx target tune` writes these settings to the workspace `Cargo.toml` after asking (`--yes` to skip the question):
+
+```toml
+[profile.dev]
+debug = "line-tables-only"   # workspace crates: backtraces keep file:line
+
+[profile.dev.package."*"]
+debug = false                # dependencies: no debuginfo
+```
+
+Settings already present are kept and reported, and running it twice changes nothing. On this repository the two settings reduced a clean test-and-clippy `target/` from 7.2 GB to 4.1 GB. `rustnx new` (outside a workspace) and `rustnx workspace init` write them from the start. After tuning, the next build rebuilds dependencies once, and `rustnx target gc --older-than 1h` then removes the artifacts it replaced.
+
+The largest remaining item is usually test executables: each file in `tests/` links its own binary with all dependencies. Moving them into one `tests/it/main.rs` with modules (`mod orders; mod users;`) builds one binary per crate instead.
 
 ## Crate boundaries
 

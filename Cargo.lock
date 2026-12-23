@@ -2228,12 +2228,14 @@ version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rustix",
  "rustnx-core",
  "rustnx-data",
  "rustnx-hosting",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml_edit 0.25.21+spec-1.1.0",
 ]
 
 [[package]]
