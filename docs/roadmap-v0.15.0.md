@@ -1,0 +1,182 @@
+# RustNX v0.15.0 Roadmap — Real-World Data and Access: Upserts, Raw SQL, API Keys, and Plan Limits
+
+- **Status:** Planned
+- **Date:** 2026-12-23
+- **Scope:** `rustnx-data`, `rustnx-auth`, `rustnx-web`, `rustnx` (additive; no breaking changes)
+- **Follows:** the [v0.14.1 roadmap](./roadmap-v0.14.1.md). Model snapshots and generated migrations, planned for 0.15.0, move to 0.16.0.
+
+## Summary
+
+A team building a market-data API on RustNX reported that the web, DI, and OpenAPI layers hold up, but real data and access-control work still falls back to hand-written code: 15 raw sqlx queries in their store crate, a custom API key authenticator, and a hand-built per-plan rate limiter. 0.15.0 closes those gaps:
+
+1. **Upserts on natural keys** that report whether each row was inserted or updated.
+2. **`distinct_on`** for "latest row per key" queries on PostgreSQL.
+3. **An official raw-SQL path**: typed pool access and raw queries that map rows to entities.
+4. **Reusable filters**: one filter expression usable in the fluent API and in raw SQL.
+5. **Custom column types**, with a PostGIS geometry example.
+6. **Database-backed API keys**: an `ApiKeyStore` with hashing, prefixes, and caching, resolved from the request's DI scope.
+7. **Per-plan rate limits** read from a claim.
+8. **Leaner builds**: sea-query backends follow the enabled drivers.
+
+These come first because each one currently pushes users out of RustNX into raw sqlx or custom middleware, and the workarounds (`xmax = 0`, `"plan|caller"` partition strings, a `DbContext` built by hand inside an authenticator) are easy to get wrong.
+
+## Feedback and current state
+
+| # | Report | Current state | 0.15.0 |
+|---|---|---|---|
+| 1a | Upsert conflicts only on the primary key | `DbSet::upsert` / `upsert_many` use the primary key and return a row count | D1 `upsert_on` |
+| 1b | No way to tell inserted rows from updated ones (`xmax = 0` workaround) | Not available | D1 `UpsertOutcome` |
+| 1c | No `DISTINCT ON`, CTEs, or free subqueries | Subqueries only through navigations (0.14.0) | D2 `distinct_on`; CTEs deferred, D3 covers the rest |
+| 1d | No PostGIS types; geometry entities become read models | No extension point for column types | D5 |
+| 2 | Raw queries need `db.pool().as_postgres()` and a custom `UnsupportedBackend` error | `DbPool::as_postgres()` returns `Option` | D3 |
+| 3 | Filters must be bound to `sqlx::Query` by hand, so one filter cannot serve both paths | Expressions render only inside the query builder | D4 |
+| 4 | API key validation, hashing, prefixes, and cache are hand-written; the authenticator builds its own `DbContext` | `ApiKeyOptions::with_validator` receives only the key string, not the request or its services | D6 |
+| 5 | Per-plan limits need a `"plan\|caller"` partition key that is parsed again | `with_partition_key` returns one string; one limiter configuration for all partitions | D7 |
+| 6 | Long builds and an 11 GB `target/` | Drivers are optional in `rustnx`; `rustnx-data` defaults to `sqlite`, and sea-query always compiles all three backends | D8, plus `rustnx target` from 0.14.1 |
+
+## Goals
+
+- Every report above has a supported path that needs no raw sqlx and no hand-built middleware.
+- All additions are additive: existing signatures and behavior stay as they are, and cargo-semver-checks stays green.
+- Backend differences are explicit: a feature a backend cannot support fails with a clear error, never silently differs.
+
+## Non-goals (0.15.0)
+
+- General CTEs (`WITH ...`) and window functions in the fluent API. D3 makes them usable through raw SQL with entity mapping.
+- Built-in PostGIS support. D5 adds the extension point and a documented example; a `rustnx-postgis` crate can follow.
+- Distributed rate limiting (Redis). The limiters stay in-process.
+- Model snapshots and generated migrations (0.16.0).
+
+## Decisions
+
+### D1. `upsert_on` and `UpsertOutcome`
+
+```rust
+let outcome = db.prices()
+    .upsert_on(&[Price::INSTRUMENT_ID, Price::DAY], &price)
+    .update(&[Price::CLOSE, Price::VOLUME])   // optional: default updates every non-key column
+    .execute()
+    .await?;
+outcome.inserted;  // u64
+outcome.updated;   // u64
+```
+
+- The conflict target is a list of columns that must match a primary key or a unique index in the model. Columns without one fail at build with the entity and columns named, because PostgreSQL and SQLite reject such a statement at run time.
+- `upsert_on_many` takes a slice and is chunked like `insert_many`.
+- Counting per backend:
+  - **PostgreSQL:** `RETURNING (xmax = 0)` and counting the true values.
+  - **MySQL:** `ON DUPLICATE KEY UPDATE` affected rows (1 per insert, 2 per update, 0 for an unchanged row, counted as updated). MySQL has no conflict target, so any unique key can match; the docs say so.
+  - **SQLite:** `RETURNING` cannot tell the two cases apart. The split is computed with a key lookup in the same transaction (`SELECT` of the conflicting keys, then the upsert). This costs one extra query, and the docs mark it as such.
+- The existing `upsert` / `upsert_many` keep their primary-key behavior and `u64` result.
+
+### D2. `distinct_on`
+
+`query.distinct_on(&[Price::INSTRUMENT_ID]).order_by(...)` renders `SELECT DISTINCT ON (...)` on PostgreSQL. The `ORDER BY` must start with the `DISTINCT ON` columns, so they are prepended when missing. MySQL and SQLite return `Error::UnsupportedBackend` with a pointer to D3, instead of emulating it with a window function that would behave differently with ties.
+
+### D3. Official raw SQL
+
+- `DbContext::postgres()`, `mysql()`, `sqlite()` return `Result<&PgPool, Error>` (and the other pools), with a typed `UnsupportedBackend` error, so callers stop writing their own.
+- `db.sql_query::<Price>("SELECT ... WHERE day >= $1").bind(day)` returns entities, mapped with the same model metadata as the fluent API (column names, converters, and the store types from 0.13.0). Missing columns fail with the column name; extra columns are ignored.
+- `db.sql_query_as::<T>` maps to any `#[derive(Projection)]` type for read models.
+- Raw queries run inside the current transaction when there is one, and they apply no global query filters. The docs say so.
+
+### D4. Filters reusable in raw SQL
+
+A filter expression (`ColumnExpr`, `Expr`) renders to a SQL fragment with numbered parameters for a given backend:
+
+```rust
+let filter = Price::DAY.gte(day) & Price::INSTRUMENT_ID.is_in(ids);
+let prices = db.prices().filter(filter.clone()).to_list().await?;
+let fragment = filter.to_sql(Backend::Postgres, ParamStart(2))?;   // ("day" >= $2 AND ...), params
+let rows = db.sql_query::<Price>(&format!("SELECT ... WHERE {}", fragment.sql))
+    .bind(x)
+    .bind_all(fragment.params)
+    .fetch_all()
+    .await?;
+```
+
+Navigation filters (correlated subqueries) are rendered too. Table aliases are explicit (`to_sql_as("p", ...)`) so a fragment fits a hand-written `FROM prices p`.
+
+### D5. Custom column types
+
+A `ColumnType` trait (`store_type`, encode, decode per backend) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails at build. The docs include a complete PostGIS `Geometry` example, using WKB over `bytea`/`geometry` with `ST_AsBinary` / `ST_GeomFromWKB`. Geometry entities can then be full entities instead of read models.
+
+### D6. Database-backed API keys
+
+```rust
+#[async_trait]
+pub trait ApiKeyStore: Send + Sync {
+    /// Looks up a key by its public prefix; returns the stored hash and the principal.
+    async fn find(&self, prefix: &str) -> Result<Option<StoredApiKey>, ApiKeyError>;
+}
+```
+
+- **Key format:** `<prefix>_<secret>`, with a configurable prefix (`rnx_live_...`). Only the prefix is used for lookup.
+- **Hashing:** the secret is compared as SHA-256 in constant time.
+  - `ApiKey::generate()` returns the key once, plus the prefix and hash to store.
+  - Argon2 is not used, because API keys are high-entropy random strings.
+- **Caching:** a positive and negative cache with a TTL (default 60 s), keyed by prefix, and `invalidate(prefix)` for revocation.
+- **DI:** `with_store::<S>()` resolves the store from the request's DI scope during authentication. A store that uses `DbContext` therefore gets the request's scoped context and does not build its own.
+- **Validators with services:** `with_validator_ctx` gives a closure the `RequestContext`, so custom validators can resolve services too.
+- The existing `with_validator` stays.
+- Prerequisite check: the authentication middleware runs after the request scope is created (`app.rs` creates `RequestScope` per request). Phase 3 starts with a test that resolves a scoped service in a handler.
+
+### D7. Per-claim rate limit policies
+
+```rust
+RateLimitPolicy::per_claim("plan")
+    .limit("free", TokenBucket::per_minute(60))
+    .limit("pro", TokenBucket::per_minute(1_000))
+    .fallback(TokenBucket::per_minute(10))        // anonymous or unknown plan
+    .partition_by(Partition::user_id())           // the bucket is per caller within a plan
+```
+
+The plan and the caller are separate typed parts of the partition, so nothing is parsed back out of a string. Responses include `RateLimit-Policy` / `RateLimit` headers naming the plan's limit. A plan missing from the policy falls back with a log warning.
+
+### D8. Leaner builds
+
+- sea-query backends follow the driver features (`sqlite` → `backend-sqlite`, ...) instead of always compiling all three.
+- The docs recommend `rustnx = { version = "0.15", default-features = false, features = [...] }` and list each feature's dependency cost.
+- `rustnx-data`'s default stays `sqlite` (changing it would be breaking), but `rustnx`'s `data-postgres` disables it.
+
+## Milestones
+
+### Phase 1 — Upserts and `distinct_on` (3–4 days)
+
+D1, D2.
+
+Acceptance: inserted/updated counts are correct on all three backends for new rows, changed rows, and unchanged rows (documented per backend); a conflict target without a unique index fails at build; `distinct_on` SQL snapshots and a "latest price per instrument" test on PostgreSQL.
+
+### Phase 2 — Raw SQL and reusable filters (3–4 days)
+
+D3, D4.
+
+Acceptance: `sql_query::<Entity>` maps the same rows as the fluent query, including converters and nullable columns; a filter gives the same rows through `filter()` and through `to_sql()` in raw SQL on every backend; raw queries join an open transaction.
+
+### Phase 3 — API keys (2–3 days)
+
+D6.
+
+Acceptance: generated keys authenticate; a wrong secret, an unknown prefix, and a revoked key fail in constant-time comparison; the cache serves repeats and `invalidate` takes effect; a store using a scoped `DbContext` sees the request's scope; the existing validator API is unchanged.
+
+### Phase 4 — Plan limits and custom column types (3 days)
+
+D7, D5.
+
+Acceptance: free and pro callers get their own limits and the anonymous fallback applies; headers name the plan; the PostGIS example round-trips a geometry on PostgreSQL with PostGIS (CI image `postgis/postgis`).
+
+### Phase 5 — Builds, docs, release (1–2 days)
+
+D8, guides for each feature (with the tester's cases as examples), CHANGELOG, semver check, all gates, and benchmarks for the request path touched by D6/D7.
+
+Total: about 12–16 working days.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| MySQL upserts match any unique key, not the chosen columns | Document it; check at build that the chosen columns are unique; return counts as MySQL reports them. |
+| The SQLite inserted/updated split costs an extra query | Only `upsert_on` with outcome does it. Document the cost. |
+| `to_sql` fragments get combined with untrusted strings | Fragments always use parameters, and the docs show `bind_all`. Identifiers come from the model, never from input. |
+| API key caching delays revocation | Short default TTL, `invalidate(prefix)`, and a documented setting of TTL 0 for "check every request". |
+| A PostGIS CI image slows CI | Run the PostGIS test only in the PostgreSQL job, with the image cached. |

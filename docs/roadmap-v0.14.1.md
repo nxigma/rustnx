@@ -3,7 +3,7 @@
 - **Status:** Released in 0.14.1 (2026-12-23)
 - **Date:** 2026-12-23
 - **Scope:** `rustnx-cli`, `rustnx-core` (additive; no change to the framework crates)
-- **Follows:** the [v0.14.0 roadmap](./roadmap-v0.14.0.md); the data work continues in 0.15.0 (model snapshots and generated migrations)
+- **Follows:** the [v0.14.0 roadmap](./roadmap-v0.14.0.md); 0.15.0 covers [real-world data and access](./roadmap-v0.15.0.md); model snapshots and generated migrations move to 0.16.0
 
 ## Summary
 

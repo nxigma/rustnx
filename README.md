@@ -105,7 +105,11 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-### 0.15.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
+### 0.15.0 — Real-world data and access (`rustnx-data`, `rustnx-auth`, `rustnx-web`)
+
+- Upserts on natural keys with inserted/updated counts, `distinct_on`, an official raw-SQL path that maps to entities, filters reusable in raw SQL, custom column types (PostGIS example), database-backed API keys with hashing, caching, and DI, per-plan rate limits from a claim, and leaner driver features ([v0.15.0 roadmap](./docs/roadmap-v0.15.0.md)).
+
+### 0.16.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
 - Model snapshots and schema diffing that generate migrations (`rustnx db migrations add <name>`), using the store types recorded in 0.13.0.
 
@@ -153,6 +157,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (released in 0.13.0)
 - [v0.14.0 Roadmap: Relations in Queries](./docs/roadmap-v0.14.0.md) (released in 0.14.0)
 - [v0.14.1 Roadmap: Workspace Tooling](./docs/roadmap-v0.14.1.md) (released in 0.14.1)
+- [v0.15.0 Roadmap: Real-World Data and Access](./docs/roadmap-v0.15.0.md) (planned)
 
 ## Trademark Notice
 
