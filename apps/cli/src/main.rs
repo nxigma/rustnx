@@ -47,6 +47,8 @@ enum Commands {
     Affected(AffectedArgs),
     /// Report, clean, and shrink the Cargo target/ directory
     Target(target::TargetArgs),
+    /// Check crate dependencies against the [boundaries] rules in rustnx.toml
+    Boundaries(BoundariesArgs),
     /// Manage the Cargo workspace
     Workspace(WorkspaceArgs),
     /// Manage inter-crate dependencies in the workspace
@@ -221,6 +223,13 @@ struct AffectedArgs {
     base: Option<String>,
 
     /// Print the result as JSON (base, changed files, and each package with its reason)
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct BoundariesArgs {
+    /// Print the violations as JSON
     #[arg(long)]
     json: bool,
 }
@@ -403,6 +412,7 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Graph(args) => run_graph(args),
         Commands::Affected(args) => run_affected(args),
         Commands::Target(args) => target::run(args),
+        Commands::Boundaries(args) => run_boundaries(args),
         Commands::Workspace(args) => run_workspace(args),
         Commands::Ref(args) => run_ref(args),
         Commands::Db(args) => run_db(args),
@@ -628,6 +638,28 @@ fn collect_watched_files(dir: &Path, out: &mut BTreeMap<PathBuf, SystemTime>) {
     }
 }
 
+fn run_boundaries(args: BoundariesArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let workspace = Workspace::discover(&cwd).context(
+        "no Cargo workspace found; run this command inside a Cargo package or workspace",
+    )?;
+    let violations = workspace.check_boundaries()?;
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "violations": violations }))?
+        );
+    } else if violations.is_empty() {
+        println!("Boundaries OK: no dependency breaks the rules in rustnx.toml.");
+    } else {
+        eprintln!("{} boundary violation(s):", violations.len());
+        for violation in &violations {
+            eprintln!("  {violation}");
+        }
+    }
+    Ok(if violations.is_empty() { 0 } else { 1 })
+}
+
 fn run_graph(args: GraphArgs) -> Result<i32> {
     let cwd = current_dir()?;
     let workspace = Workspace::discover(&cwd).context(
@@ -799,7 +831,7 @@ fn init_workspace_layout(root: &Path) -> Result<()> {
 
     let rustnx_toml = format!(
         r#"# RustNX workspace layout and boundary rules.
-# Boundary enforcement is planned; this file records the intended layout.
+# `rustnx boundaries` checks [boundaries]; see docs/cli.md in RustNX for the format.
 
 [workspace]
 name = "{workspace_name}"
@@ -811,8 +843,12 @@ crates = "crates"
 base = "origin/main"
 
 [boundaries]
-# Add allowed crate-to-crate dependencies here, for example:
+# Allowed workspace dependencies per package directory (globs), for example:
 # "crates/domain" = ["crates/shared"]
+# Or a table that also denies external crates:
+# [boundaries."crates/domain"]
+# allow = ["crates/shared"]
+# deny-external = ["sqlx", "rustnx-web"]
 "#
     );
 
@@ -943,6 +979,7 @@ fn run_ref(args: RefArgs) -> Result<i32> {
             if let Some(path) = dependency_path(&workspace, &from, target_name)? {
                 println!("  Dependency: {target_name} = {{ path = {path:?} }}");
             }
+            warn_boundaries(&cwd, &from, target_name);
             Ok(0)
         }
         RefCommand::Remove { target, project } => {
@@ -1102,6 +1139,24 @@ fn run_affected(args: AffectedArgs) -> Result<i32> {
         println!("  {}  ({reason})", package.name);
     }
     Ok(0)
+}
+
+/// Warns when the reference `from -> target` breaks a boundary rule.
+fn warn_boundaries(cwd: &Path, from: &str, target: &str) {
+    let Ok(workspace) = Workspace::discover(cwd) else {
+        return;
+    };
+    match workspace.check_boundaries() {
+        Ok(violations) => {
+            for violation in violations
+                .iter()
+                .filter(|violation| violation.package == from && violation.dependency == target)
+            {
+                eprintln!("warning: {violation} (rustnx.toml [boundaries])");
+            }
+        }
+        Err(error) => eprintln!("warning: could not check boundaries: {error}"),
+    }
 }
 
 fn package_args(package: Option<&str>, workspace: bool) -> Vec<String> {

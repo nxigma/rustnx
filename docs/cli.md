@@ -46,6 +46,8 @@ rustnx affected
 rustnx affected --base origin/main --json
 rustnx test --affected
 rustnx check --affected --base HEAD~1 --all-targets
+rustnx boundaries
+rustnx boundaries --json
 
 rustnx workspace init --members crates/*
 rustnx workspace list
@@ -71,6 +73,7 @@ rustnx db rollback --steps 1
 - `graph` reads the resolved Cargo dependency graph and prints a `Workspace Project Graph: "<name>"` header, the topological build order with package kinds, and per-project dependency/dependent details (`--json` for tooling).
 - `affected` lists the packages a change touches and everything that depends on them, with the reason for each (`--json` for CI); `build`, `check`, and `test` accept `--affected` (and `--base <ref>`) to run Cargo with one `-p` per affected package, or nothing when no package is affected. See [Affected packages](#affected-packages).
 - `target` reports what fills `target/` (`size`), removes artifacts no current build can use (`gc`), and writes dev-profile settings that shrink future builds (`tune`). See [Target directory](#target-directory).
+- `boundaries` checks every workspace dependency against the `[boundaries]` rules in `rustnx.toml` and exits 1 on a violation (`--json` for CI); `ref add` warns when the new reference breaks a rule. See [Crate boundaries](#crate-boundaries).
 - `workspace` initializes (`init`), lists (`list`), adds (`add`), and removes (`remove`) workspace members using `toml_edit`, respecting existing member globs such as `crates/*`.
 - `workspace init` defaults to `apps/*` and `crates/*` members, creates both directories, and writes `Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`, `rust-toolchain.toml`, and `.gitignore`. Existing files are not overwritten.
 - `ref` adds, removes, and lists inter-crate path dependencies in `Cargo.toml` and rejects changes that would introduce a dependency cycle. `ref add`/`remove` print the source, target, manifest path, and added dependency spec.
@@ -130,3 +133,37 @@ debug = false                # dependencies: no debuginfo
 Settings already present are kept and reported, and running it twice changes nothing. On this repository the two settings reduced a clean test-and-clippy `target/` from 7.2 GB to 4.1 GB. `rustnx new` (outside a workspace) and `rustnx workspace init` write them from the start. After tuning, the next build rebuilds dependencies once, and `rustnx target gc --older-than 1h` then removes the artifacts it replaced.
 
 The largest remaining item is usually test executables: each file in `tests/` links its own binary with all dependencies. Moving them into one `tests/it/main.rs` with modules (`mod orders; mod users;`) builds one binary per crate instead.
+
+## Crate boundaries
+
+`[boundaries]` in `rustnx.toml` restricts which workspace packages a package may depend on, and which external crates it must not use (the ArchUnit / NetArchTest rule "the domain must not depend on the ORM"):
+
+```toml
+[boundaries]
+# List form: the allowed workspace dependencies of packages under crates/domain
+"crates/domain" = ["crates/shared"]
+"apps/*" = ["crates/*"]
+
+# Table form, adding external crates the package must not depend on directly
+[boundaries."crates/application"]
+allow = ["crates/domain", "crates/shared"]
+deny-external = ["sqlx", "sea-query", "rustnx-web"]
+
+[boundaries.options]
+check-dev = true   # also check dev-dependencies (default: false)
+```
+
+- Keys and `allow` entries are globs over package directories relative to the workspace root; `*` does not cross `/` (use `**`). `deny-external` entries are globs over crate names.
+- A package matched by one or more keys may depend only on workspace packages allowed by those rules; packages matched by no key are unrestricted. Normal and build dependencies are checked; dev-dependencies only with `check-dev = true`. Only direct external dependencies are checked; for bans across the whole dependency tree use `cargo-deny`.
+- A key or `allow` glob that matches no package, an unknown key, or a value of the wrong type is an error, so a typo cannot switch a rule off.
+
+Run the same check as a test, so `cargo test` fails on a violation:
+
+```rust
+#[test]
+fn architecture() {
+    rustnx_core::boundaries::check_workspace(env!("CARGO_MANIFEST_DIR")).unwrap();
+}
+```
+
+`check_workspace` also fails when `rustnx.toml` has no `[boundaries]` table, and its error lists every violation.
