@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "http",
@@ -2201,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-auth"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "base64",
  "bytes",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-cli"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "cargo_metadata",
  "glob",
@@ -2252,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -2281,11 +2281,11 @@ dependencies = [
 
 [[package]]
 name = "rustnx-data-build"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "rustnx-data-macros"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-health-checks"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "http",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-hosting"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "fastrand",
  "indexmap",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-http"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "http",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-openapi"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "http",
  "http-body-util",
@@ -2362,7 +2362,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-resilience"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "rustnx-hosting",
  "tokio",
@@ -2370,7 +2370,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-telemetry"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "bytes",
  "getrandom 0.2.17",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "rustnx-web"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aes-gcm",
  "base64",

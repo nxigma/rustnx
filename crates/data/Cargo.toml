@@ -31,9 +31,9 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"]
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1.44"
-rustnx-data-macros = { version = "0.13.0", path = "../data-macros" }
-rustnx-health-checks = { version = "0.13.0", path = "../health-checks" }
-rustnx-hosting = { version = "0.13.0", path = "../hosting" }
+rustnx-data-macros = { version = "0.14.0", path = "../data-macros" }
+rustnx-health-checks = { version = "0.14.0", path = "../health-checks" }
+rustnx-hosting = { version = "0.14.0", path = "../hosting" }
 uuid = { version = "1", optional = true }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["clock", "std"] }
 time = { version = "0.3", optional = true }
@@ -45,5 +45,5 @@ tempfile = "3.27.0"
 bytes = "1.12.2"
 http = "1.6.0"
 http-body-util = "0.1.5"
-rustnx-web = { version = "0.13.0", path = "../web" }
+rustnx-web = { version = "0.14.0", path = "../web" }
 trybuild = "1.0"
