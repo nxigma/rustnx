@@ -659,25 +659,33 @@ fn target_gc_removes_downgraded_versions_only() {
             )
             .unwrap();
         }
+        // Two versions of a local dependency in directories named `<name>-<version>`,
+        // like registry sources, so the test needs no registry.
+        for version in ["0.2.0", "0.1.0"] {
+            let dir = root.join("vendor").join(format!("dep-{version}"));
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"dep\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+            )
+            .unwrap();
+            fs::write(dir.join("src/lib.rs"), "pub fn f() -> u32 { 1 }\n").unwrap();
+        }
         let manifest = |version: &str| {
             format!(
-                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nitoa = \"={version}\"\n"
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\ndep = {{ path = \"vendor/dep-{version}\" }}\n"
             )
         };
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(
-            root.join("src/lib.rs"),
-            "pub fn f() -> String { itoa::Buffer::new().format(1).to_string() }\n",
-        )
-        .unwrap();
-        fs::write(root.join("Cargo.toml"), manifest("1.0.19")).unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn f() -> u32 { dep::f() }\n").unwrap();
+        fs::write(root.join("Cargo.toml"), manifest("0.2.0")).unwrap();
         let first = cargo_quiet(root, &["build"]);
-        if !first.status.success() {
-            // itoa 1.0.19 / 1.0.18 not in the offline registry cache.
-            eprintln!("skipping: {}", String::from_utf8_lossy(&first.stderr));
-            return;
-        }
-        fs::write(root.join("Cargo.toml"), manifest("1.0.18")).unwrap();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        fs::write(root.join("Cargo.toml"), manifest("0.1.0")).unwrap();
         assert!(cargo_quiet(root, &["build"]).status.success());
 
         let dry = rustnx()
@@ -695,8 +703,8 @@ fn target_gc_removes_downgraded_versions_only() {
         let removed = value["removed"].as_array().unwrap();
         assert!(!removed.is_empty(), "{toolchain:?}: {value:#}");
         assert!(
-            removed.iter().all(|item| item["package"] == "itoa"
-                && item["reason"] == "version 1.0.19 not in Cargo.lock"),
+            removed.iter().all(|item| item["package"] == "dep"
+                && item["reason"] == "version 0.2.0 not in Cargo.lock"),
             "{toolchain:?}: {value:#}"
         );
         assert!(
@@ -752,7 +760,7 @@ fn target_gc_removes_downgraded_versions_only() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|p| p["name"] == "itoa")
+                .any(|p| p["name"] == "dep")
         );
     }
 }
