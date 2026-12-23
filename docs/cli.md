@@ -37,6 +37,11 @@ rustnx watch test --workspace
 rustnx graph
 rustnx graph --json
 
+rustnx affected
+rustnx affected --base origin/main --json
+rustnx test --affected
+rustnx check --affected --base HEAD~1 --all-targets
+
 rustnx workspace init --members crates/*
 rustnx workspace list
 rustnx workspace add crates/domain
@@ -59,7 +64,34 @@ rustnx db rollback --steps 1
 - `build`, `run`, `test`, `check`, `restore` (`cargo fetch`), and `clean` forward directly to Cargo.
 - `watch` polls `.rs`, `Cargo.toml`, `Cargo.lock`, and `appsettings*.json` files and restarts `cargo <run|test|build|check>` when changes are detected.
 - `graph` reads the resolved Cargo dependency graph and prints a `Workspace Project Graph: "<name>"` header, the topological build order with package kinds, and per-project dependency/dependent details (`--json` for tooling).
+- `affected` lists the packages a change touches and everything that depends on them, with the reason for each (`--json` for CI); `build`, `check`, and `test` accept `--affected` (and `--base <ref>`) to run Cargo with one `-p` per affected package, or nothing when no package is affected. See [Affected packages](#affected-packages).
 - `workspace` initializes (`init`), lists (`list`), adds (`add`), and removes (`remove`) workspace members using `toml_edit`, respecting existing member globs such as `crates/*`.
 - `workspace init` defaults to `apps/*` and `crates/*` members, creates both directories, and writes `Cargo.toml`, `rustnx.toml`, `AGENTS.md`, `.agents/skills/rustnx/SKILL.md`, `rust-toolchain.toml`, and `.gitignore`. Existing files are not overwritten.
 - `ref` adds, removes, and lists inter-crate path dependencies in `Cargo.toml` and rejects changes that would introduce a dependency cycle. `ref add`/`remove` print the source, target, manifest path, and added dependency spec.
 - `db` scaffolds non-overwriting timestamped `.up.sql` / `.down.sql` migrations (`add`) and runs `status` (including `[checksum mismatch]` and `[missing]`), `migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`) using `--connection` or `Database:ConnectionString` from `appsettings.json`.
+
+## Affected packages
+
+`rustnx affected` compares the current checkout with a git base and reports:
+
+- **Changed files**: commits on this branch since the base (`git diff <base>...HEAD`), plus staged, unstaged, and untracked files.
+- **Changed packages**: the package whose directory contains each file (the innermost one for nested packages).
+- **Dependents**: every workspace package that depends on a changed package, transitively, including dev-dependencies, because their tests can break.
+- **Workspace-wide files**: a change to the root `Cargo.toml`, `Cargo.lock`, `rustnx.toml`, `rust-toolchain(.toml)`, or `.cargo/config(.toml)` affects every package. Files outside all packages (`docs/`, `README.md`) affect nothing.
+
+The base is `--base <ref>`, else `[affected] base` in `rustnx.toml`, else `origin/develop`; a base that is not a commit is an error. In CI, fetch enough history for the base (for example `actions/checkout` with `fetch-depth: 0`).
+
+```toml
+# rustnx.toml
+[affected]
+base = "origin/main"
+# Files outside packages that every package reads (include_str!, build scripts, ...)
+global = ["shared/**", "proto/*.proto"]
+```
+
+```bash
+rustnx affected --json   # {"base", "changed_files", "packages": [{"name", "reason": {"kind": "changed" | "global_file" | "depends_on", ...}}]}
+rustnx test --affected -- --nocapture
+```
+
+Dependencies Cargo does not know about, such as a file read by another crate's build script, are not detected; list those files in `global`.
