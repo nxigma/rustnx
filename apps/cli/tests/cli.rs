@@ -621,3 +621,68 @@ fn affected_lists_packages_and_scopes_check() {
         .unwrap();
     assert!(!conflict.status.success());
 }
+
+#[test]
+fn boundaries_command_reports_violations_and_ref_add_warns() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n",
+    )
+    .unwrap();
+    for name in ["domain", "shared", "web"] {
+        let dir = root.join("crates").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "\n").unwrap();
+    }
+    fs::write(
+        root.join("rustnx.toml"),
+        "[boundaries]\n\"crates/domain\" = [\"crates/shared\"]\n",
+    )
+    .unwrap();
+
+    let ok = rustnx()
+        .current_dir(root)
+        .args(["boundaries"])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let add = rustnx()
+        .current_dir(root)
+        .args(["ref", "add", "web", "--project", "domain"])
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    assert!(
+        String::from_utf8_lossy(&add.stderr)
+            .contains("warning: domain -> web: not allowed by \"crates/domain\""),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let failed = rustnx()
+        .current_dir(root)
+        .args(["boundaries"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let json = rustnx()
+        .current_dir(root)
+        .args(["boundaries", "--json"])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["violations"][0]["dependency"], "web");
+    assert_eq!(value["violations"][0]["external"], false);
+}
