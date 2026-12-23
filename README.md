@@ -32,7 +32,7 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 - **HTTP Client (`rustnx::http`)**: Hyper + rustls HTTP/1.1 client with timeouts, bounded responses, `traceparent` propagation, and `ResiliencePipeline` integration ([HTTP Client](./docs/http-client.md)).
 - **Web API (`rustnx::web`)**: Hyper HTTP/1.1 server with radix routing, `From*` extractors, middleware, CORS, rate limiting, antiforgery, Problem Details, SSE, and static/embedded assets ([Routing](./docs/routing.md), [Middleware](./docs/middleware.md), [Static Files](./docs/static-files.md)).
 - **Authentication & Authorization (`rustnx::auth`)**: Cookie auth, JWT Bearer / OIDC / OAuth, API Key, `ClaimsPrincipal`, and policy/role authorization ([Auth](./docs/auth.md), [Auth Security](./docs/auth-security.md)).
-- **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: EF Core-style `#[derive(Entity)]` / `#[derive(DbContext)]`, typed queries, native SQLite/Postgres/MySQL types & `ValueConverter`, change tracking, transactions, and atomic migrations ([Data Access](./docs/data.md)).
+- **Data Access & Migrations (`rustnx::data`, `rustnx-data-build`)**: EF Core-style `#[derive(Entity)]` / `#[derive(DbContext)]`, typed queries, relations (`include`, navigation expressions), row locks, native SQLite/Postgres/MySQL types & `ValueConverter`, change tracking, transactions, and atomic migrations ([Data Access](./docs/data.md)).
 - **Observability & Health Checks (`rustnx::telemetry`, `rustnx::health_checks`)**: W3C `traceparent` correlation, live SSE span waterfall, Prometheus `/metrics`, request logging, and tagged `/health` endpoints ([Logging](./docs/logging.md), [Health Checks](./docs/health-checks.md)).
 - **Resilience (`rustnx::resilience`)**: Composable `ResiliencePipeline` (fallback, retry with jitter, token-bucket rate limiter, circuit breaker, timeout) with `CancellationToken` support.
 - **OpenAPI 3.1 (`rustnx::openapi`)**: Typed `api_*` endpoint introspection, Draft 2020-12 `$ref` schema generation, `/openapi/v1.json`, and optional Scalar UI ([OpenAPI](./docs/openapi.md)).
@@ -40,9 +40,9 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.12` → `0.13`)
-may contain breaking changes, while patch releases (`0.12.1` → `0.12.2`) stay compatible: depend
-on `rustnx = "0.12"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.13` → `0.14`)
+may contain breaking changes, while patch releases (`0.14.0` → `0.14.1`) stay compatible: depend
+on `rustnx = "0.14"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
@@ -86,7 +86,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.13", features = ["web"] }
+rustnx = { version = "0.14", features = ["web"] }
 ```
 
 ```rust
@@ -104,11 +104,6 @@ app.run(([127, 0, 0, 1], 3000)).await?;
 Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
-
-### 0.14.0 — Relations in queries (`rustnx-data`)
-
-- `include` / `then_include` with batched split queries (no lazy-loading proxies), and tracking of included entities.
-- Navigations inside projections (`Order::CUSTOMER.then(Customer::NAME)`) and correlated aggregates (`Order::ITEMS.sum(...)`).
 
 ### 0.15.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
@@ -157,6 +152,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
 - [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
 - [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (released in 0.13.0)
+- [v0.14.0 Roadmap: Relations in Queries](./docs/roadmap-v0.14.0.md) (released in 0.14.0)
 
 ## Trademark Notice
 

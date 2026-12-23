@@ -1,6 +1,6 @@
 # RustNX v0.14.0 Roadmap — Relations in Queries
 
-- **Status:** Implemented on `feat/relations`; release (version bump, publish) pending
+- **Status:** Released in 0.14.0 (2026-12-23)
 - **Date:** 2026-12-23
 - **Scope:** `rustnx-data`, `rustnx-data-macros` (data-only)
 - **Design:** [ADR 0002](./decisions/0002-ef-core-style-data-model-and-typed-queries.md); follows the [v0.13.0 roadmap](./roadmap-v0.13.0.md)

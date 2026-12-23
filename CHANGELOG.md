@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-23
+
 Relations in queries for `rustnx-data`: relation configuration from either side, `include` / `include_with` with split queries, and navigation expressions; plus `insert_ignore` and row locks. Plan: [v0.14.0 roadmap](docs/roadmap-v0.14.0.md); guide: [docs/data.md](docs/data.md#relations). Tour: `cargo run -p rustnx-data --example relations`.
 
 ### Added
@@ -23,6 +25,7 @@ Relations in queries for `rustnx-data`: relation configuration from either side,
 
 - `SUM` on integer columns is cast back to the column's type on PostgreSQL and MySQL, and `AVG` to a double, so aggregate projections decode on every backend (previously SQLite only).
 - CI runs `cargo-semver-checks` against the last release (informational on pull requests).
+- Bumped the workspace and internal crate versions to `0.14.0`. No benchmark: the changes since 0.13.0 are confined to `rustnx-data` / `rustnx-data-macros`, docs, and CI, and leave the benchmarked request path (server, routing, middleware, hosting, `rustnx-http`) untouched.
 
 ### Breaking
 
