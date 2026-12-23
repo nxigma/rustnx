@@ -2,7 +2,7 @@
 
 > RustNX is a structured backend application framework and Cargo workspace CLI for Rust. It provides ASP.NET Core-style dependency injection and hosting, a Hyper-based web API with declarative extractors, cookie/JWT/API-key authentication, a built-in HTTP client with resilience pipelines, sqlx data access with migrations, OpenAPI 3.1 generation, and health checks.
 
-RustNX v0.14.0 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
+RustNX v0.14.1 targets Rust 1.88+ (edition 2024) and is MIT licensed. It is experimental: APIs may change before 1.0. The `rustnx` facade crate re-exports feature-gated modules as `rustnx::{hosting, web, auth, data, health_checks, openapi, resilience, telemetry, http, prelude}`.
 
 ```toml
 [dependencies]
@@ -14,7 +14,7 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 ## Start Here
 
 - [Quick Start](docs/quick-start.md): Minimal Web API with DI, `From*` binding, and Problem Details.
-- [CLI Reference](docs/cli.md): Project scaffolding, workspace/ref management, build/test/watch, and database migrations.
+- [CLI Reference](docs/cli.md): Project scaffolding, workspace/ref management, build/test/watch, `--affected` builds, crate boundary checks (`rustnx boundaries`), `target/` size tools (`rustnx target size` / `gc` / `tune`), and database migrations.
 - [Agent skill](skills/rustnx/SKILL.md): Task-oriented entry point with `references/` and runnable `examples/` for coding agents working with RustNX.
 - [README](README.md): Overview, implemented features, and workspace crate map.
 
@@ -55,6 +55,8 @@ Available features: `web` (default), `auth`, `health-checks`, `openapi`, `openap
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted, implemented in 0.12.0): Model metadata, `#[derive(Entity)]` / `#[derive(DbContext)]`, a typed query DSL as the LINQ equivalent, and the 0.12–0.15 data phasing.
 - [v0.12.0 Roadmap](docs/roadmap-v0.12.0.md): Milestones, design decisions, acceptance criteria, and risks for the EF Core-style data model and typed queries.
 - [v0.13.0 Roadmap](docs/roadmap-v0.13.0.md): Driver-specific pools, native types, `DbValue` / `ValueConverter`, and multi-database CI; relations move to 0.14.0 and model-driven migrations to 0.15.0.
+- [v0.14.1 Roadmap](docs/roadmap-v0.14.1.md): `--affected` builds, crate boundary checks, and `rustnx target` (released in 0.14.1).
+- [v0.15.0 Roadmap](docs/roadmap-v0.15.0.md): Upserts on natural keys, `distinct_on`, raw SQL mapped to entities, reusable filters, custom column types, database-backed API keys, and per-plan rate limits (planned); model-driven migrations move to 0.16.0.
 
 ## CLI
 
@@ -64,6 +66,9 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 - `rustnx build|run|test|check|restore|clean [cargo args]`: Forward to Cargo.
 - `rustnx watch <build|run|test|check>`: Restart on `.rs`, `Cargo.toml`, `Cargo.lock`, and `appsettings*.json` changes.
 - `rustnx graph [--json]`: Print the topological build order of the workspace DAG.
+- `rustnx affected [--base REF] [--json]`, and `build|check|test --affected`: Packages changed since a git base plus their dependents.
+- `rustnx boundaries [--json]`: Check `[boundaries]` rules in `rustnx.toml` (exit 1 on violations); `rustnx_core::boundaries::check_workspace` for tests.
+- `rustnx target size|gc|tune`: Report `target/` usage, remove artifacts no build can use, and write a lean dev profile.
 - `rustnx workspace init|list|add|remove`: Manage workspace members.
 - `rustnx ref add|list|remove`: Manage inter-crate path dependencies with cycle detection.
 - `rustnx db add|status|migrate|rollback`: Scaffold and apply `.up.sql`/`.down.sql` migrations.
