@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
+Workspace tooling for `rustnx-cli` and `rustnx-core`: affected-package builds, crate boundary checks, and `target/` size tools. Additive; the framework crates are unchanged apart from the version. Plan: [v0.14.1 roadmap](docs/roadmap-v0.14.1.md); guide: [docs/cli.md](docs/cli.md).
+
+### Added
+
+- **Affected packages (`rustnx-cli`, `rustnx-core`)**: `rustnx affected [--base REF] [--json]` lists the packages changed since a git base (committed, staged, unstaged, and untracked files) and their transitive dependents, including dev-dependents, each with its reason. `build`, `check`, and `test` take `--affected` / `--base` and run Cargo with one `-p` per affected package. Root `Cargo.toml`, `Cargo.lock`, `rustnx.toml`, toolchain files, Cargo config, and `[affected] global` globs affect every package. Library API: `Workspace::affected`, `AffectedOptions`, `Affected`, `AffectedError`.
+- **Crate boundaries (`rustnx-cli`, `rustnx-core`)**: `[boundaries]` rules in `rustnx.toml` (allowed workspace dependencies per package directory glob, `deny-external` for direct external crates, `[boundaries.options] check-dev`) are enforced by `rustnx boundaries [--json]` (exit 1 on violations) and warned about by `rustnx ref add`. `rustnx_core::boundaries::check_workspace(path)` runs the same check in a `#[test]`. Configuration typos are errors. Library API: `Workspace::check_boundaries`, `BoundaryViolation`, `BoundaryError`.
+- **`rustnx target` (`rustnx-cli`)**: `size` (per profile, category, and package; btrfs compression note; `--json`), `gc` (removes artifacts of packages and versions missing from `Cargo.lock`, of another `rustc`, and old incremental sessions; `--older-than`, `--dry-run`, `--json`; holds Cargo's build lock and stops on unrecognised layouts; Unix only), and `tune` (writes a dev profile without dependency debuginfo to the root `Cargo.toml` after confirmation, keeping existing values).
+- `rustnx_core::manifest::apply_lean_dev_profile`; standalone `rustnx new` and `rustnx workspace init` write `[profile.dev] debug = "line-tables-only"` and `[profile.dev.package."*"] debug = false`.
+
+### Changed
+
+- The `rustnx.toml` template sets `[affected] base` and documents both boundary rule forms; the generated `AGENTS.md` and skill mention `boundaries`, `--affected`, and `target gc`.
+- This repository's dev profile drops debuginfo for dependencies (`target/` 7.2 GB → 4.1 GB for a test-and-clippy cycle).
+- Bumped the workspace and internal crate versions to `0.14.1`. No benchmark: the changes since 0.14.0 are confined to `rustnx-cli`, `rustnx-core`, the build profile, and docs, and leave the benchmarked request path untouched.
+
 ## [0.14.0] - 2026-12-23
 
 Relations in queries for `rustnx-data`: relation configuration from either side, `include` / `include_with` with split queries, and navigation expressions; plus `insert_ignore` and row locks. Plan: [v0.14.0 roadmap](docs/roadmap-v0.14.0.md); guide: [docs/data.md](docs/data.md#relations). Tour: `cargo run -p rustnx-data --example relations`.

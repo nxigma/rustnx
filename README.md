@@ -105,10 +105,6 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-### 0.14.1 — Workspace tooling (`rustnx-cli`, `rustnx-core`)
-
-- `--affected` builds and tests, crate boundary checks from `rustnx.toml` (including external dependencies per layer, usable from `cargo test`), and `rustnx target size` / `gc` / `tune` to keep `target/` small ([v0.14.1 roadmap](./docs/roadmap-v0.14.1.md)).
-
 ### 0.15.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
 - Model snapshots and schema diffing that generate migrations (`rustnx db migrations add <name>`), using the store types recorded in 0.13.0.
@@ -156,6 +152,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
 - [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (released in 0.13.0)
 - [v0.14.0 Roadmap: Relations in Queries](./docs/roadmap-v0.14.0.md) (released in 0.14.0)
+- [v0.14.1 Roadmap: Workspace Tooling](./docs/roadmap-v0.14.1.md) (released in 0.14.1)
 
 ## Trademark Notice
 

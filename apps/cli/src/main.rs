@@ -873,6 +873,9 @@ rustnx new webapi server --path apps/server
 rustnx new library domain --path crates/domain
 rustnx ref add domain --project server
 rustnx graph
+rustnx boundaries
+rustnx test --affected
+rustnx target gc --dry-run
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -900,6 +903,8 @@ This project uses the RustNX framework.
 - Use the `rustnx` facade crate for framework APIs.
 - Add inter-crate dependencies with `rustnx ref add <target> --project <source>`.
 - Inspect the workspace with `rustnx workspace list` and `rustnx graph`.
+- Keep `rustnx boundaries` passing; extend `[boundaries]` in `rustnx.toml` instead of working around a violation.
+- Test a branch with `rustnx test --affected`; free disk with `rustnx target gc`, never by deleting `target/` subdirectories.
 - Verify changes with `cargo fmt --all`, workspace clippy, and workspace tests.
 "#
     );

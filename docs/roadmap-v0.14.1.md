@@ -1,6 +1,6 @@
 # RustNX v0.14.1 Roadmap — Workspace Tooling: Affected Builds, Boundaries, and `target/` Size
 
-- **Status:** Planned
+- **Status:** Released in 0.14.1 (2026-12-23)
 - **Date:** 2026-12-23
 - **Scope:** `rustnx-cli`, `rustnx-core` (additive; no change to the framework crates)
 - **Follows:** the [v0.14.0 roadmap](./roadmap-v0.14.0.md); the data work continues in 0.15.0 (model snapshots and generated migrations)
