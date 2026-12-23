@@ -28,6 +28,10 @@ impl Workspace {
         Ok(Self { metadata })
     }
 
+    pub(crate) fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
     pub fn root(&self) -> &Path {
         self.metadata.workspace_root.as_std_path()
     }

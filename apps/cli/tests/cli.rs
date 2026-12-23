@@ -519,3 +519,105 @@ fn db_migrate_dry_run_status_diagnostics_and_multi_step_rollback() {
     assert!(final_stdout.contains("[pending] 001_first"));
     assert!(final_stdout.contains("[pending] 002_second"));
 }
+
+#[test]
+fn affected_lists_packages_and_scopes_check() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"lib-a\", \"app-b\"]\n",
+    )
+    .unwrap();
+    for (name, deps) in [
+        ("lib-a", ""),
+        ("app-b", "lib-a = { path = \"../lib-a\" }\n"),
+    ] {
+        fs::create_dir_all(root.join(name).join("src")).unwrap();
+        fs::write(
+            root.join(name).join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{deps}"
+            ),
+        )
+        .unwrap();
+        fs::write(root.join(name).join("src/lib.rs"), "\n").unwrap();
+    }
+    fs::write(root.join(".gitignore"), "/target\n").unwrap();
+    assert!(
+        rustnx()
+            .current_dir(root)
+            .args(["graph"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["branch", "base"]);
+
+    let nothing = rustnx()
+        .current_dir(root)
+        .args(["check", "--affected", "--base", "base"])
+        .output()
+        .unwrap();
+    assert!(nothing.status.success());
+    assert!(String::from_utf8_lossy(&nothing.stdout).contains("No packages affected"));
+
+    fs::write(root.join("lib-a/src/lib.rs"), "pub fn x() {}\n").unwrap();
+    let json = rustnx()
+        .current_dir(root)
+        .args(["affected", "--base", "base", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let names: Vec<&str> = value["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|package| package["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["app-b", "lib-a"]);
+    assert_eq!(value["packages"][0]["reason"]["kind"], "depends_on");
+
+    let check = rustnx()
+        .current_dir(root)
+        .args(["check", "--affected", "--base", "base"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(String::from_utf8_lossy(&check.stdout).contains("Affected since base: app-b, lib-a"));
+
+    let conflict = rustnx()
+        .current_dir(root)
+        .args(["check", "--affected", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+}

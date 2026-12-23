@@ -41,6 +41,8 @@ enum Commands {
     Watch(WatchArgs),
     /// Print the workspace dependency graph
     Graph(GraphArgs),
+    /// List the packages affected by changes since a git base
+    Affected(AffectedArgs),
     /// Manage the Cargo workspace
     Workspace(WorkspaceArgs),
     /// Manage inter-crate dependencies in the workspace
@@ -68,6 +70,14 @@ struct BuildArgs {
     /// Package to build
     #[arg(short, long)]
     package: Option<String>,
+
+    /// Only the packages affected by changes since the git base (see `rustnx affected`)
+    #[arg(long, conflicts_with_all = ["package", "workspace"])]
+    affected: bool,
+
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    #[arg(long, requires = "affected")]
+    base: Option<String>,
 
     /// Build all workspace members
     #[arg(long)]
@@ -103,6 +113,14 @@ struct TestArgs {
     #[arg(short, long)]
     package: Option<String>,
 
+    /// Only the packages affected by changes since the git base (see `rustnx affected`)
+    #[arg(long, conflicts_with_all = ["package", "workspace"])]
+    affected: bool,
+
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    #[arg(long, requires = "affected")]
+    base: Option<String>,
+
     /// Test all workspace members
     #[arg(long)]
     workspace: bool,
@@ -136,6 +154,14 @@ struct CheckArgs {
     /// Package to check
     #[arg(short, long)]
     package: Option<String>,
+
+    /// Only the packages affected by changes since the git base (see `rustnx affected`)
+    #[arg(long, conflicts_with_all = ["package", "workspace"])]
+    affected: bool,
+
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    #[arg(long, requires = "affected")]
+    base: Option<String>,
 
     /// Check all workspace members
     #[arg(long)]
@@ -182,6 +208,17 @@ struct WatchArgs {
     /// Additional arguments passed to the cargo subcommand
     #[arg(last = true, allow_hyphen_values = true)]
     args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct AffectedArgs {
+    /// Git ref to compare with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    #[arg(long)]
+    base: Option<String>,
+
+    /// Print the result as JSON (base, changed files, and each package with its reason)
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -360,6 +397,7 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Restore(args) => run_restore(args),
         Commands::Watch(args) => run_watch(args),
         Commands::Graph(args) => run_graph(args),
+        Commands::Affected(args) => run_affected(args),
         Commands::Workspace(args) => run_workspace(args),
         Commands::Ref(args) => run_ref(args),
         Commands::Db(args) => run_db(args),
@@ -400,7 +438,16 @@ fn run_new(args: NewArgs) -> Result<i32> {
 
 fn run_build(args: BuildArgs) -> Result<i32> {
     let cwd = current_dir()?;
-    let mut cargo_args = package_args(args.package.as_deref(), args.workspace);
+    let Some(mut cargo_args) = selection_args(
+        &cwd,
+        args.package.as_deref(),
+        args.workspace,
+        args.affected,
+        args.base,
+    )?
+    else {
+        return Ok(0);
+    };
     if args.release {
         cargo_args.push("--release".to_string());
     }
@@ -426,7 +473,16 @@ fn run_run(args: RunArgs) -> Result<i32> {
 
 fn run_test(args: TestArgs) -> Result<i32> {
     let cwd = current_dir()?;
-    let mut cargo_args = package_args(args.package.as_deref(), args.workspace);
+    let Some(mut cargo_args) = selection_args(
+        &cwd,
+        args.package.as_deref(),
+        args.workspace,
+        args.affected,
+        args.base,
+    )?
+    else {
+        return Ok(0);
+    };
     if args.release {
         cargo_args.push("--release".to_string());
     }
@@ -445,7 +501,16 @@ fn run_clean(args: CleanArgs) -> Result<i32> {
 
 fn run_check(args: CheckArgs) -> Result<i32> {
     let cwd = current_dir()?;
-    let mut cargo_args = package_args(args.package.as_deref(), args.workspace);
+    let Some(mut cargo_args) = selection_args(
+        &cwd,
+        args.package.as_deref(),
+        args.workspace,
+        args.affected,
+        args.base,
+    )?
+    else {
+        return Ok(0);
+    };
     if args.all_targets {
         cargo_args.push("--all-targets".to_string());
     }
@@ -736,6 +801,10 @@ name = "{workspace_name}"
 apps = "apps"
 crates = "crates"
 
+[affected]
+# Git ref that `rustnx affected` and `--affected` compare with.
+base = "origin/main"
+
 [boundaries]
 # Add allowed crate-to-crate dependencies here, for example:
 # "crates/domain" = ["crates/shared"]
@@ -948,6 +1017,86 @@ fn find_enclosing_workspace_root(start: &Path) -> Option<PathBuf> {
 
 fn current_dir() -> Result<PathBuf> {
     env::current_dir().context("failed to read the current directory")
+}
+
+/// `-p` / `--workspace` arguments, or one `-p` per affected package. `None` when
+/// `--affected` finds nothing to do.
+fn selection_args(
+    cwd: &Path,
+    package: Option<&str>,
+    workspace: bool,
+    affected: bool,
+    base: Option<String>,
+) -> Result<Option<Vec<String>>> {
+    if !affected {
+        return Ok(Some(package_args(package, workspace)));
+    }
+    let result = compute_affected(cwd, base)?;
+    if result.packages.is_empty() {
+        println!(
+            "No packages affected since {} ({} changed files).",
+            result.base,
+            result.changed_files.len()
+        );
+        return Ok(None);
+    }
+    println!(
+        "Affected since {}: {}",
+        result.base,
+        result.package_names().join(", ")
+    );
+    Ok(Some(
+        result
+            .package_names()
+            .into_iter()
+            .flat_map(|name| ["-p".to_string(), name.to_string()])
+            .collect(),
+    ))
+}
+
+fn compute_affected(cwd: &Path, base: Option<String>) -> Result<rustnx_core::Affected> {
+    let workspace = Workspace::discover(cwd).context(
+        "no Cargo workspace found; run this command inside a Cargo package or workspace",
+    )?;
+    let options = match base {
+        Some(base) => rustnx_core::AffectedOptions::with_base(base),
+        None => rustnx_core::AffectedOptions::default(),
+    };
+    Ok(workspace.affected(&options)?)
+}
+
+fn run_affected(args: AffectedArgs) -> Result<i32> {
+    let cwd = current_dir()?;
+    let result = compute_affected(&cwd, args.base)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(0);
+    }
+    println!(
+        "Base: {} ({} changed files)",
+        result.base,
+        result.changed_files.len()
+    );
+    if result.packages.is_empty() {
+        println!("No packages affected.");
+        return Ok(0);
+    }
+    for package in &result.packages {
+        let reason = match &package.reason {
+            rustnx_core::AffectedReason::Changed { files } => {
+                format!("{} changed file(s)", files.len())
+            }
+            rustnx_core::AffectedReason::GlobalFile { file } => {
+                format!("workspace file {} changed", file.display())
+            }
+            rustnx_core::AffectedReason::DependsOn { package } => {
+                format!("depends on {package}")
+            }
+            _ => "affected".to_string(),
+        };
+        println!("  {}  ({reason})", package.name);
+    }
+    Ok(0)
 }
 
 fn package_args(package: Option<&str>, workspace: bool) -> Vec<String> {
