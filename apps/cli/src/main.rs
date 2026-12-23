@@ -1,3 +1,5 @@
+mod target;
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -43,6 +45,8 @@ enum Commands {
     Graph(GraphArgs),
     /// List the packages affected by changes since a git base
     Affected(AffectedArgs),
+    /// Report, clean, and shrink the Cargo target/ directory
+    Target(target::TargetArgs),
     /// Manage the Cargo workspace
     Workspace(WorkspaceArgs),
     /// Manage inter-crate dependencies in the workspace
@@ -398,6 +402,7 @@ fn run(cli: Cli) -> Result<i32> {
         Commands::Watch(args) => run_watch(args),
         Commands::Graph(args) => run_graph(args),
         Commands::Affected(args) => run_affected(args),
+        Commands::Target(args) => target::run(args),
         Commands::Workspace(args) => run_workspace(args),
         Commands::Ref(args) => run_ref(args),
         Commands::Db(args) => run_db(args),

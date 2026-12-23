@@ -37,6 +37,109 @@ pub fn has_workspace_table(manifest_path: impl AsRef<Path>) -> Result<bool> {
     Ok(document.get("workspace").is_some())
 }
 
+/// The dev-profile settings `rustnx target tune` and the templates write: line tables
+/// only for workspace crates (backtraces keep file:line) and no debuginfo for
+/// dependencies, which roughly halves `target/` for a typical workspace.
+pub const LEAN_DEV_PROFILE: [(&[&str], &str); 2] = [
+    (&["profile", "dev", "debug"], "\"line-tables-only\""),
+    (&["profile", "dev", "package", "*", "debug"], "false"),
+];
+
+/// What [`apply_lean_dev_profile`] did with one setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProfileSetting {
+    /// The setting was missing and has been added.
+    Added,
+    /// The manifest already has exactly this value.
+    AlreadySet,
+    /// The manifest sets another value, which is kept.
+    Kept { existing: String },
+}
+
+/// One entry of [`LEAN_DEV_PROFILE`] and what happened to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProfileChange {
+    /// Dotted TOML key, such as `profile.dev.package."*".debug`.
+    pub key: String,
+    /// The value RustNX recommends.
+    pub value: &'static str,
+    pub setting: ProfileSetting,
+}
+
+/// Adds the [`LEAN_DEV_PROFILE`] settings a root manifest does not have yet. Existing
+/// values are never changed. Returns one entry per setting.
+pub fn apply_lean_dev_profile(document: &mut DocumentMut) -> Vec<ProfileChange> {
+    LEAN_DEV_PROFILE
+        .iter()
+        .map(|(path, value)| {
+            let key = path
+                .iter()
+                .map(|part| {
+                    if part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        (*part).to_string()
+                    } else {
+                        format!("{part:?}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(".");
+            let setting = set_if_missing(document.as_table_mut(), path, value);
+            ProfileChange {
+                key,
+                value,
+                setting,
+            }
+        })
+        .collect()
+}
+
+fn set_if_missing(table: &mut Table, path: &[&str], value: &str) -> ProfileSetting {
+    let (last, parents) = path.split_last().expect("non-empty key path");
+    let mut current: &mut dyn toml_edit::TableLike = table;
+    for (depth, part) in parents.iter().enumerate() {
+        if current.get(part).is_none() {
+            let mut child = Table::new();
+            // `[profile]` and `[profile.dev.package]` stay implicit, so the result reads
+            // `[profile.dev]` and `[profile.dev.package."*"]`.
+            child.set_implicit(depth == 0 || *part == "package");
+            current.insert(part, Item::Table(child));
+        }
+        if current.get(part).and_then(Item::as_table_like).is_none() {
+            // Something that is not a table sits where the table should be; keep it.
+            return ProfileSetting::Kept {
+                existing: current
+                    .get(part)
+                    .map(|item| item.to_string().trim().to_string())
+                    .unwrap_or_default(),
+            };
+        }
+        current = current
+            .get_mut(part)
+            .and_then(Item::as_table_like_mut)
+            .expect("checked above");
+    }
+    let wanted: Value = value.parse().expect("valid TOML value");
+    match current.get(last) {
+        None => {
+            current.insert(last, Item::Value(wanted));
+            ProfileSetting::Added
+        }
+        Some(existing) => {
+            let existing = existing.to_string().trim().to_string();
+            if existing == value {
+                ProfileSetting::AlreadySet
+            } else {
+                ProfileSetting::Kept { existing }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddMemberResult {
     Added(String),
@@ -162,6 +265,7 @@ pub fn init_workspace(root: impl AsRef<Path>, members: &[String]) -> Result<Path
     workspace.insert("members", Item::Value(Value::Array(member_array)));
     workspace.insert("resolver", Item::Value(Value::from("3")));
     document.insert("workspace", Item::Table(workspace));
+    apply_lean_dev_profile(&mut document);
 
     write_manifest(&manifest_path, &document)?;
     Ok(manifest_path)

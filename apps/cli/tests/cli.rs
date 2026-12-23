@@ -621,3 +621,194 @@ fn affected_lists_packages_and_scopes_check() {
         .unwrap();
     assert!(!conflict.status.success());
 }
+
+fn cargo_quiet(root: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new("cargo")
+        .args(args)
+        .args(["--offline"])
+        .current_dir(root)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .output()
+        .unwrap()
+}
+
+/// A downgraded dependency: `gc` removes the old version and nothing the next build needs.
+/// Runs on the active toolchain (build-dir layout on recent Cargo) and, when installed, on
+/// Rust 1.88 (classic `deps/` layout).
+#[test]
+fn target_gc_removes_downgraded_versions_only() {
+    for toolchain in [None, Some("1.88")] {
+        if let Some(toolchain) = toolchain {
+            let installed = Command::new("rustup")
+                .args(["run", toolchain, "cargo", "--version"])
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if !installed {
+                eprintln!("skipping Rust {toolchain}: not installed");
+                continue;
+            }
+        }
+        let temp = tempdir().unwrap();
+        let root = temp.path();
+        if let Some(toolchain) = toolchain {
+            fs::write(
+                root.join("rust-toolchain.toml"),
+                format!("[toolchain]\nchannel = \"{toolchain}\"\n"),
+            )
+            .unwrap();
+        }
+        let manifest = |version: &str| {
+            format!(
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nitoa = \"={version}\"\n"
+            )
+        };
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            "pub fn f() -> String { itoa::Buffer::new().format(1).to_string() }\n",
+        )
+        .unwrap();
+        fs::write(root.join("Cargo.toml"), manifest("1.0.19")).unwrap();
+        let first = cargo_quiet(root, &["build"]);
+        if !first.status.success() {
+            // itoa 1.0.19 / 1.0.18 not in the offline registry cache.
+            eprintln!("skipping: {}", String::from_utf8_lossy(&first.stderr));
+            return;
+        }
+        fs::write(root.join("Cargo.toml"), manifest("1.0.18")).unwrap();
+        assert!(cargo_quiet(root, &["build"]).status.success());
+
+        let dry = rustnx()
+            .current_dir(root)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .args(["target", "gc", "--dry-run", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            dry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&dry.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+        let removed = value["removed"].as_array().unwrap();
+        assert!(!removed.is_empty(), "{toolchain:?}: {value:#}");
+        assert!(
+            removed.iter().all(|item| item["package"] == "itoa"
+                && item["reason"] == "version 1.0.19 not in Cargo.lock"),
+            "{toolchain:?}: {value:#}"
+        );
+        assert!(
+            removed
+                .iter()
+                .all(|item| std::path::Path::new(item["path"].as_str().unwrap()).exists())
+        );
+
+        let gc = rustnx()
+            .current_dir(root)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .args(["target", "gc"])
+            .output()
+            .unwrap();
+        assert!(
+            gc.status.success(),
+            "{}",
+            String::from_utf8_lossy(&gc.stderr)
+        );
+        assert!(String::from_utf8_lossy(&gc.stdout).contains("Freed"));
+        assert!(
+            removed
+                .iter()
+                .all(|item| !std::path::Path::new(item["path"].as_str().unwrap()).exists())
+        );
+
+        // The next build has nothing to compile.
+        let next = cargo_quiet(root, &["build"]);
+        assert!(next.status.success());
+        assert!(
+            !String::from_utf8_lossy(&next.stderr).contains("Compiling"),
+            "{toolchain:?}: {}",
+            String::from_utf8_lossy(&next.stderr)
+        );
+
+        let again = rustnx()
+            .current_dir(root)
+            .env_remove("RUSTUP_TOOLCHAIN")
+            .args(["target", "gc", "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&again.stdout).contains("Nothing to collect"));
+
+        let size = rustnx()
+            .current_dir(root)
+            .args(["target", "size", "--json"])
+            .output()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&size.stdout).unwrap();
+        assert_eq!(value["profiles"][0]["name"], "debug");
+        assert!(
+            value["largest_packages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "itoa")
+        );
+    }
+}
+
+#[test]
+fn target_tune_is_idempotent_and_needs_confirmation() {
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[profile.dev]\ndebug = 1\n",
+    )
+    .unwrap();
+
+    let refused = rustnx()
+        .current_dir(root)
+        .args(["target", "tune"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        !fs::read_to_string(root.join("Cargo.toml"))
+            .unwrap()
+            .contains("package.\"*\"")
+    );
+
+    let tuned = rustnx()
+        .current_dir(root)
+        .args(["target", "tune", "--yes"])
+        .output()
+        .unwrap();
+    assert!(tuned.status.success());
+    let stdout = String::from_utf8_lossy(&tuned.stdout);
+    assert!(stdout.contains("profile.dev.debug = 1 (kept"), "{stdout}");
+    assert!(
+        stdout.contains("+ profile.dev.package.\"*\".debug = false"),
+        "{stdout}"
+    );
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        manifest
+            .ends_with("[profile.dev]\ndebug = 1\n\n[profile.dev.package.\"*\"]\ndebug = false\n"),
+        "{manifest}"
+    );
+
+    let again = rustnx()
+        .current_dir(root)
+        .args(["target", "tune"])
+        .output()
+        .unwrap();
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("Nothing to change"));
+    assert_eq!(
+        fs::read_to_string(root.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+}

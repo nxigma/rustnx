@@ -240,3 +240,42 @@ fn add_remove_and_cycle_check_references() {
     assert!(reloaded.remove_reference("api", "domain").unwrap());
     assert!(!reloaded.remove_reference("api", "domain").unwrap());
 }
+
+#[test]
+fn lean_dev_profile_adds_missing_settings_and_keeps_existing_ones() {
+    use rustnx_core::manifest::{ProfileSetting, apply_lean_dev_profile};
+    use toml_edit::DocumentMut;
+
+    let mut document: DocumentMut = "[workspace]\nmembers = []\n".parse().unwrap();
+    let changes = apply_lean_dev_profile(&mut document);
+    assert!(changes.iter().all(|c| c.setting == ProfileSetting::Added));
+    assert_eq!(
+        document.to_string(),
+        "[workspace]\nmembers = []\n\n[profile.dev]\ndebug = \"line-tables-only\"\n\n[profile.dev.package.\"*\"]\ndebug = false\n"
+    );
+    assert_eq!(changes[1].key, "profile.dev.package.\"*\".debug");
+
+    let again = apply_lean_dev_profile(&mut document);
+    assert!(
+        again
+            .iter()
+            .all(|c| c.setting == ProfileSetting::AlreadySet)
+    );
+
+    let mut custom: DocumentMut = "[profile.dev]\ndebug = true\nopt-level = 1\n"
+        .parse()
+        .unwrap();
+    let changes = apply_lean_dev_profile(&mut custom);
+    assert_eq!(
+        changes[0].setting,
+        ProfileSetting::Kept {
+            existing: "true".into()
+        }
+    );
+    assert_eq!(changes[1].setting, ProfileSetting::Added);
+    assert!(
+        custom
+            .to_string()
+            .starts_with("[profile.dev]\ndebug = true\nopt-level = 1\n")
+    );
+}

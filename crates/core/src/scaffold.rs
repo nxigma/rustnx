@@ -130,6 +130,12 @@ pub fn create_project(options: CreateProjectOptions) -> Result<PathBuf> {
         && manifest::has_workspace_table(workspace_root.join("Cargo.toml"))?
     {
         manifest::add_workspace_member(workspace_root, target_dir)?;
+    } else {
+        // A standalone package is its own root manifest, where profiles take effect.
+        let manifest_path = target_dir.join("Cargo.toml");
+        let mut document = manifest::read_manifest(&manifest_path)?;
+        manifest::apply_lean_dev_profile(&mut document);
+        manifest::write_manifest(&manifest_path, &document)?;
     }
 
     Ok(target_dir.clone())

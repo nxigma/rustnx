@@ -99,13 +99,12 @@ Three workspace features for the CLI, all additive, so they ship as a patch rele
   ```toml
   [profile.dev]
   debug = "line-tables-only"
-  split-debuginfo = "unpacked"
 
   [profile.dev.package."*"]
   debug = false
   ```
 
-  Existing settings are kept and reported. `rustnx new` and `rustnx workspace init` write these settings from the start. The docs also explain merging `tests/*.rs` into one test binary per crate, the largest remaining item.
+  (`split-debuginfo = "unpacked"`, used in this repository, is left out: it is unstable on Windows MSVC, and the measured saving comes from the dependency setting.) Existing settings are kept and reported. `rustnx new` and `rustnx workspace init` write these settings from the start. The docs also explain merging `tests/*.rs` into one test binary per crate, the largest remaining item.
 
 ### D4. Cargo layout
 
