@@ -313,6 +313,9 @@ struct MappedField {
 }
 
 struct NavigationField {
+    is_option: bool,
+    /// `Option<Box<T>>`, for references that would otherwise make the type infinitely sized.
+    is_boxed: bool,
     ident: Ident,
     target_ty: Type,
     has_many: bool,
@@ -377,7 +380,14 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
                 ));
             }
             let (target_ty, has_many) = navigation_target(&spec.ty);
+            let is_option = !has_many && outer_generic(&spec.ty, "Option").is_some();
+            let (target_ty, is_boxed) = match outer_generic(target_ty, "Box") {
+                Some(inner) if is_option => (inner, true),
+                _ => (target_ty, false),
+            };
             navigations.push(NavigationField {
+                is_option,
+                is_boxed,
                 ident: spec.ident.clone(),
                 target_ty: target_ty.clone(),
                 has_many,
@@ -476,20 +486,16 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
         let scale = option_u8(field.scale);
         let concurrency_token = field.concurrency_token;
         quote! {
-            #krate::ColumnMetadata {
-                name: #name,
-                type_name: ::core::any::type_name::<#type_name_ty>(),
-                column_type: ::core::option::Option::Some(
+            #krate::ColumnMetadata::new(#name, ::core::any::type_name::<#type_name_ty>())
+                .with_column_type(::core::option::Option::Some(
                     <#column_ty as #krate::DbValue>::column_type()
                         .with_max_length(#max_length)
                         .with_precision_scale(#precision, #scale)
-                ),
-                nullable: #nullable,
-                max_length: #max_length,
-                precision: #precision,
-                scale: #scale,
-                concurrency_token: #concurrency_token,
-            }
+                ))
+                .with_nullable(#nullable)
+                .with_max_length(#max_length)
+                .with_precision_scale(#precision, #scale)
+                .with_concurrency_token(#concurrency_token)
         }
     });
 
@@ -502,15 +508,7 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             quote!(#krate::RelationKind::HasOne)
         };
         quote! {
-            #krate::RelationMetadata {
-                name: #name,
-                target: ::core::any::type_name::<#target_ty>(),
-                kind: #kind,
-                foreign_key: ::core::option::Option::None,
-                principal_key: ::core::option::Option::None,
-                inverse: ::core::option::Option::None,
-                delete_behavior: ::core::option::Option::None,
-            }
+            #krate::RelationMetadata::new(#name, ::core::any::type_name::<#target_ty>(), #kind)
         }
     });
 
@@ -649,9 +647,34 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
         } else {
             quote!(#krate::RelationKind::HasOne)
         };
+        let setter_ident = format_ident!(
+            "__rustnx_set_{}",
+            ident_name(&nav.ident),
+            span = nav.ident.span()
+        );
+        let field = &nav.ident;
+        let assign = if nav.has_many {
+            quote!(entity.#field = values;)
+        } else if nav.is_boxed {
+            quote!(entity.#field = values.into_iter().next().map(::std::boxed::Box::new);)
+        } else if nav.is_option {
+            quote!(entity.#field = values.into_iter().next();)
+        } else {
+            quote! {
+                if let ::core::option::Option::Some(value) = values.into_iter().next() {
+                    entity.#field = value;
+                }
+            }
+        };
         quote! {
             pub const #const_ident: #krate::Navigation<Self, #target_ty> =
-                #krate::Navigation::new(#name, #kind);
+                #krate::Navigation::with_setter(#name, #kind, Self::#setter_ident);
+
+            #[doc(hidden)]
+            #[allow(non_snake_case)]
+            fn #setter_ident(entity: &mut Self, values: ::std::vec::Vec<#target_ty>) {
+                #assign
+            }
         }
     });
 
@@ -699,15 +722,12 @@ fn expand_entity(input: DeriveInput) -> syn::Result<TokenStream2> {
             }
 
             fn metadata() -> #krate::EntityMetadata {
-                #krate::EntityMetadata {
-                    table: #table_lit,
-                    columns: ::std::vec![#(#column_metas),*],
-                    key: #krate::KeyMetadata {
-                        columns: ::std::vec![#(#key_col_lits),*],
-                    },
-                    indexes: ::std::vec::Vec::new(),
-                    relations: ::std::vec![#(#relations),*],
-                }
+                #krate::EntityMetadata::new(
+                    #table_lit,
+                    ::std::vec![#(#column_metas),*],
+                    #krate::KeyMetadata::new(::std::vec![#(#key_col_lits),*]),
+                )
+                .with_relations(::std::vec![#(#relations),*])
             }
         }
     };

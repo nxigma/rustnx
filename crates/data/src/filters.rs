@@ -5,14 +5,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use sea_query::SimpleExpr;
-
 use crate::column::ColumnExpr;
 use crate::entity::Entity;
 use crate::error::{DataError, Result};
+use crate::navigation::ExprNode;
 
 type SharedValue = Arc<dyn Any + Send + Sync>;
-type FilterFn = Arc<dyn Fn(&FilterContext) -> Result<SimpleExpr> + Send + Sync>;
+type FilterFn = Arc<dyn Fn(&FilterContext) -> Result<ExprNode> + Send + Sync>;
 
 /// Values a global query filter can read, such as the current tenant.
 ///
@@ -92,7 +91,7 @@ impl QueryFilters {
         E: Entity,
         F: Fn(&FilterContext) -> Result<ColumnExpr<E>> + Send + Sync + 'static,
     {
-        let erased: FilterFn = Arc::new(move |ctx| filter(ctx).map(ColumnExpr::into_simple_expr));
+        let erased: FilterFn = Arc::new(move |ctx| filter(ctx).map(ColumnExpr::into_node));
         self.filters
             .entry(TypeId::of::<E>())
             .or_default()
@@ -104,7 +103,7 @@ impl QueryFilters {
     }
 
     /// Evaluates the filters for `E` in registration order.
-    pub(crate) fn evaluate<E: Entity>(&self, ctx: &FilterContext) -> Result<Vec<SimpleExpr>> {
+    pub(crate) fn evaluate<E: Entity>(&self, ctx: &FilterContext) -> Result<Vec<ExprNode>> {
         self.filters
             .get(&TypeId::of::<E>())
             .map(|filters| filters.iter().map(|filter| filter(ctx)).collect())

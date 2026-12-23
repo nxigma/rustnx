@@ -66,3 +66,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo check --workspace --all-targets --all-features
+
+  semver:
+    runs-on: ubuntu-latest
+    # Compares the public API with the last release on crates.io. A breaking change is
+    # expected while the version is unbumped on develop, so pull requests only report it;
+    # pushes to main (releases) must pass.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          feature-group: all-features

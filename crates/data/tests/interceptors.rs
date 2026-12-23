@@ -77,6 +77,7 @@ fn kind(kind: CommandKind) -> &'static str {
         CommandKind::Upsert => "upsert",
         CommandKind::ExecuteUpdate => "execute_update",
         CommandKind::ExecuteDelete => "execute_delete",
+        _ => "other",
     }
 }
 
@@ -420,6 +421,7 @@ async fn global_filters_apply_to_every_query_operation() {
             DbBackend::Sqlite => r#"WHERE "deleted_at" IS NULL AND "tenant" = ?"#,
             DbBackend::Postgres => r#"WHERE "deleted_at" IS NULL AND "tenant" = $1"#,
             DbBackend::Mysql => "WHERE `deleted_at` IS NULL AND `tenant` = ?",
+            other => unreachable!("unexpected backend {other:?}"),
         };
         assert!(sql.ends_with(expected_tail), "{sql}");
 

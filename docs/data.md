@@ -38,7 +38,7 @@ struct Order {
 | `#[column(name, max_length, precision, scale)]` | Column name and facets. |
 | `#[column(skip)]` | Field is not mapped. |
 | `#[concurrency_token]` | Checked by `UPDATE` / `DELETE` against the value that was loaded (EF `[ConcurrencyCheck]`). |
-| `#[navigation]` | Relation field (`Option<T>` or `Vec<T>`), configured with `has_one` / `with_many`. |
+| `#[navigation]` | Relation field (`Option<T>`, `Option<Box<T>>` for self-references, or `Vec<T>`), configured with `has_one` / `has_many`; see [Relations](#relations). |
 
 `Option<T>` fields are nullable columns. Hand-written `impl Entity` (with `columns`, `to_values`, `from_row`) keeps working; use `Column::<E, T>::new("name")` to get typed columns for it.
 
@@ -220,7 +220,100 @@ let revenue: Vec<CustomerRevenue> = db
   ```
 
 - `try_order_by("column", Order::Asc)` takes a column name, for sort keys chosen at run time; unmapped names fail with `DataError::InvalidEntity`.
-- Projections are never tracked. Navigations in projections and `include` come in 0.14.
+- `filter(Order::STATUS.is_in(["paid", "shipped"]))` (LINQ `list.Contains(o.Status)`) and `not_in`; an empty list matches no rows (`not_in`: every row). Negate any predicate with `.not()` or `!`.
+- Projections are never tracked.
+
+## Relations
+
+Navigations are declared on the entity with `#[navigation]` and configured in the model, from either side (EF Core `HasOne` / `HasMany` / `WithOne` / `WithMany`):
+
+```rust
+#[derive(Debug, Clone, Entity)]
+#[entity(table = "orders")]
+struct Order {
+    #[key]
+    id: i64,
+    customer_id: Option<i64>,
+    #[navigation]
+    customer: Option<Customer>,
+    #[navigation]
+    items: Vec<OrderItem>,
+}
+
+impl EntityTypeConfiguration for Order {
+    fn configure(builder: &mut EntityTypeBuilder<Self>) {
+        // many-to-one, from the dependent side: the foreign key is on Order
+        builder.has_one(Order::CUSTOMER).with_many(Customer::ORDERS).has_foreign_key(Order::CUSTOMER_ID);
+        // one-to-many, from the principal side: the foreign key is on OrderItem
+        builder.has_many(Order::ITEMS).has_foreign_key(OrderItem::ORDER_ID);
+    }
+}
+
+impl EntityTypeConfiguration for OrderItem {
+    fn configure(builder: &mut EntityTypeBuilder<Self>) {
+        // a foreign key that references an alternate key
+        builder.has_one(OrderItem::PRODUCT).has_foreign_key(OrderItem::PRODUCT_SKU).has_principal_key(Product::SKU);
+    }
+}
+```
+
+- **One-to-one**: `has_one(Profile::CUSTOMER).with_one(Customer::PROFILE).has_foreign_key(Profile::CUSTOMER_ID)`, configured on the side that holds the foreign key.
+- **Self-references**: declare the reference as `Option<Box<Employee>>`: `has_one(Employee::MANAGER).with_many(Employee::REPORTS).has_foreign_key(Employee::MANAGER_ID)`.
+- **Validation**: the model build fails, naming the relation, when a reference has no foreign key, a column is unknown, or the joined columns have different kinds of types (integers of any width match each other). A navigation to an entity outside the model, or a collection never given a foreign key, fails only when a query uses it.
+
+### Loading related data (`include`)
+
+```rust
+let orders = db
+    .orders
+    .query()
+    .include(Order::CUSTOMER)
+    .include_with(Order::ITEMS, |items| {
+        items
+            .filter(OrderItem::QUANTITY.gt(0))
+            .order_by(OrderItem::LINE_NO)
+            .include(OrderItem::PRODUCT)
+    })
+    .to_list()
+    .await?;
+```
+
+Each navigation loads with one extra query, `WHERE <foreign key> IN (...)` over the results' keys (1,000 values per query), like EF Core's `AsSplitQuery`. `include_with` is EF Core's filtered `Include` and `ThenInclude` in one: shape the related query with `filter`, ordering, and nested `include` (`skip`, `take`, and grouping are rejected there, because they would apply to all parents together).
+
+- Included entities follow the root query: tracked when it is tracked (already-tracked entities are left as they are), and filtered by the target's global query filters unless the query calls `ignore_query_filters()`. A tenant filter therefore applies to related rows too.
+- A reference whose target is missing or filtered out stays `None`; a shared reference (two orders, one customer) is cloned into each parent.
+- `include` applies to `to_list` and `first_or_default`; `stream()` with includes fails, and projections (`select`) do not load navigations.
+
+### Navigations in queries
+
+Navigation expressions work in `filter`, `select`, `having`, and ordering. They become correlated subqueries, which include the target's global query filters; queries without navigations render exactly as before.
+
+```rust
+// o.Customer.Name == "alice"
+db.orders.query().filter(Order::CUSTOMER.then(Customer::NAME).eq("alice"));
+// c.Orders.Any(o => o.Total > 1000), c.Orders.All(...), !c.Orders.Any()
+db.customers.query().filter(Customer::ORDERS.any_where(Order::TOTAL.gt(1000)));
+db.customers.query().filter(!Customer::ORDERS.any());
+// order by c.Orders.Count() descending, and project it
+db.customers
+    .query()
+    .order_by_desc(Customer::ORDERS.count())
+    .select((Customer::ID, Customer::ORDERS.count(), Customer::ORDERS.sum(Order::TOTAL)))
+    .to_list::<(i64, i64, i64)>()
+    .await?;
+```
+
+| LINQ | RustNX |
+|---|---|
+| `Include(o => o.Customer)` | `.include(Order::CUSTOMER)` |
+| `Include(o => o.Items.Where(..).OrderBy(..)).ThenInclude(i => i.Product)` | `.include_with(Order::ITEMS, \|q\| q.filter(..).order_by(..).include(OrderItem::PRODUCT))` |
+| `o.Customer.Name` | `Order::CUSTOMER.then(Customer::NAME)` |
+| `c.Orders.Any()` / `Any(pred)` / `All(pred)` | `Customer::ORDERS.any()` / `.any_where(pred)` / `.all(pred)` |
+| `c.Orders.Count()` / `Count(pred)` | `Customer::ORDERS.count()` / `.count_where(pred)` |
+| `c.Orders.Sum(o => o.Total)` / `Min` / `Max` / `Average` | `Customer::ORDERS.sum(Order::TOTAL)` / `.min(..)` / `.max(..)` / `.avg(..)` |
+
+- `then` needs a reference navigation and is `NULL` when there is no related row (select it into an `Option`). `sum` is `0` for no rows; `min`, `max`, and `avg` are `NULL`.
+- Subqueries are correlated on the foreign key: index foreign key columns. MySQL rejects `execute_update` / `execute_delete` whose navigation predicate reads the table being changed (a self-reference).
 
 ## Change Tracking & Writes
 
@@ -229,6 +322,7 @@ let revenue: Vec<CustomerRevenue> = db
 - **Concurrency tokens**: `UPDATE` and `DELETE` check `#[concurrency_token]` columns against the loaded value (or the value the detached entity carries). A changed or deleted row affects 0 rows and `save_changes` returns `DataError::ConcurrencyConflict`; nothing is saved. Change the token yourself when you edit (for example `order.version += 1`), or bump it with an interceptor.
 - **No tracking**: `.as_no_tracking()`, `find_no_tracking(id)`, or `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` (overridden per query with `.as_tracking()`).
 - **Upsert**: `db.orders.upsert(&order).await?` and `upsert_many(&[...])` run one `INSERT ... ON CONFLICT (key) DO UPDATE` (MySQL: `ON DUPLICATE KEY UPDATE`) immediately and return the affected row count.
+- **Insert, ignoring duplicates**: `db.tags.insert_ignore(&tag).await?` and `insert_ignore_many(&[...])` skip rows that collide with an existing key or unique index (`ON CONFLICT DO NOTHING`; MySQL: `INSERT IGNORE`, which also downgrades other row errors to warnings) and return the number of rows inserted.
 - **Set-based writes** (EF `ExecuteUpdate` / `ExecuteDelete`): run one statement for every row the query's filters match, without loading entities, inside the active transaction if one is open:
 
   ```rust
@@ -317,6 +411,27 @@ The filters are part of the cached model; the values they read are per context. 
 - **Nested Unit of Work (`unit_of_work`)**: `db.unit_of_work(|uow| async move { ... }).await?` opens a transaction on the outer scope, automatically creates a SQL `SAVEPOINT` + `ChangeTracker` checkpoint on nested calls, flushes `save_changes()` on `Ok`, and rolls back only the failing inner scope (plus restores `ChangeTracker`) on `Err`.
 - **Isolated transaction (`unit_of_work_new`)**: `db.unit_of_work_new(|isolated_db| async move { ... }).await?` runs work inside a fresh `DbContext` and independent transaction (`RequiresNew`) so audit/side-effect writes can commit even if an outer `unit_of_work` rolls back.
 - **Sequential usage & error handling**: A single `DbContext` instance is intended for sequential operations — do not run concurrent nested `unit_of_work` calls (for example via `tokio::join!`) on the same `&DbContext`; use `unit_of_work_new()` when isolated/concurrent scopes are needed. For non-critical inner scopes, handle or log errors explicitly (e.g. `if let Err(err) = ...`) rather than silently discarding them with `let _ =`; if an internal savepoint rollback fails, the active transaction is marked poisoned and cannot commit.
+
+### Row locks
+
+Inside a transaction, `for_update()` (`SELECT ... FOR UPDATE`) and `for_share()` lock the selected rows until it ends; add `skip_locked()` to skip rows other transactions hold (work queues) or `no_wait()` to fail at once instead of waiting:
+
+```rust
+let tx = db.core().begin_transaction().await?;
+let job = db
+    .jobs
+    .query()
+    .filter(Job::STATUS.eq("queued"))
+    .order_by(Job::ID)
+    .for_update()
+    .skip_locked()
+    .first_or_default()
+    .await?;
+// ... process, save_changes, then
+tx.commit().await?;
+```
+
+PostgreSQL and MySQL only: SQLite has no row locks (its transactions lock the database) and fails the query. Locks cannot be combined with `include`, whose rows load in separate, unlocked queries.
 
 ## Migrations & Health Checks
 
@@ -417,6 +532,13 @@ if let Some(mysql) = pool.as_mysql() {
     // &sqlx::MySqlPool
 }
 ```
+
+## Migrating from 0.13
+
+1. **`#[non_exhaustive]` metadata and enums:** `ColumnMetadata`, `EntityMetadata`, `KeyMetadata`, `IndexMetadata`, `RelationMetadata`, `PropertyConfig`, and `PendingChange` can no longer be built with struct literals outside `rustnx-data`; use `ColumnMetadata::new(..).with_nullable(..)`, `EntityMetadata::new(table, columns, KeyMetadata::new(keys))`, `IndexMetadata::new`, `RelationMetadata::new`, or `PropertyConfig::default()`. A `match` on `DataError`, `CommandKind`, `RelationKind`, `DeleteBehavior`, `ColumnType`, or `DbBackend` needs a `_ =>` arm. `#[derive(Entity)]` updates automatically.
+2. **`order_by` / `then_by` take `impl OrderKey<E>`:** calls with a column compile unchanged; only an explicit `order_by::<T>(..)` turbofish needs removing.
+3. **Relations:** a `has_one` reference without a foreign key is now allowed when its inverse supplies one (one-to-one); relation errors are reported by the model build instead of the entity build, with the same messages.
+4. **`ColumnExpr::into_simple_expr` / `AggregateExpr::into_simple_expr`** panic for navigation expressions, which only resolve inside a query.
 
 ## Migrating from 0.12
 

@@ -88,7 +88,7 @@ builder.services().add_db_context::<AppDbContext>(|o| { /* connection string */ 
 | `.Select(o => new { o.Id, o.Customer.Name })` | `.select((Order::ID, Order::CUSTOMER.then(Customer::NAME)))` (0.14.0) |
 | `o.Items.Sum(i => i.Quantity)` | `Order::ITEMS.sum(OrderItem::QUANTITY)` (correlated subquery, 0.14.0) |
 | `.GroupBy(o => o.CustomerId).Select(g => ...)` | `.group_by(Order::CUSTOMER_ID).select((Order::CUSTOMER_ID, Order::TOTAL_AMOUNT.sum(), count::<Order>()))` |
-| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)` / `.as_split_query()` (0.14.0) |
+| `.Include(o => o.Items)` / `.AsSplitQuery()` | `.include(Order::ITEMS)`, always split (0.14.0); filtered `Include` / `ThenInclude` via `.include_with(Order::ITEMS, \|q\| ...)` |
 | `.FirstOrDefaultAsync(o => o.Id == 10)` | `.filter(Order::ID.eq(10)).first_or_default()` |
 | `.ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, "x"))` | `.execute_update(\|s\| { s.set(Order::STATUS, "x"); })` |
 | `.IgnoreQueryFilters()` / `.ToQueryString()` | `.ignore_query_filters()` / `.to_query_string()?` |
@@ -118,7 +118,7 @@ The derive is built before driver-specific dispatch on purpose: dispatch changes
 - **0.12.0:** model metadata and `#[derive(Entity)]` (attributes, `EntityTypeConfiguration`, composite keys, relations declared but not yet used by queries); `#[derive(DbContext)]`, `ModelBuilder`, `add_db_context::<T>`; typed filters, ordering, projection to tuples/DTOs, `GroupBy` and aggregates, `.stream()`; `upsert` / `upsert_many`, `execute_update` / `execute_delete`; dirty-field tracking with partial `UPDATE` and `#[concurrency_token]`; `SaveChangesInterceptor` and global query filters with `.ignore_query_filters()`. Everything is testable with in-memory SQLite, as today.
 - **After 0.12.0**, the remaining work is split in three releases (decided 2026-12-20) so each stays reviewable and relations do not wait for migration generation:
   - **0.13.0:** driver-specific `DbPool` dispatch, `DbValue` and `ValueConverter` (PostgreSQL `UUID`, `TIMESTAMPTZ`, `JSONB`, custom types), PostgreSQL and MySQL in CI ([v0.13.0 roadmap](../roadmap-v0.13.0.md)).
-  - **0.14.0:** `Include` with split queries and navigations inside projections.
+  - **0.14.0:** `Include` with split queries, `include_with`, and navigation expressions in filters, ordering, and projections ([v0.14.0 roadmap](../roadmap-v0.14.0.md)).
   - **0.15.0:** model snapshots and schema diffing that generate migrations.
 
 ### 6. Implementation decisions for 0.12.0

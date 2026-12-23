@@ -83,6 +83,7 @@ pub trait SaveChangesInterceptor: Send + Sync + 'static {
 
 /// A tracked change about to be saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PendingChange {
     /// Table of the entity.
     pub table: &'static str,
@@ -268,6 +269,7 @@ impl EntityEntryMut<'_> {
 
 /// Kind of write command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommandKind {
     /// `INSERT` of an added entity.
     Insert,
