@@ -161,54 +161,89 @@ impl<E: Entity> EntityTypeBuilder<E> {
         self
     }
 
-    /// Configures a singular navigation relation.
+    /// Configures a reference navigation (EF Core `HasOne`): `Order::CUSTOMER`.
+    ///
+    /// Chain `with_many` / `with_one` for the inverse navigation, `has_foreign_key` for the
+    /// foreign key on this entity, and `has_principal_key` when the target is referenced by a
+    /// column other than its primary key.
     pub fn has_one<T>(&mut self, navigation: Navigation<E, T>) -> RelationBuilder<'_, E, T> {
-        if navigation.kind() != RelationKind::HasOne {
+        let relation_index = self.relation_slot(
+            navigation.name(),
+            navigation.kind(),
+            type_name::<T>(),
+            RelationKind::HasOne,
+        );
+        RelationBuilder {
+            builder: self,
+            relation_index,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Configures a collection navigation from the principal side (EF Core `HasMany`):
+    /// `Customer::ORDERS`.
+    ///
+    /// Chain `with_one` for the inverse reference and `has_foreign_key` for the foreign key
+    /// column on the target entity.
+    pub fn has_many<T>(&mut self, navigation: Navigation<E, T>) -> CollectionBuilder<'_, E, T> {
+        let relation_index = self.relation_slot(
+            navigation.name(),
+            navigation.kind(),
+            type_name::<T>(),
+            RelationKind::HasMany,
+        );
+        CollectionBuilder {
+            builder: self,
+            relation_index,
+            _marker: PhantomData,
+        }
+    }
+
+    fn relation_slot(
+        &mut self,
+        name: &'static str,
+        kind: RelationKind,
+        target: &'static str,
+        expected: RelationKind,
+    ) -> usize {
+        if kind != expected {
+            let (method, wanted) = match expected {
+                RelationKind::HasOne => ("has_one", "a reference (`Option<T>`)"),
+                RelationKind::HasMany => ("has_many", "a collection (`Vec<T>`)"),
+            };
             self.errors.push(format!(
-                "navigation '{}' on entity '{}' is not a singular navigation",
-                navigation.name(),
+                "{method}: navigation '{name}' on entity '{}' is not {wanted} navigation",
                 self.metadata.table
             ));
         }
-
-        let relation_index = match self
+        match self
             .metadata
             .relations
             .iter()
-            .position(|relation| relation.name == navigation.name())
+            .position(|relation| relation.name == name)
         {
             Some(index) => {
                 let relation = &self.metadata.relations[index];
-                if relation.target != type_name::<T>() {
+                if relation.target != target {
                     self.errors.push(format!(
-                        "relation '{}' on entity '{}' targets '{}' instead of '{}'",
-                        navigation.name(),
-                        self.metadata.table,
-                        relation.target,
-                        type_name::<T>()
+                        "relation '{name}' on entity '{}' targets '{}' instead of '{target}'",
+                        self.metadata.table, relation.target,
                     ));
                 }
                 index
             }
             None => {
-                let index = self.metadata.relations.len();
                 self.metadata.relations.push(RelationMetadata {
-                    name: navigation.name(),
-                    target: type_name::<T>(),
-                    kind: RelationKind::HasOne,
+                    name,
+                    target,
+                    kind,
                     foreign_key: None,
                     principal_key: None,
                     inverse: None,
                     delete_behavior: None,
                 });
-                index
+                self.metadata.relations.len() - 1
             }
-        };
-
-        RelationBuilder {
-            builder: self,
-            relation_index,
-            _marker: PhantomData,
         }
     }
 
@@ -290,16 +325,30 @@ pub struct RelationBuilder<'a, E: Entity, T> {
 }
 
 impl<E: Entity, T: Entity> RelationBuilder<'_, E, T> {
-    /// Configures the inverse collection navigation on the target entity.
+    /// Configures the inverse collection navigation on the target entity (one-to-many).
     pub fn with_many(&mut self, navigation: Navigation<T, E>) -> &mut Self {
-        if navigation.kind() != RelationKind::HasMany {
-            self.builder.errors.push(format!(
-                "inverse navigation '{}' on relation '{}' is not a collection navigation",
-                navigation.name(),
-                self.builder.metadata.relations[self.relation_index].name
-            ));
-        }
-        self.builder.metadata.relations[self.relation_index].inverse = Some(navigation.name());
+        set_inverse(
+            self.builder,
+            self.relation_index,
+            navigation.name(),
+            navigation.kind(),
+            RelationKind::HasMany,
+        );
+        self
+    }
+
+    /// Configures the inverse reference navigation on the target entity (one-to-one).
+    ///
+    /// The side that calls `has_foreign_key` is the dependent; configure the relation from
+    /// that side, or from the principal side without a foreign key.
+    pub fn with_one(&mut self, navigation: Navigation<T, E>) -> &mut Self {
+        set_inverse(
+            self.builder,
+            self.relation_index,
+            navigation.name(),
+            navigation.kind(),
+            RelationKind::HasOne,
+        );
         self
     }
 
@@ -309,11 +358,78 @@ impl<E: Entity, T: Entity> RelationBuilder<'_, E, T> {
         self
     }
 
+    /// Sets the target column the foreign key references, when it is not the target's
+    /// primary key (EF Core `HasPrincipalKey`).
+    pub fn has_principal_key<K: DbValue>(&mut self, column: Column<T, K>) -> &mut Self {
+        self.builder.metadata.relations[self.relation_index].principal_key = Some(column.name());
+        self
+    }
+
     /// Sets the relation's delete behavior.
     pub fn on_delete(&mut self, behavior: DeleteBehavior) -> &mut Self {
         self.builder.metadata.relations[self.relation_index].delete_behavior = Some(behavior);
         self
     }
+}
+
+/// Fluent builder for a collection navigation configured from the principal side.
+pub struct CollectionBuilder<'a, E: Entity, T> {
+    builder: &'a mut EntityTypeBuilder<E>,
+    relation_index: usize,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<E: Entity, T: Entity> CollectionBuilder<'_, E, T> {
+    /// Configures the inverse reference navigation on the target entity.
+    pub fn with_one(&mut self, navigation: Navigation<T, E>) -> &mut Self {
+        set_inverse(
+            self.builder,
+            self.relation_index,
+            navigation.name(),
+            navigation.kind(),
+            RelationKind::HasOne,
+        );
+        self
+    }
+
+    /// Sets the foreign key column on the target entity.
+    pub fn has_foreign_key<K: DbValue>(&mut self, column: Column<T, K>) -> &mut Self {
+        self.builder.metadata.relations[self.relation_index].foreign_key = Some(column.name());
+        self
+    }
+
+    /// Sets the column of this entity the foreign key references, when it is not the
+    /// primary key (EF Core `HasPrincipalKey`).
+    pub fn has_principal_key<K: DbValue>(&mut self, column: Column<E, K>) -> &mut Self {
+        self.builder.metadata.relations[self.relation_index].principal_key = Some(column.name());
+        self
+    }
+
+    /// Sets the relation's delete behavior.
+    pub fn on_delete(&mut self, behavior: DeleteBehavior) -> &mut Self {
+        self.builder.metadata.relations[self.relation_index].delete_behavior = Some(behavior);
+        self
+    }
+}
+
+fn set_inverse<E: Entity>(
+    builder: &mut EntityTypeBuilder<E>,
+    relation_index: usize,
+    name: &'static str,
+    kind: RelationKind,
+    expected: RelationKind,
+) {
+    if kind != expected {
+        let (method, wanted) = match expected {
+            RelationKind::HasOne => ("with_one", "a reference"),
+            RelationKind::HasMany => ("with_many", "a collection"),
+        };
+        builder.errors.push(format!(
+            "{method}: inverse navigation '{name}' on relation '{}' is not {wanted} navigation",
+            builder.metadata.relations[relation_index].name
+        ));
+    }
+    builder.metadata.relations[relation_index].inverse = Some(name);
 }
 
 /// Model-wide validation and metadata checks.
@@ -374,13 +490,9 @@ fn validate_entity(metadata: &EntityMetadata) -> Vec<String> {
     }
 
     for relation in &metadata.relations {
-        if relation.kind == RelationKind::HasOne && relation.foreign_key.is_none() {
-            errors.push(format!(
-                "relation '{}' on entity '{}' is missing a foreign key",
-                relation.name, metadata.table
-            ));
-        }
-        if let Some(foreign_key) = relation.foreign_key
+        // A `HasMany` foreign key is a column of the target; the model checks it.
+        if relation.kind == RelationKind::HasOne
+            && let Some(foreign_key) = relation.foreign_key
             && !columns.contains(foreign_key)
         {
             errors.push(format!(
@@ -401,6 +513,17 @@ pub struct ModelMetadata {
     /// Entity metadata in registration order.
     pub entities: Vec<EntityMetadata>,
     query_filters: QueryFilters,
+    relations: HashMap<(&'static str, &'static str), std::result::Result<ResolvedRelation, String>>,
+}
+
+/// A navigation's join, resolved when the model is built: rows of the target whose
+/// `target_column` equals the owner's `owner_column`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedRelation {
+    pub(crate) kind: RelationKind,
+    pub(crate) target_table: &'static str,
+    pub(crate) owner_column: &'static str,
+    pub(crate) target_column: &'static str,
 }
 
 impl std::fmt::Debug for ModelMetadata {
@@ -426,6 +549,18 @@ impl Eq for ModelMetadata {}
 impl ModelMetadata {
     pub(crate) fn query_filters(&self) -> &QueryFilters {
         &self.query_filters
+    }
+
+    /// The resolved join of navigation `name` on entity `E`.
+    pub(crate) fn relation<E: Entity>(&self, name: &'static str) -> Result<&ResolvedRelation> {
+        match self.relations.get(&(type_name::<E>(), name)) {
+            Some(Ok(relation)) => Ok(relation),
+            Some(Err(message)) => Err(DataError::InvalidEntity(message.clone())),
+            None => Err(DataError::InvalidEntity(format!(
+                "navigation '{name}' on entity '{}' is not part of this model",
+                E::TABLE_NAME
+            ))),
+        }
     }
 
     /// Returns entity metadata by database table name.
@@ -537,12 +672,16 @@ impl ModelBuilder {
         }
 
         link_inverse_relations(&mut self.entities, &self.entity_types);
+        let relations = resolve_relations(&self.entities, &self.entity_types, &mut errors);
+        let mut seen = HashSet::new();
+        errors.retain(|error| seen.insert(error.clone()));
 
         if errors.is_empty() {
             Ok(ModelMetadata {
                 default_schema: self.default_schema,
                 entities: self.entities,
                 query_filters: self.query_filters,
+                relations,
             })
         } else {
             Err(DataError::InvalidEntity(errors.join("; ")))
@@ -584,6 +723,141 @@ fn link_inverse_relations(entities: &mut [EntityMetadata], entity_types: &[&'sta
     for (entity_index, relation_index, inverse) in updates {
         entities[entity_index].relations[relation_index].inverse = Some(inverse);
     }
+}
+
+type ResolvedRelations =
+    HashMap<(&'static str, &'static str), std::result::Result<ResolvedRelation, String>>;
+
+/// Resolves every navigation to a join (see [`RelationMetadata`] for the side that holds
+/// the foreign key). Configuration mistakes go to `errors`; relations that are declared but
+/// cannot be used (a target outside the model, a collection without a foreign key, a
+/// composite principal key) resolve to an error reported when they are used.
+fn resolve_relations(
+    entities: &[EntityMetadata],
+    entity_types: &[&'static str],
+    errors: &mut Vec<String>,
+) -> ResolvedRelations {
+    let mut resolved = HashMap::new();
+    for (owner_index, owner) in entities.iter().enumerate() {
+        let Some(owner_type) = entity_types.get(owner_index).copied() else {
+            continue;
+        };
+        for relation in &owner.relations {
+            let result = resolve_relation(owner, relation, entities, entity_types, errors);
+            resolved.insert((owner_type, relation.name), result);
+        }
+    }
+    resolved
+}
+
+fn resolve_relation(
+    owner: &EntityMetadata,
+    relation: &RelationMetadata,
+    entities: &[EntityMetadata],
+    entity_types: &[&'static str],
+    errors: &mut Vec<String>,
+) -> std::result::Result<ResolvedRelation, String> {
+    let label = format!("relation '{}' on entity '{}'", relation.name, owner.table);
+    let missing_foreign_key =
+        || format!("{label} is missing a foreign key; configure it with has_foreign_key");
+    let Some(target) = entity_types
+        .iter()
+        .position(|candidate| *candidate == relation.target)
+        .and_then(|index| entities.get(index))
+    else {
+        if relation.kind == RelationKind::HasOne && relation.foreign_key.is_none() {
+            errors.push(missing_foreign_key());
+        }
+        return Err(format!(
+            "{label} targets '{}', which is not an entity of this model",
+            relation.target
+        ));
+    };
+
+    let (owner_column, target_column) = match (relation.kind, relation.foreign_key) {
+        // Dependent side: the foreign key is a column of the owner.
+        (RelationKind::HasOne, Some(foreign_key)) => {
+            let principal = match relation.principal_key {
+                Some(column) => column,
+                None => single_key(target, &label)?,
+            };
+            (foreign_key, principal)
+        }
+        // Principal side: the foreign key is a column of the target, configured here or on
+        // the inverse reference.
+        (kind, own_foreign_key) => {
+            let inverse = relation.inverse.and_then(|name| {
+                target.relations.iter().find(|candidate| {
+                    candidate.name == name && candidate.kind == RelationKind::HasOne
+                })
+            });
+            let foreign_key = own_foreign_key
+                .filter(|_| kind == RelationKind::HasMany)
+                .or_else(|| inverse.and_then(|inverse| inverse.foreign_key));
+            let Some(foreign_key) = foreign_key else {
+                if kind == RelationKind::HasOne {
+                    errors.push(missing_foreign_key());
+                }
+                return Err(missing_foreign_key());
+            };
+            let principal = match relation
+                .principal_key
+                .or_else(|| inverse.and_then(|inverse| inverse.principal_key))
+            {
+                Some(column) => column,
+                None => single_key(owner, &label)?,
+            };
+            (principal, foreign_key)
+        }
+    };
+
+    let owner_meta = owner.column(owner_column);
+    let target_meta = target.column(target_column);
+    if owner_meta.is_none() {
+        errors.push(format!(
+            "{label} uses unknown column '{owner_column}' on '{}'",
+            owner.table
+        ));
+    }
+    if target_meta.is_none() {
+        errors.push(format!(
+            "{label} uses unknown foreign key column '{target_column}' on '{}'",
+            target.table
+        ));
+    }
+    if let (Some(owner_meta), Some(target_meta)) = (owner_meta, target_meta)
+        && let (Some(owner_type), Some(target_type)) =
+            (owner_meta.column_type, target_meta.column_type)
+        && !compatible_key_types(owner_type, target_type)
+    {
+        errors.push(format!(
+            "{label} joins '{}.{owner_column}' ({owner_type:?}) to '{}.{target_column}' ({target_type:?}), which have incompatible types",
+            owner.table, target.table
+        ));
+    }
+    Ok(ResolvedRelation {
+        kind: relation.kind,
+        target_table: target.table,
+        owner_column,
+        target_column,
+    })
+}
+
+fn single_key(entity: &EntityMetadata, label: &str) -> std::result::Result<&'static str, String> {
+    match entity.key.columns.as_slice() {
+        [column] => Ok(column),
+        _ => Err(format!(
+            "{label} references '{}', which has a composite key; configure has_principal_key",
+            entity.table
+        )),
+    }
+}
+
+fn compatible_key_types(left: ColumnType, right: ColumnType) -> bool {
+    use ColumnType::{BigInt, Integer, SmallInt};
+    let integer = |ty| matches!(ty, SmallInt | Integer | BigInt);
+    (integer(left) && integer(right))
+        || std::mem::discriminant(&left) == std::mem::discriminant(&right)
 }
 
 type ModelCache = Mutex<HashMap<TypeId, Arc<ModelMetadata>>>;

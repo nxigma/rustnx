@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Relations in queries for `rustnx-data`: relation configuration from either side, `include` / `include_with` with split queries, and navigation expressions; plus `insert_ignore` and row locks. Plan: [v0.14.0 roadmap](docs/roadmap-v0.14.0.md); guide: [docs/data.md](docs/data.md#relations). Tour: `cargo run -p rustnx-data --example relations`.
+
+### Added
+
+- **Relation configuration (`rustnx-data`, `rustnx-data-macros`)**: `EntityTypeBuilder::has_many` (`with_one`, `has_foreign_key` on the target, `has_principal_key`), `RelationBuilder::with_one` (one-to-one) and `has_principal_key` (alternate keys), and `Option<Box<T>>` reference navigations for self-references. Relations are resolved when the model is built; a missing foreign key, an unknown column, or joined columns of different type kinds fail the build with the relation named.
+- **`include` / `include_with` (`rustnx-data`)**: EF Core `Include` with split queries (one `IN (...)` query per navigation and 1,000 keys) for references and collections on `to_list` and `first_or_default`. `include_with(nav, |q| ...)` filters, orders, and nests includes (`ThenInclude`). Included entities follow the root query's tracking and the target's global query filters. `Navigation::with_setter` makes hand-written navigations loadable; `#[derive(Entity)]` generates the setters.
+- **Navigation expressions (`rustnx-data`)**: `Order::CUSTOMER.then(Customer::NAME)` (`NavigationValue`), and on collections `count`, `count_where`, `sum`, `avg`, `min`, `max`, `any`, `any_where`, and `all`, usable in `filter`, `select`, `having`, and ordering. They render as correlated subqueries that include the target's global query filters; queries without navigations render unchanged.
+- **Query additions (`rustnx-data`)**: `Column::is_in` / `not_in`, `ColumnExpr::not()` and `!predicate` (`std::ops::Not`), and `order_by` / `then_by` keys that are aggregates or navigation values (`OrderKey`).
+- **`insert_ignore` / `insert_ignore_many` (`rustnx-data`)**: insert rows and skip those that collide with an existing key or unique index (`ON CONFLICT DO NOTHING`; MySQL `INSERT IGNORE`), returning the number inserted.
+- **Row locks (`rustnx-data`)**: `DbQuery::for_update`, `for_share`, `skip_locked`, and `no_wait` on PostgreSQL and MySQL; SQLite and locks combined with `include` fail with `DataError::InvalidEntity`.
+- Constructors for metadata types: `ColumnMetadata::with_*`, `KeyMetadata::new`, `IndexMetadata::new`, `RelationMetadata::new`, `EntityMetadata::new` / `with_relations`.
+
+### Changed
+
+- `SUM` on integer columns is cast back to the column's type on PostgreSQL and MySQL, and `AVG` to a double, so aggregate projections decode on every backend (previously SQLite only).
+- CI runs `cargo-semver-checks` against the last release (informational on pull requests).
+
+### Breaking
+
+- **`#[non_exhaustive]` (`rustnx-data`)**: `ColumnMetadata`, `EntityMetadata`, `KeyMetadata`, `IndexMetadata`, `RelationMetadata`, `PropertyConfig`, `PendingChange`, `DataError`, `CommandKind`, `RelationKind`, `DeleteBehavior`, `ColumnType`, and `DbBackend`. Build metadata with the new constructors, and add `_ =>` arms to matches. Future additions to these types are no longer breaking. See [Migrating from 0.13](docs/data.md#migrating-from-013).
+- **`order_by` / `order_by_desc` / `then_by` / `then_by_desc` take `impl OrderKey<E>`** instead of `Column<E, T>`; column arguments compile unchanged.
+- `ColumnExpr::into_simple_expr` and `AggregateExpr::into_simple_expr` panic for navigation expressions, which resolve only inside a query.
+
 ## [0.13.0] - 2026-12-20
 
 Driver-dispatched pools and rows, native database types, `DbValue` / `ValueConverter` domain types, and multi-database CI for `rustnx-data`. Plan: [v0.13.0 roadmap](docs/roadmap-v0.13.0.md); guide: [docs/data.md](docs/data.md). Tour: `cargo run -p rustnx-data --all-features --example native_types`.

@@ -37,6 +37,7 @@ fn no_driver_error(backend: DbBackend) -> DataError {
 
 /// Supported SQL database dialects for query generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DbBackend {
     Sqlite,
     Postgres,

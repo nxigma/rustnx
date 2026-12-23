@@ -5,10 +5,12 @@ pub mod entity;
 pub mod error;
 pub mod filters;
 pub mod health;
+mod include;
 pub mod interceptor;
 pub mod migration;
 pub mod model;
 pub mod model_builder;
+pub mod navigation;
 pub mod projection;
 pub mod query;
 pub mod tracker;
@@ -39,9 +41,11 @@ pub use model::{
     PropertyConfig, RelationKind, RelationMetadata,
 };
 pub use model_builder::{
-    ColumnList, EntityTypeBuilder, EntityTypeConfiguration, ModelBuilder, ModelMetadata,
-    OnModelCreating, PropertyBuilder, RelationBuilder, cached_model, cached_model_for,
+    CollectionBuilder, ColumnList, EntityTypeBuilder, EntityTypeConfiguration, ModelBuilder,
+    ModelMetadata, OnModelCreating, PropertyBuilder, RelationBuilder, cached_model,
+    cached_model_for,
 };
+pub use navigation::{NavigationValue, OrderKey};
 pub use projection::{FromRow, Projection, SelectExpression};
 pub use query::{DbQuery, DbSelectQuery, DbSet, UpdateSetters};
 pub use rustnx_data_macros::{DbContext, DbValue, Entity, FromRow};

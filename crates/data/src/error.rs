@@ -2,6 +2,7 @@ use rustnx_hosting::DiError;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum DataError {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),

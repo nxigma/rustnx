@@ -111,6 +111,7 @@ fn create_table_sql(backend: DbBackend) -> &'static str {
                 opt_json JSON
             )"
         }
+        other => unreachable!("unexpected backend {other:?}"),
     }
 }
 

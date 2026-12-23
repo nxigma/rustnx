@@ -34,6 +34,7 @@ impl DbRow {
 
 /// Store type recorded on [`ColumnMetadata`](crate::ColumnMetadata) for schema generation and diffing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColumnType {
     Boolean,
     SmallInt,

@@ -72,6 +72,7 @@ async fn main() -> rustnx_data::Result<()> {
                 meta TEXT NOT NULL
             )"
         }
+        other => unreachable!("unexpected backend {other:?}"),
     };
     db.execute_raw(ddl).await?;
 

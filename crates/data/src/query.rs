@@ -1,15 +1,22 @@
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use sea_query::{Expr, OnConflict, Order, Query, SelectStatement, SimpleExpr};
+use sea_query::{
+    Expr, LockBehavior, LockType, OnConflict, Order, Query, SelectStatement, SimpleExpr,
+};
 
 use crate::column::{Column, ColumnExpr};
 use crate::context::{DbContext, RowStream, fetch_all_bound, fetch_optional_bound, stream_bound};
 use crate::entity::{Entity, col};
 use crate::error::{DataError, Result};
+use crate::include::{IncludeLoader, LoadOptions, NavigationInclude};
 use crate::interceptor::CommandKind;
+use crate::model::Navigation;
+use crate::navigation::{ExprNode, OrderKey, Scope};
 use crate::projection::{Projection, SelectExpression};
 use crate::value::{ColumnInput, DbValue};
 
@@ -61,9 +68,11 @@ impl<E: Entity> DbSet<E> {
             select,
             tracking: self.default_tracking,
             validation_error: None,
-            filters: Vec::new(),
+            clauses: Clauses::default(),
             unsupported_for_bulk: None,
             apply_query_filters: true,
+            includes: Vec::new(),
+            lock: None,
             _marker: PhantomData,
         }
     }
@@ -122,6 +131,30 @@ impl<E: Entity> DbSet<E> {
         let (sql, values) = backend.build_insert(&stmt);
         self.context
             .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::Upsert)
+            .await
+    }
+
+    /// Inserts `entity` unless it collides with an existing row's key or unique index
+    /// (`ON CONFLICT DO NOTHING` on SQLite and PostgreSQL, `INSERT IGNORE` on MySQL).
+    /// Returns the number of rows inserted.
+    ///
+    /// Runs immediately, inside the active transaction if one is open, and does not touch
+    /// the change tracker. On MySQL, `INSERT IGNORE` also turns other row errors (such as a
+    /// value too long for its column) into warnings.
+    pub async fn insert_ignore(&self, entity: &E) -> Result<u64> {
+        self.insert_ignore_many(std::slice::from_ref(entity)).await
+    }
+
+    /// Inserts several entities in one statement, skipping those that collide with existing
+    /// rows; see [`DbSet::insert_ignore`].
+    pub async fn insert_ignore_many(&self, entities: &[E]) -> Result<u64> {
+        if entities.is_empty() {
+            return Ok(0);
+        }
+        let backend = self.context.inner.pool.backend();
+        let (sql, values) = insert_ignore_sql(entities, backend)?;
+        self.context
+            .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::Insert)
             .await
     }
 
@@ -211,6 +244,29 @@ fn upsert_statement<E: Entity>(
     Ok(stmt)
 }
 
+fn insert_ignore_sql<E: Entity>(
+    entities: &[E],
+    backend: crate::backend::DbBackend,
+) -> Result<(String, sea_query::Values)> {
+    let mut stmt = Query::insert();
+    stmt.into_table(col(E::TABLE_NAME))
+        .columns(E::columns().iter().map(|column| col(column)));
+    for entity in entities {
+        stmt.values(entity.to_values().into_iter().map(SimpleExpr::from))
+            .map_err(|err| DataError::InvalidEntity(err.to_string()))?;
+    }
+    if backend == crate::backend::DbBackend::Mysql {
+        let (sql, values) = backend.build_insert(&stmt);
+        let sql = sql
+            .strip_prefix("INSERT ")
+            .map(|rest| format!("INSERT IGNORE {rest}"))
+            .ok_or_else(|| DataError::InvalidEntity(format!("unexpected INSERT: {sql}")))?;
+        return Ok((sql, values));
+    }
+    stmt.on_conflict(OnConflict::new().do_nothing().to_owned());
+    Ok(backend.build_insert(&stmt))
+}
+
 /// Column assignments for [`DbQuery::execute_update`] (EF Core `SetProperty`).
 pub struct UpdateSetters<E: Entity> {
     assignments: Vec<(&'static str, sea_query::Value)>,
@@ -236,13 +292,50 @@ pub struct DbQuery<E: Entity> {
     select: SelectStatement,
     tracking: bool,
     validation_error: Option<String>,
-    /// `WHERE` predicates, kept for set-based `execute_update` / `execute_delete`.
-    filters: Vec<SimpleExpr>,
+    /// `WHERE`, `HAVING`, and `ORDER BY`, resolved when the query runs.
+    clauses: Clauses,
     /// The first clause set-based operations cannot honor (`skip`, `take`, `group_by`, ...).
     unsupported_for_bulk: Option<&'static str>,
     /// Whether the model's global query filters apply (see `ignore_query_filters`).
     apply_query_filters: bool,
+    /// Navigations loaded after the query runs (`include` / `include_with`).
+    includes: Vec<Arc<dyn IncludeLoader<E>>>,
+    lock: Option<RowLock>,
     _marker: PhantomData<fn() -> E>,
+}
+
+/// A row lock requested with `for_update` / `for_share`.
+#[derive(Debug, Clone, Copy)]
+struct RowLock {
+    kind: Option<LockType>,
+    behavior: Option<LockBehavior>,
+}
+
+fn apply_lock(
+    select: &mut SelectStatement,
+    lock: Option<RowLock>,
+    backend: crate::backend::DbBackend,
+) -> Result<()> {
+    let Some(lock) = lock else {
+        return Ok(());
+    };
+    let Some(kind) = lock.kind else {
+        return Err(DataError::InvalidEntity(
+            "skip_locked() / no_wait() need for_update() or for_share()".to_string(),
+        ));
+    };
+    if backend == crate::backend::DbBackend::Sqlite {
+        return Err(DataError::InvalidEntity(
+            "SQLite has no row locks; for_update() / for_share() need PostgreSQL or MySQL \
+             (SQLite transactions lock the whole database)"
+                .to_string(),
+        ));
+    }
+    match lock.behavior {
+        Some(behavior) => select.lock_with_behavior(kind, behavior),
+        None => select.lock(kind),
+    };
+    Ok(())
 }
 
 impl<E: Entity> Clone for DbQuery<E> {
@@ -252,9 +345,11 @@ impl<E: Entity> Clone for DbQuery<E> {
             select: self.select.clone(),
             tracking: self.tracking,
             validation_error: self.validation_error.clone(),
-            filters: self.filters.clone(),
+            clauses: self.clauses.clone(),
             unsupported_for_bulk: self.unsupported_for_bulk,
             apply_query_filters: self.apply_query_filters,
+            includes: self.includes.clone(),
+            lock: self.lock,
             _marker: PhantomData,
         }
     }
@@ -282,78 +377,83 @@ fn record_validation_error<E: Entity>(validation_error: &mut Option<String>, col
     }
 }
 
+/// Clauses that may use navigations, so they are resolved against the model when the
+/// query runs (in call order, which keeps `ORDER BY` stable).
+#[derive(Clone, Default)]
+struct Clauses {
+    filters: Vec<ExprNode>,
+    havings: Vec<ExprNode>,
+    orders: Vec<(ExprNode, Order)>,
+}
+
 fn push_order<E: Entity>(
-    select: &mut SelectStatement,
+    clauses: &mut Clauses,
     validation_error: &mut Option<String>,
-    column: Column<E, impl DbValue>,
+    key: impl OrderKey<E>,
     order: Order,
 ) {
-    let name = column.name();
-    if validate_mapped_column::<E>(name).is_ok() {
-        select.order_by(col(name), order);
-    } else {
-        record_validation_error::<E>(validation_error, name);
+    match key.order_node() {
+        Ok(node) => clauses.orders.push((node, order)),
+        Err(message) => {
+            validation_error.get_or_insert(message);
+        }
     }
 }
 
-fn push_try_order<E: Entity>(
-    select: &mut SelectStatement,
-    column: &str,
-    order: Order,
-) -> Result<()> {
+fn push_try_order<E: Entity>(clauses: &mut Clauses, column: &str, order: Order) -> Result<()> {
     validate_mapped_column::<E>(column)?;
-    select.order_by(col(column), order);
+    clauses
+        .orders
+        .push((ExprNode::ready(Expr::col(col(column))), order));
     Ok(())
 }
 
 impl<E: Entity> DbQuery<E> {
     /// Adds a typed `WHERE` predicate (combined with `AND`).
     pub fn filter(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
-        let expr = expr.into().into_simple_expr();
-        self.filters.push(expr.clone());
-        self.select.and_where(expr);
+        self.clauses.filters.push(expr.into().into_node());
         self
     }
 
-    /// Adds an ascending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds an ascending `ORDER BY` key: a column, an aggregate, or a navigation value.
+    pub fn order_by(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Asc,
         );
         self
     }
 
-    /// Adds a descending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a descending `ORDER BY` key.
+    pub fn order_by_desc(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Desc,
         );
         self
     }
 
-    /// Adds a subsequent ascending `ORDER BY` column.
-    pub fn then_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a subsequent ascending `ORDER BY` key.
+    pub fn then_by(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Asc,
         );
         self
     }
 
-    /// Adds a subsequent descending `ORDER BY` column.
-    pub fn then_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a subsequent descending `ORDER BY` key.
+    pub fn then_by_desc(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Desc,
         );
         self
@@ -361,7 +461,7 @@ impl<E: Entity> DbQuery<E> {
 
     /// Adds a validated raw `ORDER BY` clause for a mapped column name.
     pub fn try_order_by(mut self, column: &str, order: Order) -> Result<Self> {
-        push_try_order::<E>(&mut self.select, column, order)?;
+        push_try_order::<E>(&mut self.clauses, column, order)?;
         Ok(self)
     }
 
@@ -380,20 +480,18 @@ impl<E: Entity> DbQuery<E> {
     /// Adds a typed `HAVING` predicate (combined with `AND`).
     pub fn having(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
         self.unsupported_for_bulk.get_or_insert("having");
-        self.select.and_having(expr.into().into_simple_expr());
+        self.clauses.havings.push(expr.into().into_node());
         self
     }
 
     /// Projects the query through typed columns and aggregate expressions.
     pub fn select(self, selection: impl SelectExpression<E>) -> DbSelectQuery<E> {
-        let mut select = self.select;
-        select.clear_selects();
-        for expr in selection.selection_exprs() {
-            select.expr(expr);
-        }
         DbSelectQuery {
             context: self.context,
-            select,
+            select: self.select,
+            clauses: self.clauses,
+            projection: selection.selection_nodes(),
+            lock: self.lock,
             tracking: self.tracking,
             validation_error: self.validation_error,
             apply_query_filters: self.apply_query_filters,
@@ -403,9 +501,82 @@ impl<E: Entity> DbQuery<E> {
 
     /// Skips the model's global query filters for this query (EF Core
     /// `IgnoreQueryFilters`), for example to list soft-deleted rows.
+    ///
+    /// Applies to included navigations too.
     pub fn ignore_query_filters(mut self) -> Self {
         self.apply_query_filters = false;
         self
+    }
+
+    /// Loads a navigation of every result (EF Core `Include` with `AsSplitQuery`).
+    ///
+    /// After the query runs, the related entities are loaded with one
+    /// `WHERE <join column> IN (...)` query per 1,000 distinct join values and stored in
+    /// the navigation field. The relation must be configured in the context's model
+    /// (`has_one` / `has_many` with a foreign key).
+    ///
+    /// ```ignore
+    /// let orders = db.orders.query().include(Order::CUSTOMER).include(Order::ITEMS).to_list().await?;
+    /// ```
+    ///
+    /// Included entities follow the query: they are tracked when it is tracked, and the
+    /// target's global query filters apply unless the query calls `ignore_query_filters()`.
+    /// Applies to `to_list` and `first_or_default`; `stream()` with includes fails.
+    pub fn include<T: Entity>(self, navigation: Navigation<E, T>) -> Self {
+        self.include_with(navigation, |query| query)
+    }
+
+    /// Loads a navigation through a query you shape (EF Core filtered `Include` and
+    /// `ThenInclude`): `configure` receives the navigation's `DbQuery<T>` and can add
+    /// `filter`, ordering, and further includes.
+    ///
+    /// ```ignore
+    /// db.orders.query()
+    ///     .include_with(Order::ITEMS, |items| {
+    ///         items.filter(OrderItem::QUANTITY.gt(0))
+    ///             .order_by(OrderItem::LINE_NO)
+    ///             .include(OrderItem::PRODUCT)
+    ///     })
+    ///     .to_list()
+    ///     .await?;
+    /// ```
+    ///
+    /// `skip`, `take`, `group_by`, and `having` are rejected inside `configure`: they would
+    /// apply to all parents together, not per parent.
+    pub fn include_with<T: Entity>(
+        mut self,
+        navigation: Navigation<E, T>,
+        configure: impl FnOnce(DbQuery<T>) -> DbQuery<T>,
+    ) -> Self {
+        let query = configure(DbSet::<T>::new(self.context.clone(), self.tracking).query());
+        if self.validation_error.is_none() {
+            if let Some(error) = &query.validation_error {
+                self.validation_error = Some(error.clone());
+            } else if let Some(clause) = query.unsupported_for_bulk {
+                self.validation_error = Some(format!(
+                    "include_with('{}') supports filter, ordering, and include only; remove {clause}()",
+                    navigation.name()
+                ));
+            }
+        }
+        self.includes
+            .push(Arc::new(NavigationInclude { navigation, query }));
+        self
+    }
+
+    pub(crate) fn set_tracking(&mut self, tracking: bool) {
+        self.tracking = tracking;
+    }
+
+    pub(crate) async fn load_includes(&self, results: &mut [E]) -> Result<()> {
+        let options = LoadOptions {
+            tracking: self.tracking,
+            apply_query_filters: self.apply_query_filters,
+        };
+        for include in &self.includes {
+            include.load(&self.context, results, options).await?;
+        }
+        Ok(())
     }
 
     /// Sets `OFFSET`.
@@ -420,6 +591,68 @@ impl<E: Entity> DbQuery<E> {
         self.unsupported_for_bulk.get_or_insert("take");
         self.select.limit(limit);
         self
+    }
+
+    /// Locks the selected rows until the transaction ends (`FOR UPDATE`).
+    ///
+    /// Use it inside [`DbContext::begin_transaction`](struct@crate::DbContext): outside one,
+    /// the lock is released as soon as the statement finishes. Only the root rows are
+    /// locked, so it cannot be combined with `include`. SQLite has no row locks and fails
+    /// the query.
+    ///
+    /// ```ignore
+    /// let tx = db.core().begin_transaction().await?;
+    /// let job = db.jobs.query()
+    ///     .filter(Job::STATUS.eq("queued"))
+    ///     .order_by(Job::ID)
+    ///     .for_update()
+    ///     .skip_locked()
+    ///     .first_or_default()
+    ///     .await?;
+    /// ```
+    pub fn for_update(mut self) -> Self {
+        self.lock_kind(LockType::Update);
+        self
+    }
+
+    /// Takes a shared lock on the selected rows until the transaction ends (`FOR SHARE`):
+    /// other transactions can read them but not change them. See [`DbQuery::for_update`].
+    pub fn for_share(mut self) -> Self {
+        self.lock_kind(LockType::Share);
+        self
+    }
+
+    /// Skips rows another transaction has locked instead of waiting (`SKIP LOCKED`), for
+    /// work queues. Needs `for_update` or `for_share`.
+    pub fn skip_locked(mut self) -> Self {
+        self.lock_behavior(LockBehavior::SkipLocked);
+        self
+    }
+
+    /// Fails at once when a row is locked by another transaction (`NOWAIT`) instead of
+    /// waiting. Needs `for_update` or `for_share`.
+    pub fn no_wait(mut self) -> Self {
+        self.lock_behavior(LockBehavior::Nowait);
+        self
+    }
+
+    fn lock_kind(&mut self, kind: LockType) {
+        self.unsupported_for_bulk.get_or_insert("for_update");
+        self.lock
+            .get_or_insert(RowLock {
+                kind: None,
+                behavior: None,
+            })
+            .kind = Some(kind);
+    }
+
+    fn lock_behavior(&mut self, behavior: LockBehavior) {
+        self.lock
+            .get_or_insert(RowLock {
+                kind: None,
+                behavior: None,
+            })
+            .behavior = Some(behavior);
     }
 
     /// Disables attaching loaded entities to [`crate::ChangeTracker`].
@@ -439,7 +672,7 @@ impl<E: Entity> DbQuery<E> {
         if let Some(err) = self.validation_error {
             return Err(DataError::InvalidEntity(err));
         }
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let rows = fetch_all_bound(
             &self.context.inner.pool,
@@ -464,6 +697,7 @@ impl<E: Entity> DbQuery<E> {
                 tracker.attach_unchanged(entity);
             }
         }
+        self.load_includes(&mut results).await?;
 
         Ok(results)
     }
@@ -474,7 +708,7 @@ impl<E: Entity> DbQuery<E> {
             return Err(DataError::InvalidEntity(err));
         }
         self.select.limit(1);
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let Some(row) = fetch_optional_bound(
             &self.context.inner.pool,
@@ -484,9 +718,11 @@ impl<E: Entity> DbQuery<E> {
         )
         .await?
         else {
+            // Still validate the includes, so misconfiguration does not depend on the data.
+            self.load_includes(&mut []).await?;
             return Ok(None);
         };
-        let entity = E::from_row(&row)?;
+        let mut entity = E::from_row(&row)?;
         if self.tracking {
             self.context
                 .inner
@@ -495,18 +731,25 @@ impl<E: Entity> DbQuery<E> {
                 .unwrap_or_else(|p| p.into_inner())
                 .attach_unchanged(&entity);
         }
+        self.load_includes(std::slice::from_mut(&mut entity))
+            .await?;
         Ok(Some(entity))
     }
 
     /// Executes a `COUNT(*)` query for the current filter.
-    pub async fn count(mut self) -> Result<i64> {
+    pub async fn count(self) -> Result<i64> {
         if let Some(err) = self.validation_error {
             return Err(DataError::InvalidEntity(err));
         }
-        self.select.clear_selects();
-        self.select.clear_order_by();
-        self.select.expr(Expr::col(sea_query::Asterisk).count());
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let count = [ExprNode::ready(Expr::col(sea_query::Asterisk).count())];
+        let select = build_select::<E>(
+            &self.context,
+            &self.select,
+            &self.clauses,
+            Some(&count),
+            self.apply_query_filters,
+            false,
+        )?;
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let row = fetch_optional_bound(
             &self.context.inner.pool,
@@ -531,13 +774,19 @@ impl<E: Entity> DbQuery<E> {
     /// Rows are read incrementally instead of being collected first; see `to_list` for the
     /// buffered form. Tracked queries attach each entity as it is yielded. Nothing runs until
     /// the stream is polled, and dropping it stops the query.
-    pub fn stream(self) -> impl Stream<Item = Result<E>> + Send + 'static {
-        let (select, error) = prepare_stream::<E>(
-            &self.context,
-            &self.select,
-            self.apply_query_filters,
-            self.validation_error,
-        );
+    pub fn stream(mut self) -> impl Stream<Item = Result<E>> + Send + 'static {
+        let built = self.build_statement();
+        let validation_error = if self.includes.is_empty() {
+            self.validation_error.take()
+        } else {
+            self.validation_error.take().or_else(|| {
+                Some(
+                    "stream() does not load includes; use to_list() or first_or_default()"
+                        .to_string(),
+                )
+            })
+        };
+        let (select, error) = prepare_stream(built, &self.select, validation_error);
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let tracking = self.tracking;
         let decode_context = self.context.clone();
@@ -564,10 +813,10 @@ impl<E: Entity> DbQuery<E> {
     /// rejected with [`DataError::InvalidEntity`].
     pub async fn execute_delete(self) -> Result<u64> {
         self.check_bulk("execute_delete")?;
-        let global = global_filters::<E>(&self.context, self.apply_query_filters)?;
+        let filters = self.resolved_filters()?;
         let mut stmt = Query::delete();
         stmt.from_table(col(E::TABLE_NAME));
-        for filter in self.filters.into_iter().chain(global) {
+        for filter in filters {
             stmt.and_where(filter);
         }
         let (sql, values) = self.context.inner.pool.backend().build_delete(&stmt);
@@ -601,19 +850,60 @@ impl<E: Entity> DbQuery<E> {
                 "execute_update needs at least one set() assignment".to_string(),
             ));
         }
-        let global = global_filters::<E>(&self.context, self.apply_query_filters)?;
+        let filters = self.resolved_filters()?;
         let mut stmt = Query::update();
         stmt.table(col(E::TABLE_NAME));
         for (column, value) in builder.assignments {
             stmt.value(col(column), value);
         }
-        for filter in self.filters.into_iter().chain(global) {
+        for filter in filters {
             stmt.and_where(filter);
         }
         let (sql, values) = self.context.inner.pool.backend().build_update(&stmt);
         self.context
             .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::ExecuteUpdate)
             .await
+    }
+
+    fn build_statement(&self) -> Result<SelectStatement> {
+        if self.lock.is_some() && !self.includes.is_empty() {
+            return Err(DataError::InvalidEntity(
+                "for_update() / for_share() cannot be combined with include(): included rows \
+                 are loaded by separate queries and would not be locked"
+                    .to_string(),
+            ));
+        }
+        let mut select = build_select::<E>(
+            &self.context,
+            &self.select,
+            &self.clauses,
+            None,
+            self.apply_query_filters,
+            true,
+        )?;
+        apply_lock(&mut select, self.lock, self.context.inner.pool.backend())?;
+        Ok(select)
+    }
+
+    /// The `WHERE` predicates and global filters, for `execute_update` / `execute_delete`.
+    fn resolved_filters(&self) -> Result<Vec<SimpleExpr>> {
+        let values = self.context.inner.filter_values.snapshot();
+        let aliases = Cell::new(0);
+        let scope = Scope::root(
+            self.context.inner.pool.backend(),
+            self.context.model(),
+            &values,
+            self.apply_query_filters,
+            &aliases,
+        );
+        let mut filters = self
+            .clauses
+            .filters
+            .iter()
+            .map(|filter| filter.resolve(&scope))
+            .collect::<Result<Vec<_>>>()?;
+        filters.extend(scope.global_filters::<E>()?);
+        Ok(filters)
     }
 
     fn check_bulk(&self, operation: &str) -> Result<()> {
@@ -634,7 +924,7 @@ impl<E: Entity> DbQuery<E> {
     /// Includes the model's global query filters; fails when a filter cannot be evaluated
     /// (for example a missing filter value).
     pub fn to_query_string(&self) -> Result<String> {
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         Ok(self.context.inner.pool.backend().build_select(&select).0)
     }
 }
@@ -643,6 +933,9 @@ impl<E: Entity> DbQuery<E> {
 pub struct DbSelectQuery<E: Entity> {
     context: DbContext,
     select: SelectStatement,
+    clauses: Clauses,
+    projection: Vec<ExprNode>,
+    lock: Option<RowLock>,
     tracking: bool,
     validation_error: Option<String>,
     apply_query_filters: bool,
@@ -654,6 +947,9 @@ impl<E: Entity> Clone for DbSelectQuery<E> {
         Self {
             context: self.context.clone(),
             select: self.select.clone(),
+            clauses: self.clauses.clone(),
+            projection: self.projection.clone(),
+            lock: self.lock,
             tracking: self.tracking,
             validation_error: self.validation_error.clone(),
             apply_query_filters: self.apply_query_filters,
@@ -665,49 +961,49 @@ impl<E: Entity> Clone for DbSelectQuery<E> {
 impl<E: Entity> DbSelectQuery<E> {
     /// Adds a typed `WHERE` predicate (combined with `AND`).
     pub fn filter(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
-        self.select.and_where(expr.into().into_simple_expr());
+        self.clauses.filters.push(expr.into().into_node());
         self
     }
 
-    /// Adds an ascending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds an ascending `ORDER BY` key: a column, an aggregate, or a navigation value.
+    pub fn order_by(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Asc,
         );
         self
     }
 
-    /// Adds a descending `ORDER BY` clause for a mapped typed column.
-    pub fn order_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a descending `ORDER BY` key.
+    pub fn order_by_desc(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Desc,
         );
         self
     }
 
-    /// Adds a subsequent ascending `ORDER BY` column.
-    pub fn then_by<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a subsequent ascending `ORDER BY` key.
+    pub fn then_by(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Asc,
         );
         self
     }
 
-    /// Adds a subsequent descending `ORDER BY` column.
-    pub fn then_by_desc<T: DbValue>(mut self, column: Column<E, T>) -> Self {
+    /// Adds a subsequent descending `ORDER BY` key.
+    pub fn then_by_desc(mut self, key: impl OrderKey<E>) -> Self {
         push_order(
-            &mut self.select,
+            &mut self.clauses,
             &mut self.validation_error,
-            column,
+            key,
             Order::Desc,
         );
         self
@@ -726,7 +1022,7 @@ impl<E: Entity> DbSelectQuery<E> {
 
     /// Adds a typed `HAVING` predicate (combined with `AND`).
     pub fn having(mut self, expr: impl Into<ColumnExpr<E>>) -> Self {
-        self.select.and_having(expr.into().into_simple_expr());
+        self.clauses.havings.push(expr.into().into_node());
         self
     }
 
@@ -754,7 +1050,7 @@ impl<E: Entity> DbSelectQuery<E> {
         if let Some(err) = self.validation_error {
             return Err(DataError::InvalidEntity(err));
         }
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let rows = fetch_all_bound(
             &self.context.inner.pool,
@@ -776,7 +1072,7 @@ impl<E: Entity> DbSelectQuery<E> {
             return Err(DataError::InvalidEntity(err));
         }
         self.select.limit(1);
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let Some(row) = fetch_optional_bound(
             &self.context.inner.pool,
@@ -796,17 +1092,26 @@ impl<E: Entity> DbSelectQuery<E> {
     where
         P: Projection + Send + 'static,
     {
-        let (select, error) = prepare_stream::<E>(
-            &self.context,
-            &self.select,
-            self.apply_query_filters,
-            self.validation_error,
-        );
+        let (select, error) =
+            prepare_stream(self.build_statement(), &self.select, self.validation_error);
         let (sql, values) = self.context.inner.pool.backend().build_select(&select);
         let stream = stream_bound(self.context, sql, values, |row| {
             P::from_projected_row(row, 0)
         });
         ValidatedStream::new(error, stream)
+    }
+
+    fn build_statement(&self) -> Result<SelectStatement> {
+        let mut select = build_select::<E>(
+            &self.context,
+            &self.select,
+            &self.clauses,
+            Some(&self.projection),
+            self.apply_query_filters,
+            true,
+        )?;
+        apply_lock(&mut select, self.lock, self.context.inner.pool.backend())?;
+        Ok(select)
     }
 
     /// Returns the SQL this projection sends to the database, with placeholders for bound
@@ -815,50 +1120,64 @@ impl<E: Entity> DbSelectQuery<E> {
     /// Includes the model's global query filters; fails when a filter cannot be evaluated
     /// (for example a missing filter value).
     pub fn to_query_string(&self) -> Result<String> {
-        let select = filtered_select::<E>(&self.context, &self.select, self.apply_query_filters)?;
+        let select = self.build_statement()?;
         Ok(self.context.inner.pool.backend().build_select(&select).0)
     }
 }
 
-/// Evaluates the model's global query filters for `E` on `context`.
-fn global_filters<E: Entity>(context: &DbContext, apply: bool) -> Result<Vec<SimpleExpr>> {
-    if !apply {
-        return Ok(Vec::new());
-    }
-    let Some(model) = context.model() else {
-        return Ok(Vec::new());
-    };
-    let filters = model.query_filters();
-    if !filters.has_filters::<E>() {
-        return Ok(Vec::new());
-    }
-    filters.evaluate::<E>(&context.inner.filter_values.snapshot())
-}
-
-/// `select` with the global query filters for `E` added.
-fn filtered_select<E: Entity>(
+/// `base` with the clauses, the projection, and the global query filters for `E`
+/// resolved against the context's model and filter values.
+fn build_select<E: Entity>(
     context: &DbContext,
-    select: &SelectStatement,
-    apply: bool,
+    base: &SelectStatement,
+    clauses: &Clauses,
+    projection: Option<&[ExprNode]>,
+    apply_query_filters: bool,
+    orders: bool,
 ) -> Result<SelectStatement> {
-    let mut select = select.clone();
-    for filter in global_filters::<E>(context, apply)? {
+    let values = context.inner.filter_values.snapshot();
+    let aliases = Cell::new(0);
+    let scope = Scope::root(
+        context.inner.pool.backend(),
+        context.model(),
+        &values,
+        apply_query_filters,
+        &aliases,
+    );
+    let mut select = base.clone();
+    if let Some(projection) = projection {
+        select.clear_selects();
+        for node in projection {
+            select.expr(node.resolve(&scope)?);
+        }
+    }
+    for filter in &clauses.filters {
+        select.and_where(filter.resolve(&scope)?);
+    }
+    for filter in scope.global_filters::<E>()? {
         select.and_where(filter);
+    }
+    for having in &clauses.havings {
+        select.and_having(having.resolve(&scope)?);
+    }
+    if orders {
+        for (node, order) in &clauses.orders {
+            select.order_by_expr(node.resolve(&scope)?, order.clone());
+        }
     }
     Ok(select)
 }
 
-/// Filtered `select` for a stream, plus the error the stream yields instead of running.
-fn prepare_stream<E: Entity>(
-    context: &DbContext,
-    select: &SelectStatement,
-    apply: bool,
+/// The built `select` for a stream, plus the error the stream yields instead of running.
+fn prepare_stream(
+    built: Result<SelectStatement>,
+    base: &SelectStatement,
     validation_error: Option<String>,
 ) -> (SelectStatement, Option<DataError>) {
-    match filtered_select::<E>(context, select, apply) {
+    match built {
         Ok(select) => (select, validation_error.map(DataError::InvalidEntity)),
         Err(err) => (
-            select.clone(),
+            base.clone(),
             Some(validation_error.map_or(err, DataError::InvalidEntity)),
         ),
     }
@@ -937,6 +1256,68 @@ mod tests {
         fn from_row(_row: &DbRow) -> Result<Self> {
             unreachable!("not decoded in these tests")
         }
+    }
+
+    #[test]
+    fn insert_ignore_renders_per_backend() {
+        let items = [Item {
+            id: 1,
+            name: "a".to_string(),
+        }];
+        assert_eq!(
+            insert_ignore_sql(&items, DbBackend::Sqlite).unwrap().0,
+            r#"INSERT INTO "items" ("id", "name") VALUES (?, ?) ON CONFLICT  DO NOTHING"#
+        );
+        assert_eq!(
+            insert_ignore_sql(&items, DbBackend::Postgres).unwrap().0,
+            r#"INSERT INTO "items" ("id", "name") VALUES ($1, $2) ON CONFLICT  DO NOTHING"#
+        );
+        assert_eq!(
+            insert_ignore_sql(&items, DbBackend::Mysql).unwrap().0,
+            "INSERT IGNORE INTO `items` (`id`, `name`) VALUES (?, ?)"
+        );
+    }
+
+    #[test]
+    fn locks_render_per_backend() {
+        let lock = |kind, behavior| {
+            let mut select = Query::select();
+            select.column(col("id")).from(col("items"));
+            apply_lock(
+                &mut select,
+                Some(RowLock { kind, behavior }),
+                DbBackend::Postgres,
+            )
+            .map(|()| select)
+        };
+        let update = lock(Some(LockType::Update), Some(LockBehavior::SkipLocked)).unwrap();
+        assert_eq!(
+            DbBackend::Postgres.build_select(&update).0,
+            r#"SELECT "id" FROM "items" FOR UPDATE SKIP LOCKED"#
+        );
+        assert_eq!(
+            DbBackend::Mysql.build_select(&update).0,
+            "SELECT `id` FROM `items` FOR UPDATE SKIP LOCKED"
+        );
+        let share = lock(Some(LockType::Share), Some(LockBehavior::Nowait)).unwrap();
+        assert_eq!(
+            DbBackend::Mysql.build_select(&share).0,
+            "SELECT `id` FROM `items` FOR SHARE NOWAIT"
+        );
+        assert!(lock(None, Some(LockBehavior::Nowait)).is_err());
+
+        let mut select = Query::select();
+        let sqlite = apply_lock(
+            &mut select,
+            Some(RowLock {
+                kind: Some(LockType::Update),
+                behavior: None,
+            }),
+            DbBackend::Sqlite,
+        );
+        assert!(
+            matches!(sqlite, Err(DataError::InvalidEntity(m)) if m.contains("SQLite has no row locks"))
+        );
     }
 
     #[test]

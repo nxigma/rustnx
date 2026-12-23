@@ -4,6 +4,7 @@ use crate::backend::DbRow;
 use crate::column::{AggregateExpr, Column};
 use crate::entity::Entity;
 use crate::error::Result;
+use crate::navigation::{ExprNode, NavigationValue};
 use crate::value::{ColumnRef, DbValue};
 
 /// Decodes a projected SQL row into a tuple, named DTO, or scalar value.
@@ -197,6 +198,14 @@ impl_projection_tuple!(
 pub trait SelectExpression<E: Entity> {
     /// Returns the SQL expressions in projection order.
     fn selection_exprs(&self) -> Vec<SimpleExpr>;
+
+    #[doc(hidden)]
+    fn selection_nodes(&self) -> Vec<ExprNode> {
+        self.selection_exprs()
+            .into_iter()
+            .map(ExprNode::ready)
+            .collect()
+    }
 }
 
 impl<E: Entity, T: DbValue> SelectExpression<E> for Column<E, T> {
@@ -208,6 +217,26 @@ impl<E: Entity, T: DbValue> SelectExpression<E> for Column<E, T> {
 impl<E: Entity, T> SelectExpression<E> for AggregateExpr<E, T> {
     fn selection_exprs(&self) -> Vec<SimpleExpr> {
         vec![self.simple_expr()]
+    }
+
+    fn selection_nodes(&self) -> Vec<ExprNode> {
+        vec![self.node()]
+    }
+}
+
+impl<E: Entity, T> SelectExpression<E> for NavigationValue<E, T> {
+    /// # Panics
+    ///
+    /// Always: navigation values are resolved against the model when the query runs.
+    fn selection_exprs(&self) -> Vec<SimpleExpr> {
+        vec![
+            self.node()
+                .expect_ready("NavigationValue::selection_exprs: the value"),
+        ]
+    }
+
+    fn selection_nodes(&self) -> Vec<ExprNode> {
+        vec![self.node()]
     }
 }
 
@@ -222,6 +251,12 @@ macro_rules! impl_select_expression_tuple {
                 let mut exprs = Vec::new();
                 $(exprs.extend(self.$idx.selection_exprs());)+
                 exprs
+            }
+
+            fn selection_nodes(&self) -> Vec<ExprNode> {
+                let mut nodes = Vec::new();
+                $(nodes.extend(self.$idx.selection_nodes());)+
+                nodes
             }
         }
     };

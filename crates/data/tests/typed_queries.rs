@@ -236,9 +236,8 @@ async fn group_by_with_aggregates_and_having() {
             .unwrap();
         assert_eq!((min, max, ids), (500, 3000, 4));
 
-        // TODO(0.13.0 Phase 2): sqlx::Any cannot decode Postgres `Numeric` or MySQL `NewDecimal`
-        // returned by `SUM`/`AVG` on integer columns; enable on all backends once `DbRow` lands.
-        if db.pool().backend() == DbBackend::Sqlite {
+        // `SUM` on an integer column is cast back to its type, so it decodes on every backend.
+        {
             let revenue: Vec<CustomerRevenue> = db
                 .set::<Order>()
                 .query()
@@ -304,6 +303,7 @@ async fn generated_sql_matches_snapshots() {
             DbBackend::Mysql => {
                 "SELECT `id`, `customer_id`, `status`, `total`, `note` FROM `orders` WHERE `status` = ? AND `total` >= ? ORDER BY `id` DESC, `customer_id` ASC LIMIT ? OFFSET ?"
             }
+            other => unreachable!("unexpected backend {other:?}"),
         };
         assert_eq!(query.to_query_string().unwrap(), expected_query);
 
@@ -319,11 +319,12 @@ async fn generated_sql_matches_snapshots() {
                 r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > ?"#
             }
             DbBackend::Postgres => {
-                r#"SELECT "customer_id", SUM("total"), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > $1"#
+                r#"SELECT "customer_id", CAST(SUM("total") AS BIGINT), COUNT(*) FROM "orders" WHERE "note" IS NULL GROUP BY "customer_id" HAVING COUNT(*) > $1"#
             }
             DbBackend::Mysql => {
-                "SELECT `customer_id`, SUM(`total`), COUNT(*) FROM `orders` WHERE `note` IS NULL GROUP BY `customer_id` HAVING COUNT(*) > ?"
+                "SELECT `customer_id`, CAST(SUM(`total`) AS SIGNED), COUNT(*) FROM `orders` WHERE `note` IS NULL GROUP BY `customer_id` HAVING COUNT(*) > ?"
             }
+            other => unreachable!("unexpected backend {other:?}"),
         };
         assert_eq!(grouped.to_query_string().unwrap(), expected_grouped);
 
@@ -341,6 +342,7 @@ async fn generated_sql_matches_snapshots() {
             DbBackend::Mysql => {
                 r#"SELECT `id`, `customer_id`, `status`, `total`, `note` FROM `orders` WHERE `status` LIKE ? ESCAPE '\\'"#
             }
+            other => unreachable!("unexpected backend {other:?}"),
         };
         assert_eq!(search.to_query_string().unwrap(), expected_search);
     })
@@ -604,6 +606,7 @@ async fn all_primitives_and_options_round_trip_on_all_backends() {
             DbBackend::Mysql => {
                 "CREATE TABLE primitive_records (id BIGINT PRIMARY KEY, active BOOLEAN NOT NULL, small SMALLINT NOT NULL, int_val INT NOT NULL, float_val FLOAT NOT NULL, double_val DOUBLE NOT NULL, label VARCHAR(64) NOT NULL, payload BLOB NOT NULL, opt_label VARCHAR(64), opt_bytes BLOB)"
             }
+            other => unreachable!("unexpected backend {other:?}"),
         };
         db.execute_raw(create_sql).await.unwrap();
 

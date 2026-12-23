@@ -43,7 +43,7 @@ impl OnModelCreating for ShopDb {
 }
 ```
 
-- `#[derive(Entity)]` needs `#[entity(table = "...")]` and at least one `#[key]` (several for a composite key). Field attributes: `#[column(name, max_length, precision, scale, converter)]`, `#[column(skip)]`, `#[concurrency_token]`, `#[navigation]` (relation metadata only in 0.13).
+- `#[derive(Entity)]` needs `#[entity(table = "...")]` and at least one `#[key]` (several for a composite key). Field attributes: `#[column(name, max_length, precision, scale, converter)]`, `#[column(skip)]`, `#[concurrency_token]`, `#[navigation]` (`Option<T>`, `Option<Box<T>>` for self-references, `Vec<T>`; see Relations).
 - Each field gets a typed column constant in `SCREAMING_SNAKE_CASE` (`Order::TOTAL_CENTS`); `Option<T>` fields are nullable.
 - `EntityTypeConfiguration` is EF `IEntityTypeConfiguration<T>` (`property(..).has_max_length / has_precision`, `has_index`, `has_unique_index`, `has_key`, `has_one(..).with_many(..).has_foreign_key(..).on_delete(..)`).
 - `#[derive(DbContext)]` adds every `DbSet` field's entity (with its configuration) to a model built once per context type; `OnModelCreating` is optional. The derive adds `new(DbContext)`, `core()`, `pool()`, `set::<E>()`, `model()`; don't define methods with those names.
@@ -102,17 +102,44 @@ let totals: Vec<CustomerTotal> = db.orders.query()
 
 - `DbQuery<E>` is the `IQueryable`: nothing runs until `to_list`, `first_or_default`, `count`, `any`, or `stream`.
 - Filters: `eq ne gt ge lt le is_null is_not_null like starts_with ends_with`, combined with `.and` / `.or`. Entity and value types are checked at compile time.
-- Ordering takes columns: `order_by`, `order_by_desc`, `then_by`, `then_by_desc`; `try_order_by("name", Order::Asc)` for run-time names.
+- Ordering takes columns, aggregates, or navigation values: `order_by`, `order_by_desc`, `then_by`, `then_by_desc`; `try_order_by("name", Order::Asc)` for run-time names.
+- `col.is_in([..])` / `col.not_in([..])` (empty list: no rows / all rows); negate any predicate with `.not()` or `!`.
 - `select` projects into tuples (up to 12) or `#[derive(FromRow)]` structs (fields in select order); projections are never tracked. Aggregates: `count::<E>()`, `col.sum() / avg() / min() / max() / count()`.
 - `.stream()` yields rows as they arrive (EF `AsAsyncEnumerable`); `.to_query_string()?` returns the SQL.
 - Reusable fragments: an extension trait implemented for `DbQuery<Order>`.
 - `find` / `find_no_tracking` by key; tracking defaults per context, override with `.as_tracking()` / `.as_no_tracking()`.
 - `DataError` does not convert into `WebError`; map it to Problem Details (or implement `IntoResponse` on your own error enum) instead of using `?` in a `WebResult` handler.
 
+## Relations
+
+```rust
+impl EntityTypeConfiguration for Order {
+    fn configure(b: &mut EntityTypeBuilder<Self>) {
+        b.has_one(Order::CUSTOMER).with_many(Customer::ORDERS).has_foreign_key(Order::CUSTOMER_ID);
+        b.has_many(Order::ITEMS).has_foreign_key(OrderItem::ORDER_ID); // FK on the target
+    }
+}
+
+let orders = db.orders.query()
+    .include(Order::CUSTOMER)
+    .include_with(Order::ITEMS, |q| q.filter(OrderItem::QUANTITY.gt(0)).include(OrderItem::PRODUCT))
+    .to_list().await?;
+let vip = db.customers.query()
+    .filter(Customer::ORDERS.any_where(Order::TOTAL_CENTS.gt(10_000)))
+    .order_by_desc(Customer::ORDERS.count())
+    .select((Customer::NAME, Customer::ORDERS.sum(Order::TOTAL_CENTS)))
+    .to_list::<(String, i64)>().await?;
+```
+
+- One-to-one: `has_one(..).with_one(..).has_foreign_key(..)` on the side holding the FK; alternate keys: `.has_principal_key(Product::SKU)`. Misconfiguration fails the model build.
+- `include` = EF `Include` + `AsSplitQuery` (one `IN (...)` query per navigation, 1,000 keys per chunk); `include_with` = filtered `Include` / `ThenInclude` (no `skip` / `take` inside). Included rows follow the root's tracking and the target's global filters. Not with `stream()`; projections do not load navigations.
+- Navigation expressions (correlated subqueries, target's global filters included): `Order::CUSTOMER.then(Customer::NAME)` (reference only, `NULL` when missing), `ORDERS.count()`, `count_where(p)`, `sum(col)` (0 when empty), `avg/min/max(col)`, `any()`, `any_where(p)`, `all(p)`.
+
 ## Writes, Interceptors, and Query Filters
 
 - Tracked entities keep their loaded values: `UPDATE` writes only changed columns; no changes means no statement. `#[concurrency_token]` columns are compared with the loaded value; a stale row fails `save_changes` with `DataError::ConcurrencyConflict` and nothing is saved. Change the token yourself (or in an interceptor).
-- `db.orders.upsert(&o)` / `upsert_many(&[..])` run `INSERT ... ON CONFLICT DO UPDATE` immediately.
+- `db.orders.upsert(&o)` / `upsert_many(&[..])` run `INSERT ... ON CONFLICT DO UPDATE` immediately; `insert_ignore(&o)` / `insert_ignore_many(&[..])` skip duplicates (`ON CONFLICT DO NOTHING`, MySQL `INSERT IGNORE`) and return rows inserted.
+- Row locks inside a transaction: `.for_update()` / `.for_share()`, plus `.skip_locked()` (work queues) or `.no_wait()`. PostgreSQL and MySQL only (SQLite fails the query); not with `include`.
 - `query().filter(..).execute_update(|s| { s.set(Order::STATUS, "archived"); })` and `.execute_delete()` are set-based (EF `ExecuteUpdate` / `ExecuteDelete`): no entities loaded, tracker untouched; rejected after `skip` / `take` / `group_by` / `having`.
 - `SaveChangesInterceptor` (`before_save`, `after_save`, `before_command`, `after_command`, boxed futures) via `options.add_interceptor(..)` or `DbContext::with_interceptor(..)`. In `before_save`, `event.for_each_entry(|entry| ..)` can `set("updated_at", now)`, `set_column(Order::VERSION, v)`, or `set_state(EntityState::Modified)` on a `Deleted` entry (soft delete). Errors before or during commands roll the save back; `after_save` errors arrive after the commit. Edited values are not copied back into your structs.
 - `model.has_query_filter::<E>(|f| ...)` applies to every query, `find`, `count`, `stream`, projections, and `execute_update` / `execute_delete`; skip with `.ignore_query_filters()`. Request values: `db.core().set_filter_value(TenantId(..))`, read with `f.require::<TenantId>()?` (fails the query when missing) or `f.get::<T>()`.
