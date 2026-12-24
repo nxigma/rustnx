@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
+Real-world data and access: upserts on natural keys, `distinct_on`, raw SQL mapped to entities, typed filters in raw SQL, and custom column types for `rustnx-data`; database-backed API keys for `rustnx-auth`; rate limits per plan for `rustnx-web` and `rustnx-auth`; and leaner builds that compile only the chosen driver's SQL dialect. Additive: no breaking changes. Plan: [v0.15.0 roadmap](docs/roadmap-v0.15.0.md); guides: [docs/data.md](docs/data.md), [docs/auth.md](docs/auth.md), [docs/rate-limiting.md](docs/rate-limiting.md), [Choosing Features](docs/quick-start.md#choosing-features).
+
 ### Security
 
 - `docs/auth-security.md` covers database-backed API keys and per-plan rate limits (threats, defenses, regression tests, residual risks such as the per-process key cache). `SECURITY.md` lists every crate in scope, the supported version, the new defaults, and the middleware order for per-plan limits.
@@ -24,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Raw SQL (`rustnx-data`)**: `DbContext::sql_query::<E>(sql)` maps rows to entities with the model's mapping, `sql_query_as::<T>` maps them to tuples and `#[derive(FromRow)]` types, and `sql_execute(sql)` runs a statement. All three have `bind` / `bind_value` / `bind_all` and run inside the active transaction. `DbSet::filter_sql(filter, first_param)` renders a typed filter to a `SqlFragment { sql, params }` for raw SQL.
 - `DbContext::postgres()`, `mysql()`, and `sqlite()` return the sqlx pool or `DataError::UnsupportedBackend`.
 - `DataError::UnsupportedBackend { backend, feature }` for features a backend lacks (`distinct_on` on SQLite and MySQL, a pool accessor for another driver), and `CommandKind::Sql` for `sql_execute`.
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.15.0`. No benchmark: since 0.14.1, the benchmarked request path (server, routing, `RequestContext`, middleware pipeline, `rustnx-hosting`, `rustnx-http`) is unchanged; `rustnx-web` changes only in the rate limiter, which the benchmark does not use. Tiered limits were measured separately: about 1 µs over a single policy per request.
 
 ## [0.14.1] - 2026-12-23
 

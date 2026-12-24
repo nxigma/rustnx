@@ -40,9 +40,9 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.13` → `0.14`)
-may contain breaking changes, while patch releases (`0.14.0` → `0.14.1`) stay compatible: depend
-on `rustnx = "0.14"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.14` → `0.15`)
+may contain breaking changes, while patch releases (`0.15.0` → `0.15.1`) stay compatible: depend
+on `rustnx = "0.15"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
@@ -86,7 +86,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.14", features = ["web"] }
+rustnx = { version = "0.15", features = ["web"] }
 ```
 
 ```rust
@@ -104,10 +104,6 @@ app.run(([127, 0, 0, 1], 3000)).await?;
 Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
-
-### 0.15.0 — Real-world data and access (`rustnx-data`, `rustnx-auth`, `rustnx-web`)
-
-- Upserts on natural keys with inserted/updated counts, `distinct_on`, an official raw-SQL path that maps to entities, filters reusable in raw SQL, custom column types (PostGIS example), database-backed API keys with hashing, caching, and DI, per-plan rate limits from a claim, and leaner driver features ([v0.15.0 roadmap](./docs/roadmap-v0.15.0.md)).
 
 ### 0.16.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
@@ -157,6 +153,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [v0.13.0 Roadmap: Native Database Types & Driver Dispatch](./docs/roadmap-v0.13.0.md) (released in 0.13.0)
 - [v0.14.0 Roadmap: Relations in Queries](./docs/roadmap-v0.14.0.md) (released in 0.14.0)
 - [v0.14.1 Roadmap: Workspace Tooling](./docs/roadmap-v0.14.1.md) (released in 0.14.1)
+- [v0.15.0 Roadmap: Real-World Data and Access](./docs/roadmap-v0.15.0.md) (released in 0.15.0)
 - [v0.15.0 Roadmap: Real-World Data and Access](./docs/roadmap-v0.15.0.md) (planned)
 
 ## Trademark Notice
