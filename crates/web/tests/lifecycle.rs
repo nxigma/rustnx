@@ -419,3 +419,37 @@ async fn request_timeout_cancels_token_returns_503_and_cannot_be_swallowed() {
 
     let _ = json!({});
 }
+
+#[tokio::test]
+async fn generated_trace_identifiers_carry_a_process_prefix_and_can_be_set_once() {
+    let mut app = WebApplication::builder().build();
+    app.use_middleware(|ctx: RequestContext, next| async move {
+        if ctx.path() == "/custom" {
+            assert!(ctx.set_trace_identifier("abc123"));
+            assert!(!ctx.set_trace_identifier("ignored"));
+        }
+        next.run(ctx).await
+    });
+    app.map_get("/id", |ctx: RequestContext| async move {
+        Results::text(StatusCode::OK, ctx.trace_identifier().to_string())
+    })
+    .unwrap();
+    app.map_get("/custom", |ctx: RequestContext| async move {
+        Results::text(StatusCode::OK, ctx.trace_identifier().to_string())
+    })
+    .unwrap();
+
+    let get = |uri: &'static str| Request::get(uri).body(Full::new(Bytes::new())).unwrap();
+    let first = body_text(&app.handle(get("/id")).await);
+    let second = body_text(&app.handle(get("/id")).await);
+    // rustnx-<8 hex digits, random per process>-<16 hex digits, sequence>
+    let parts: Vec<&str> = first.split('-').collect();
+    assert_eq!(parts.len(), 3, "{first}");
+    assert_eq!(parts[0], "rustnx");
+    assert_eq!(parts[1].len(), 8);
+    assert_eq!(parts[2].len(), 16);
+    assert!(second.starts_with(&format!("rustnx-{}-", parts[1])));
+    assert_ne!(first, second);
+
+    assert_eq!(body_text(&app.handle(get("/custom")).await), "abc123");
+}

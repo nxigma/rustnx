@@ -18,6 +18,18 @@ use crate::response::WebResponse;
 
 static NEXT_TRACE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Random per process, so generated trace identifiers do not repeat after a restart or
+/// across replicas that write to the same log store.
+fn process_trace_prefix() -> u32 {
+    static PREFIX: OnceLock<u32> = OnceLock::new();
+    *PREFIX.get_or_init(|| {
+        let mut bytes = [0u8; 4];
+        // On failure the prefix is 0: identifiers stay unique within the process.
+        let _ = getrandom::getrandom(&mut bytes);
+        u32::from_le_bytes(bytes)
+    })
+}
+
 type SharedAny = Arc<dyn Any + Send + Sync>;
 type OnStartingSync = Box<dyn FnOnce(&mut WebResponse) + Send>;
 type OnStartingAsync = Box<
@@ -81,6 +93,8 @@ struct ContextInner {
     /// `None` when no request timeout is configured.
     timed_out: Option<Arc<AtomicBool>>,
     initial_client_ip: Option<IpAddr>,
+    /// The server rejected the request body (too large, too slow, or unreadable).
+    body_rejected: bool,
     extras: RequestExtras,
 }
 
@@ -98,6 +112,7 @@ impl RequestContext {
         client_ip: Option<IpAddr>,
         cancellation_token: Arc<CancellationToken>,
         timed_out: Option<Arc<AtomicBool>>,
+        body_rejected: bool,
     ) -> Self {
         Self {
             inner: Arc::new(ContextInner {
@@ -112,6 +127,7 @@ impl RequestContext {
                 cancellation_token,
                 timed_out,
                 initial_client_ip: client_ip,
+                body_rejected,
                 extras: RequestExtras::default(),
             }),
         }
@@ -209,6 +225,10 @@ impl RequestContext {
         self.inner.endpoint_metadata.as_deref()
     }
 
+    /// The correlation id of this request, used as `traceId` in Problem Details and in
+    /// error logs: the trace id of an incoming W3C `traceparent`, the trace id `use_telemetry`
+    /// started, or else `rustnx-<process>-<sequence>` (a random 8-hex-digit prefix per
+    /// process and a counter, so it does not repeat across restarts or replicas).
     pub fn trace_identifier(&self) -> &str {
         self.inner
             .extras
@@ -216,10 +236,17 @@ impl RequestContext {
             .get_or_init(|| {
                 parse_traceparent_trace_id(&self.inner.headers).unwrap_or_else(|| {
                     let seq = NEXT_TRACE_ID.fetch_add(1, Ordering::Relaxed);
-                    format!("rustnx-{seq:016x}")
+                    format!("rustnx-{:08x}-{seq:016x}", process_trace_prefix())
                 })
             })
             .as_str()
+    }
+
+    /// Sets the [`trace_identifier`](Self::trace_identifier), as tracing middleware does
+    /// when it starts a trace. Returns `false`, keeping the current value, if the identifier
+    /// was already read or set: register such middleware before anything that logs it.
+    pub fn set_trace_identifier(&self, id: impl Into<String>) -> bool {
+        self.inner.extras.trace_identifier.set(id.into()).is_ok()
     }
 
     pub fn cancellation_token(&self) -> &CancellationToken {
@@ -274,6 +301,15 @@ impl RequestContext {
 
     pub fn body(&self) -> &Bytes {
         &self.inner.body
+    }
+
+    /// `true` when the server rejected the request body before the pipeline ran: it was
+    /// larger than the body size limit (`413`), arrived too slowly (`408`), or could not be
+    /// read (`400`). The middleware pipeline still runs, so CORS headers, logs, and metrics
+    /// cover the error response, but [`body`](Self::body) is empty and the endpoint is never
+    /// called. Middleware that inspects the body should pass such requests on unchanged.
+    pub fn is_body_rejected(&self) -> bool {
+        self.inner.body_rejected
     }
 
     pub fn insert_item<T>(&self, key: impl Into<String>, value: T)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Errors in logs and metrics (`rustnx-web`, `rustnx-telemetry`, #53)**: a request that ended in an `Err` (an unknown route, a rejected body, or an error a handler returned) was counted as `status="500"` in `http_requests_total`, logged by `use_http_logging` as an `ERROR` without a status, and sent without `X-Trace-Id` / `traceparent`, because the middleware saw the error before it became a response. Both now record the status that is sent (`404` → `warn`, `status="404"`) and add the trace headers, through an `on_starting` hook. A scan of random URLs no longer looks like a burst of server errors.
+- **Rejected bodies skipped the middleware (`rustnx-web`, #54)**: a `413` (body over the size limit), `408` (body too slow), or `400` (unreadable body) was returned without running any middleware, so it had no CORS headers (a browser reported a CORS failure instead of "too large"), no log line, and no metrics. The middleware now runs for these requests while the endpoint still does not; `RequestContext::is_body_rejected()` tells middleware that the body is missing, and `use_antiforgery` passes such requests on instead of masking the `413` with a `403`.
+- **Trace ids did not match (`rustnx-web`, `rustnx-telemetry`, #55)**: with `use_telemetry` and no incoming `traceparent`, the `traceId` in Problem Details and error logs (`RequestContext::trace_identifier`) was a `rustnx-...` counter while `X-Trace-Id` carried the W3C trace id telemetry started, so an error response could not be found in the traces. `use_telemetry` now sets the trace identifier through the new `RequestContext::set_trace_identifier`. Without telemetry, generated ids are `rustnx-<process>-<sequence>` with a random prefix per process, so they no longer repeat after a restart or across replicas (the docs called them unique).
+
 ## [0.15.0] - 2026-12-24
 
 Real-world data and access: upserts on natural keys, `distinct_on`, raw SQL mapped to entities, typed filters in raw SQL, and custom column types for `rustnx-data`; database-backed API keys for `rustnx-auth`; rate limits per plan for `rustnx-web` and `rustnx-auth`; and leaner builds that compile only the chosen driver's SQL dialect. Additive: no breaking changes. Plan: [v0.15.0 roadmap](docs/roadmap-v0.15.0.md); guides: [docs/data.md](docs/data.md), [docs/auth.md](docs/auth.md), [docs/rate-limiting.md](docs/rate-limiting.md), [Choosing Features](docs/quick-start.md#choosing-features).

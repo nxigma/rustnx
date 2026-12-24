@@ -46,6 +46,7 @@ rustnx-hosting = { version = "0.15.0", path = "../hosting" }
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["io-util", "test-util"] }
+tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2.191"
