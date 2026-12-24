@@ -651,3 +651,101 @@ async fn all_primitives_and_options_round_trip_on_all_backends() {
     })
     .await;
 }
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "quotes")]
+struct Quote {
+    #[key]
+    id: i64,
+    instrument: String,
+    day: i64,
+    close: i64,
+}
+
+fn quote(id: i64, instrument: &str, day: i64, close: i64) -> Quote {
+    Quote {
+        id,
+        instrument: instrument.to_string(),
+        day,
+        close,
+    }
+}
+
+#[tokio::test]
+async fn distinct_on_keeps_the_first_row_per_key_on_postgres() {
+    common::for_each_backend(|test_db| async move {
+        let db = test_db.context().await;
+        db.execute_raw("CREATE TABLE quotes (id BIGINT PRIMARY KEY, instrument VARCHAR(16) NOT NULL, day BIGINT NOT NULL, close BIGINT NOT NULL)")
+            .await
+            .unwrap();
+        db.set::<Quote>()
+            .upsert_many(&[
+                quote(1, "BTC", 1, 100),
+                quote(2, "BTC", 3, 120),
+                quote(3, "BTC", 2, 110),
+                quote(4, "ETH", 1, 10),
+                quote(5, "ETH", 2, 12),
+            ])
+            .await
+            .unwrap();
+        let latest = db
+            .set::<Quote>()
+            .query()
+            .as_no_tracking()
+            .distinct_on(Quote::INSTRUMENT)
+            .order_by_desc(Quote::DAY);
+
+        if db.pool().backend() != DbBackend::Postgres {
+            match latest.to_list().await {
+                Err(DataError::UnsupportedBackend { feature, .. }) => {
+                    assert_eq!(feature, "distinct_on")
+                }
+                other => panic!("expected UnsupportedBackend, got {other:?}"),
+            }
+            return;
+        }
+
+        // The distinct column is put in front of the ORDER BY.
+        assert_eq!(
+            latest.to_query_string().unwrap(),
+            r#"SELECT DISTINCT ON ("instrument") "id", "instrument", "day", "close" FROM "quotes" ORDER BY "instrument" ASC, "day" DESC"#
+        );
+        assert_eq!(
+            latest.clone().to_list().await.unwrap(),
+            [quote(2, "BTC", 3, 120), quote(5, "ETH", 2, 12)]
+        );
+
+        // A distinct column already leading the ORDER BY keeps its direction.
+        let descending = db
+            .set::<Quote>()
+            .query()
+            .as_no_tracking()
+            .distinct_on(Quote::INSTRUMENT)
+            .order_by_desc(Quote::INSTRUMENT)
+            .then_by(Quote::DAY);
+        assert!(
+            descending
+                .to_query_string()
+                .unwrap()
+                .ends_with(r#"ORDER BY "instrument" DESC, "day" ASC"#)
+        );
+        assert_eq!(
+            descending.to_list().await.unwrap(),
+            [quote(4, "ETH", 1, 10), quote(1, "BTC", 1, 100)]
+        );
+
+        // Projections keep DISTINCT ON; count() refuses it.
+        let closes: Vec<(String, i64)> = latest
+            .clone()
+            .select((Quote::INSTRUMENT, Quote::CLOSE))
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(closes, [("BTC".to_string(), 120), ("ETH".to_string(), 12)]);
+        assert!(matches!(
+            latest.count().await,
+            Err(DataError::InvalidEntity(message)) if message.contains("count()")
+        ));
+    })
+    .await;
+}

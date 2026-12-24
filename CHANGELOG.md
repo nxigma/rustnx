@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`upsert_on` (`rustnx-data`)**: upserts with a natural key (a unique index) as the conflict target, `update(columns)` to choose what is overwritten, and `UpsertOutcome { inserted, updated }` from `execute` / `execute_many`. The target is checked against the model's primary key and unique indexes. Counts come from `RETURNING (xmax = 0)` on PostgreSQL, and from a key lookup in the same transaction on SQLite and MySQL.
+- **`distinct_on` (`rustnx-data`)**: `SELECT DISTINCT ON` for "first row per key" queries on PostgreSQL, with the distinct columns put in front of the `ORDER BY`.
+- `DataError::UnsupportedBackend { backend, feature }` for features a backend lacks (`distinct_on` on SQLite and MySQL).
+
 ## [0.14.1] - 2026-12-23
 
 Workspace tooling for `rustnx-cli` and `rustnx-core`: affected-package builds, crate boundary checks, and `target/` size tools. Additive; the framework crates are unchanged apart from the version. Plan: [v0.14.1 roadmap](docs/roadmap-v0.14.1.md); guide: [docs/cli.md](docs/cli.md).

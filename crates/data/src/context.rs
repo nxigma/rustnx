@@ -412,6 +412,28 @@ impl DbContext {
         Ok(rows)
     }
 
+    /// Runs a bound statement that returns rows, on the active transaction or the pool,
+    /// reporting it to command interceptors like [`Self::execute_bound`].
+    pub(crate) async fn fetch_command(
+        &self,
+        sql: &str,
+        values: SeaValues,
+        table: &str,
+        kind: CommandKind,
+    ) -> Result<Vec<crate::backend::DbRow>> {
+        let interceptors = self.interceptors();
+        let command = CommandEvent { sql, table, kind };
+        interceptor::before_command(&interceptors, &command).await?;
+        let rows = fetch_all_bound(&self.inner.pool, &self.inner.active_tx, sql, values).await?;
+        interceptor::after_command(&interceptors, &command, rows.len() as u64).await?;
+        Ok(rows)
+    }
+
+    /// Whether a transaction opened with [`Self::begin_transaction`] is active.
+    pub(crate) async fn in_transaction(&self) -> bool {
+        self.inner.active_tx.lock().await.is_some()
+    }
+
     /// Opens an explicit database transaction on this [`DbContext`] (EF Core-style).
     ///
     /// Returns [`DataError::Transaction`] if a transaction is already active; use

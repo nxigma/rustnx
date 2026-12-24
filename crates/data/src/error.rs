@@ -24,6 +24,14 @@ pub enum DataError {
 
     #[error("dependency injection error: {0}")]
     Di(#[from] DiError),
+
+    /// A feature the connected database does not support, such as `distinct_on` outside
+    /// PostgreSQL.
+    #[error("{feature} is not supported on {backend:?}")]
+    UnsupportedBackend {
+        backend: crate::backend::DbBackend,
+        feature: &'static str,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, DataError>;

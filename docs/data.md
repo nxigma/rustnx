@@ -221,6 +221,7 @@ let revenue: Vec<CustomerRevenue> = db
 
 - `try_order_by("column", Order::Asc)` takes a column name, for sort keys chosen at run time; unmapped names fail with `DataError::InvalidEntity`.
 - `filter(Order::STATUS.is_in(["paid", "shipped"]))` (LINQ `list.Contains(o.Status)`) and `not_in`; an empty list matches no rows (`not_in`: every row). Negate any predicate with `.not()` or `!`.
+- `distinct_on(Price::INSTRUMENT_ID)` (PostgreSQL `SELECT DISTINCT ON`) keeps the first row of each group of equal columns, chosen by the `ORDER BY`: `.distinct_on(Price::INSTRUMENT_ID).order_by_desc(Price::DAY)` returns the latest price per instrument. The distinct columns are put in front of the `ORDER BY` (ascending) unless they already lead it. SQLite and MySQL return `DataError::UnsupportedBackend`; `count`, `any`, and set-based writes refuse it.
 - Projections are never tracked.
 
 ## Relations
@@ -322,6 +323,24 @@ db.customers
 - **Concurrency tokens**: `UPDATE` and `DELETE` check `#[concurrency_token]` columns against the loaded value (or the value the detached entity carries). A changed or deleted row affects 0 rows and `save_changes` returns `DataError::ConcurrencyConflict`; nothing is saved. Change the token yourself when you edit (for example `order.version += 1`), or bump it with an interceptor.
 - **No tracking**: `.as_no_tracking()`, `find_no_tracking(id)`, or `options.query_tracking_behavior = QueryTrackingBehavior::NoTracking` (overridden per query with `.as_tracking()`).
 - **Upsert**: `db.orders.upsert(&order).await?` and `upsert_many(&[...])` run one `INSERT ... ON CONFLICT (key) DO UPDATE` (MySQL: `ON DUPLICATE KEY UPDATE`) immediately and return the affected row count.
+- **Upsert on a natural key**: `upsert_on` uses a unique index instead of the primary key as the conflict target and reports what happened:
+
+  ```rust
+  let outcome = db
+      .prices
+      .upsert_on((Price::INSTRUMENT_ID, Price::DAY))
+      .update((Price::CLOSE, Price::VOLUME)) // optional
+      .execute_many(&prices)
+      .await?;
+  println!("{} new, {} updated", outcome.inserted, outcome.updated);
+  ```
+
+  - Without `update`, every column outside the conflict target and the primary key is overwritten, so an existing row keeps its id.
+  - When the context has a model, the columns must be the primary key or a `has_unique_index`; otherwise the call fails with `DataError::InvalidEntity` before any statement runs.
+  - `updated` counts rows whose key already existed, including rows whose values did not change. Rows with a `NULL` in the conflict target never conflict and count as inserted.
+  - PostgreSQL reads the counts from `RETURNING (xmax = 0)`. SQLite and MySQL read the existing keys first, in the same transaction (`SELECT ... FOR UPDATE` on MySQL); a transaction is opened for the call when none is active.
+  - MySQL's `ON DUPLICATE KEY UPDATE` has no conflict target: a row that collides with another unique index is updated there, but counted as inserted.
+  - Large batches are split into statements of at most 30,000 parameters.
 - **Insert, ignoring duplicates**: `db.tags.insert_ignore(&tag).await?` and `insert_ignore_many(&[...])` skip rows that collide with an existing key or unique index (`ON CONFLICT DO NOTHING`; MySQL: `INSERT IGNORE`, which also downgrades other row errors to warnings) and return the number of rows inserted.
 - **Set-based writes** (EF `ExecuteUpdate` / `ExecuteDelete`): run one statement for every row the query's filters match, without loading entities, inside the active transaction if one is open:
 
