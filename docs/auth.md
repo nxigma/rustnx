@@ -44,7 +44,7 @@ app.map_get("/me", |FromUser(user): FromUser| async move {
 - Schemes are configured with a closure on their options, like ASP.NET Core's `AddJwtBearer(options => ...)`: `add_jwt_bearer(|o| ...)`, `add_api_key(|o| ...)`, `add_cookie_authentication(|o| ...)`, `add_openid_connect(|o| ...)`. Missing required settings (a JWT key source, an API key validator) or invalid values fail at `build()` with a message naming the setting.
 - `with_hs256_secret` requires at least 32 bytes (`MIN_HS256_SECRET_BYTES`); JWT validation checks `exp` and `nbf` by default and parses the `Authorization` scheme case-insensitively.
 - `with_signing_key(decoding_key, algorithm)` validates tokens signed with a supplied public/PEM key (for example `RS256` or `ES256`); `with_issuer` / `with_audience` narrow validation.
-- API keys: `add_api_key(|o| { o.with_validator(|key| async move { ... }).with_header("X-Api-Key"); })`. Compare secrets using `constant_time_eq` (or fixed-length cryptographic digests) rather than `==`.
+- API keys: `add_api_key(|o| { o.with_store::<DbKeys>().with_key_tag("rnx_live"); })` for database-backed keys, or `with_validator(...)` for a fixed check; see [API Keys](#api-keys).
 
 ## Authentication Lifecycle
 
@@ -133,6 +133,44 @@ o.with_authority(authority)
 ```
 
 `JwtTokenValidatedContext` exposes the principal, properties, and raw token; `JwtAuthenticationFailedContext::error` is a `JwtBearerError`; `JwtChallengeContext` exposes `error`, `error_description`, and `authentication_failure`.
+
+## API Keys
+
+For keys kept in a database, implement `ApiKeyStore` and let RustNX handle the key format, hashing, constant-time comparison, expiry, and caching:
+
+```rust
+use rustnx::auth::{ApiKey, ApiKeyStore, ApiKeyStoreFuture, StoredApiKey};
+
+struct DbKeys(Arc<AppDb>);
+
+impl ApiKeyStore for DbKeys {
+    fn find<'a>(&'a self, id: &'a str) -> ApiKeyStoreFuture<'a> {
+        Box::pin(async move {
+            let row = self.0.api_keys.query()
+                .filter(ApiKeyRow::ID.eq(id).and(ApiKeyRow::REVOKED_AT.is_null()))
+                .first_or_default().await.map_err(|e| e.to_string())?;
+            Ok(row.map(|row| StoredApiKey::new(row.hash, row.principal())))
+        })
+    }
+}
+
+builder.services().add_scoped(|ctx| Ok(DbKeys(ctx.get::<AppDb>()?)));
+builder.services().add_authentication().add_api_key(|o| {
+    o.with_store::<DbKeys>().with_key_tag("rnx_live");
+});
+
+// Issuing a key: show `key` once, store `id` and `hash`.
+let generated = ApiKey::generate("rnx_live");   // rnx_live_<12 hex id>_<256-bit secret>
+```
+
+- **Key format.** A key reads `<tag>_<id>_<secret>`. The store is asked for the id only. Keys with another tag, or without an id, fail without a lookup.
+- **Hashing.** Only the SHA-256 of the whole key is stored, compared in constant time. That is enough for random 256-bit secrets; a slow password hash is not needed.
+- **Expiry and revocation.** `StoredApiKey::expires_at` sets an expiry. A revoked key is one `find` returns `None` for.
+- **DI.** The store is resolved from the request's DI scope, so a scoped store gets the request's `DbContext` instead of building its own.
+- **Caching.** Lookups are cached for 60 seconds (`with_cache_ttl`; `Duration::ZERO` turns the cache off), unknown ids included, so guessed keys cannot flood the database. Resolve `ApiKeyCache` from DI and call `invalidate(id)` when revoking a key, so it stops working at once.
+- **Store errors** fail the request's authentication and are logged, and are not cached.
+
+Without a store, `with_validator(|key| async move { ... })` validates each key itself; compare secrets with `constant_time_eq`, never `==`. `with_service_validator(|key, services| async move { ... })` does the same with the request's service provider. Configure exactly one of the three. The default header is `X-Api-Key` (`with_header`). Only the default scheme runs in `use_authentication()`: when JWT is the default, accept API keys on a route through its policy with `.add_authentication_schemes(["Bearer", "ApiKey"])`.
 
 ## OpenID Connect
 

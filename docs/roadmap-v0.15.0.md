@@ -104,22 +104,21 @@ A `CustomColumnType` trait (`store_type`, encode, decode per backend; `ColumnTyp
 ### D6. Database-backed API keys
 
 ```rust
-#[async_trait]
-pub trait ApiKeyStore: Send + Sync {
-    /// Looks up a key by its public prefix; returns the stored hash and the principal.
-    async fn find(&self, prefix: &str) -> Result<Option<StoredApiKey>, ApiKeyError>;
+pub trait ApiKeyStore: Send + Sync + 'static {
+    /// Looks up a key by its public id; returns the stored hash and the principal.
+    fn find<'a>(&'a self, id: &'a str) -> ApiKeyStoreFuture<'a>;   // boxed future, no async-trait dependency
 }
 ```
 
-- **Key format:** `<prefix>_<secret>`, with a configurable prefix (`rnx_live_...`). Only the prefix is used for lookup.
+- **Key format:** `<tag>_<id>_<secret>`, with a configurable tag (`rnx_live`, `with_key_tag`) and a random public id. Only the id is used for lookup.
 - **Hashing:** the secret is compared as SHA-256 in constant time.
-  - `ApiKey::generate()` returns the key once, plus the prefix and hash to store.
+  - `ApiKey::generate(tag)` returns the key once, plus the id and hash to store.
   - Argon2 is not used, because API keys are high-entropy random strings.
-- **Caching:** a positive and negative cache with a TTL (default 60 s), keyed by prefix, and `invalidate(prefix)` for revocation.
+- **Caching:** a positive and negative cache with a TTL (default 60 s), keyed by scheme and id, in the `ApiKeyCache` DI singleton, with `invalidate(id)` for revocation.
 - **DI:** `with_store::<S>()` resolves the store from the request's DI scope during authentication. A store that uses `DbContext` therefore gets the request's scoped context and does not build its own.
-- **Validators with services:** `with_validator_ctx` gives a closure the `RequestContext`, so custom validators can resolve services too.
+- **Validators with services:** `with_service_validator(|key, services| ...)` gives a closure the request's service provider, so custom validators can resolve services too.
 - The existing `with_validator` stays.
-- Prerequisite check: the authentication middleware runs after the request scope is created (`app.rs` creates `RequestScope` per request). Phase 3 starts with a test that resolves a scoped service in a handler.
+- Verified: handlers are singletons, and `RequestContext::services()` is the request scope (`app.rs` creates `RequestScope` per request), so the store is resolved per request; a test checks that each request's lookup runs in its own scope.
 
 ### D7. Per-claim rate limit policies
 

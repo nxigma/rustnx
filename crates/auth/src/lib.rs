@@ -1,5 +1,6 @@
 pub mod antiforgery;
 pub mod api_key;
+pub mod api_key_store;
 pub mod claims;
 pub mod context;
 pub mod cookie;
@@ -14,7 +15,12 @@ pub mod scheme;
 pub mod ticket;
 
 pub use antiforgery::{AntiforgeryAuthExt, antiforgery_user_binding};
-pub use api_key::{API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, constant_time_eq};
+pub use api_key::{
+    API_KEY_SCHEME, ApiKeyHandler, ApiKeyOptions, DEFAULT_API_KEY_CACHE_TTL, constant_time_eq,
+};
+pub use api_key_store::{
+    ApiKey, ApiKeyCache, ApiKeyStore, ApiKeyStoreFuture, GeneratedApiKey, StoredApiKey,
+};
 pub use claims::{AuthContextExt, Claim, ClaimsPrincipal, FromUser};
 pub use context::AuthenticationContextExt;
 pub use cookie::{

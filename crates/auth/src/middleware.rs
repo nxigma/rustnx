@@ -225,8 +225,19 @@ impl<'a> AuthenticationBuilder<'a> {
     pub fn add_api_key(self, configure: impl FnOnce(&mut ApiKeyOptions)) -> Self {
         let mut options = ApiKeyOptions::default();
         configure(&mut options);
+        if options.uses_store() {
+            self.services
+                .add_singleton(|_| Ok(crate::api_key_store::ApiKeyCache::default()));
+        }
         self.add_scheme_factory(
-            move |_| ApiKeyHandler::new(options.clone()).map_err(DiError::Configuration),
+            move |ctx| {
+                let cache = if options.uses_store() {
+                    ctx.get::<crate::api_key_store::ApiKeyCache>()?
+                } else {
+                    std::sync::Arc::new(crate::api_key_store::ApiKeyCache::default())
+                };
+                ApiKeyHandler::with_cache(options.clone(), cache).map_err(DiError::Configuration)
+            },
             false,
         )
     }
