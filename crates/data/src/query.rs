@@ -94,6 +94,10 @@ impl<E: Entity> DbSet<E> {
             .await
     }
 
+    pub(crate) fn context_ref(&self) -> &DbContext {
+        &self.context
+    }
+
     /// Finds an entity by primary key and attaches it to the change tracker if found.
     pub async fn find(&self, key: E::Key) -> Result<Option<E>> {
         apply_key_filter(self.query(), &key)
