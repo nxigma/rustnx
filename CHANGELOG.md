@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`upsert_on` (`rustnx-data`)**: upserts with a natural key (a unique index) as the conflict target, `update(columns)` to choose what is overwritten, and `UpsertOutcome { inserted, updated }` from `execute` / `execute_many`. The target is checked against the model's primary key and unique indexes. Counts come from `RETURNING (xmax = 0)` on PostgreSQL, and from a key lookup in the same transaction on SQLite and MySQL.
 - **`distinct_on` (`rustnx-data`)**: `SELECT DISTINCT ON` for "first row per key" queries on PostgreSQL, with the distinct columns put in front of the `ORDER BY`.
-- `DataError::UnsupportedBackend { backend, feature }` for features a backend lacks (`distinct_on` on SQLite and MySQL).
+- **Raw SQL (`rustnx-data`)**: `DbContext::sql_query::<E>(sql)` maps rows to entities with the model's mapping, `sql_query_as::<T>` maps them to tuples and `#[derive(FromRow)]` types, and `sql_execute(sql)` runs a statement. All three have `bind` / `bind_value` / `bind_all` and run inside the active transaction. `DbSet::filter_sql(filter, first_param)` renders a typed filter to a `SqlFragment { sql, params }` for raw SQL.
+- `DbContext::postgres()`, `mysql()`, and `sqlite()` return the sqlx pool or `DataError::UnsupportedBackend`.
+- `DataError::UnsupportedBackend { backend, feature }` for features a backend lacks (`distinct_on` on SQLite and MySQL, a pool accessor for another driver), and `CommandKind::Sql` for `sql_execute`.
 
 ## [0.14.1] - 2026-12-23
 
