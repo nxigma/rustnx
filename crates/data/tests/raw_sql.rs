@@ -199,6 +199,7 @@ async fn one_filter_serves_the_fluent_api_and_raw_sql() {
     .await;
 }
 
+#[cfg(all(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[tokio::test]
 async fn typed_pool_access_reports_the_backend() {
     common::for_each_backend(|test_db| async move {

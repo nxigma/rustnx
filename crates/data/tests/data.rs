@@ -85,6 +85,7 @@ impl Migration for CreateOrdersTable {
     }
 }
 
+#[cfg(feature = "sqlite")]
 async fn setup_sqlite_pool() -> DbPool {
     let opts = {
         let mut options = DbContextOptions::default();
@@ -873,6 +874,7 @@ async fn nested_unit_of_work_failed_savepoint_rollback_poisons_outer_transaction
     .await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_rolls_back_partial_migration_atomically_and_allows_retry() {
     struct PartialMigration {
@@ -960,6 +962,7 @@ async fn migrator_rolls_back_partial_migration_atomically_and_allows_retry() {
     );
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_rollback_last_is_atomic_when_down_fails_midway() {
     struct FailingDownMigration;
@@ -1109,6 +1112,7 @@ async fn migrator_serializes_concurrent_replicas_with_lock() {
     .await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_returns_timeout_error_when_migration_lock_is_held() {
     use sqlx::Executor;
@@ -1372,6 +1376,7 @@ async fn migrator_rejects_duplicate_invalid_missing_and_out_of_order_migrations(
     .await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_from_dir_rejects_orphaned_down_sql() {
     let nanos = std::time::SystemTime::now()
@@ -1392,6 +1397,7 @@ async fn migrator_from_dir_rejects_orphaned_down_sql() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_status_detailed_and_plan_migrate_report_states_and_dry_run() {
     use rustnx_data::{MigrationState, SqlFileMigration};
@@ -1467,6 +1473,7 @@ async fn migrator_status_detailed_and_plan_migrate_report_states_and_dry_run() {
     assert_eq!(missing_status[1].state, MigrationState::Missing);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_supports_non_transactional_migration_for_vacuum() {
     let pool = setup_sqlite_pool().await;
@@ -1489,6 +1496,7 @@ async fn migrator_supports_non_transactional_migration_for_vacuum() {
     assert_eq!(migrator.applied_migrations().await.unwrap(), applied);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_enforces_statement_timeout_and_rolls_back_atomically() {
     use std::time::Duration;
@@ -1538,6 +1546,7 @@ async fn migrator_enforces_statement_timeout_and_rolls_back_atomically() {
     assert!(migrator.applied_migrations().await.unwrap().is_empty());
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_defers_sqlite_foreign_keys_when_enabled() {
     let seed_sql = "CREATE TABLE parents (id INTEGER PRIMARY KEY);
@@ -1679,6 +1688,7 @@ async fn save_changes_returns_concurrency_conflict_for_missing_update_or_delete_
     .await;
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn default_sqlite_memory_pool_shares_single_database_even_when_max_connections_exceeds_one() {
     // Default options (`sqlite::memory:`) clamp to 1 connection.
@@ -1729,6 +1739,7 @@ async fn default_sqlite_memory_pool_shares_single_database_even_when_max_connect
     assert_eq!(res_b.unwrap(), 1);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn database_health_check_hides_raw_error_by_default_and_allows_opt_in() {
     use rustnx_health_checks::{HealthCheck, HealthCheckContext, HealthStatus};

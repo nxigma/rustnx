@@ -1,3 +1,9 @@
+// Without a driver feature the crate only type-checks (nothing can connect), so the
+// driver-specific code paths are unused.
+#![cfg_attr(
+    not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+    allow(unused, unreachable_code, unreachable_patterns, dead_code)
+)]
 pub mod backend;
 pub mod column;
 pub mod context;

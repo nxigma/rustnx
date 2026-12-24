@@ -632,13 +632,21 @@ async fn docs_pool(test_db: &TestDb) -> DbPool {
 }
 
 async fn assigned(db: &DbContext) -> Vec<String> {
-    let mut columns: Vec<String> = sqlx::query_scalar("SELECT col FROM assigned")
-        .fetch_all(db.pool().as_sqlite().expect("sqlite pool"))
-        .await
-        .unwrap();
-    db.execute_raw("DELETE FROM assigned").await.unwrap();
-    columns.sort();
-    columns
+    #[cfg(not(feature = "sqlite"))]
+    {
+        let _ = db;
+        unreachable!("only called on SQLite")
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        let mut columns: Vec<String> = sqlx::query_scalar("SELECT col FROM assigned")
+            .fetch_all(db.pool().as_sqlite().expect("sqlite pool"))
+            .await
+            .unwrap();
+        db.execute_raw("DELETE FROM assigned").await.unwrap();
+        columns.sort();
+        columns
+    }
 }
 
 fn audited_docs(pool: &DbPool, now: i64) -> DocsDb {

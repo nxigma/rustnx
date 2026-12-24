@@ -12,9 +12,9 @@ categories.workspace = true
 
 [features]
 default = ["sqlite"]
-sqlite = ["sqlx/sqlite"]
-postgres = ["sqlx/postgres"]
-mysql = ["sqlx/mysql"]
+sqlite = ["sqlx/sqlite", "sea-query/backend-sqlite"]
+postgres = ["sqlx/postgres", "sea-query/backend-postgres"]
+mysql = ["sqlx/mysql", "sea-query/backend-mysql"]
 uuid = ["dep:uuid", "sqlx/uuid", "sea-query/with-uuid"]
 chrono = ["dep:chrono", "sqlx/chrono", "sea-query/with-chrono"]
 time = ["dep:time", "sqlx/time", "sea-query/with-time"]
@@ -23,7 +23,7 @@ json = ["sqlx/json", "sea-query/with-json"]
 
 [dependencies]
 futures-core = "0.3.32"
-sea-query = { version = "0.32", features = ["backend-sqlite", "backend-postgres", "backend-mysql", "thread-safe"] }
+sea-query = { version = "0.32", default-features = false, features = ["derive", "thread-safe"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
@@ -47,3 +47,7 @@ http = "1.6.0"
 http-body-util = "0.1.5"
 rustnx-web = { version = "0.14.1", path = "../web" }
 trybuild = "1.0"
+
+[[example]]
+name = "native_types"
+required-features = ["sqlite", "uuid", "chrono", "decimal", "json"]

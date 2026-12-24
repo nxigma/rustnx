@@ -67,6 +67,7 @@ struct StopsDb {
 struct Geometry(Vec<u8>);
 
 impl Geometry {
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     fn point(x: f64, y: f64) -> Self {
         let mut ewkb = vec![1u8]; // little endian
         ewkb.extend_from_slice(&0x2000_0001u32.to_le_bytes()); // Point with SRID

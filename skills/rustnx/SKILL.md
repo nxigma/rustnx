@@ -12,7 +12,7 @@ This skill is the entry point. Read the linked reference or example for the task
 ## Core Rules
 
 - Read the relevant reference before writing code. The repository `docs/` pages are the source of truth.
-- Enable only the facade features you need: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `resilience`, `telemetry`, `http`, or `full`.
+- Enable only the facade features you need: `web` (default), `auth`, `health-checks`, `openapi`, `openapi-scalar`, `rust-embed`, `include-dir`, `data`, `data-sqlite`, `data-postgres`, `data-mysql`, `resilience`, `telemetry`, `http`, or `full`. Pick exactly one `data-<driver>`; each builds only its sqlx driver and SQL dialect. `full` includes `data-sqlite`, so a PostgreSQL app lists its features instead of using `full`. Without HTTP, set `default-features = false`. Depending on `rustnx-data` directly, use `default-features = false, features = ["postgres"]` (its default is `sqlite`).
 - `map_*`, `api_*`, `map_endpoint(s)`, `map_openapi`, and health-check mappings return `Result`; propagate with `?`. `group` returns a `RouteGroup` directly.
 - Handlers take up to 8 typed extractors in any order. At most one `FromBody<T>` per handler.
 - `FromServices<T>` resolves `Arc<T>`; register the service first.

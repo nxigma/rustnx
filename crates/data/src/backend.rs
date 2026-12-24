@@ -6,10 +6,54 @@ use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
+#[cfg(feature = "mysql")]
+use sea_query::MysqlQueryBuilder;
+#[cfg(feature = "postgres")]
+use sea_query::PostgresQueryBuilder;
+#[cfg(feature = "sqlite")]
+use sea_query::SqliteQueryBuilder;
 use sea_query::{
-    DeleteStatement, InsertStatement, MysqlQueryBuilder, PostgresQueryBuilder, QueryBuilder,
-    SelectStatement, SqliteQueryBuilder, UpdateStatement, Value as SeaValue, Values as SeaValues,
+    DeleteStatement, InsertStatement, QueryBuilder, SelectStatement, UpdateStatement,
+    Value as SeaValue, Values as SeaValues,
 };
+
+/// Runs `$body` with `$builder` bound to the sea-query builder of `$backend`. sea-query's
+/// builders follow the driver features, so rendering SQL for a backend whose feature is off
+/// panics (it is only reachable by asking for that backend explicitly).
+macro_rules! with_builder {
+    ($backend:expr, |$builder:ident| $body:expr) => {
+        match $backend {
+            #[cfg(feature = "sqlite")]
+            DbBackend::Sqlite => {
+                let $builder = SqliteQueryBuilder;
+                $body
+            }
+            #[cfg(feature = "postgres")]
+            DbBackend::Postgres => {
+                let $builder = PostgresQueryBuilder;
+                $body
+            }
+            #[cfg(feature = "mysql")]
+            DbBackend::Mysql => {
+                let $builder = MysqlQueryBuilder;
+                $body
+            }
+            #[allow(unreachable_patterns)]
+            other => backend_disabled(other),
+        }
+    };
+}
+
+#[cold]
+#[track_caller]
+#[allow(dead_code)]
+fn backend_disabled(backend: DbBackend) -> ! {
+    panic!(
+        "rendering {} SQL needs the rustnx-data `{}` feature",
+        backend.as_str(),
+        backend.as_str()
+    )
+}
 use serde::Deserialize;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 use sqlx::Executor;
@@ -66,51 +110,27 @@ impl DbBackend {
     }
 
     pub(crate) fn build_select(self, stmt: &SelectStatement) -> (String, SeaValues) {
-        match self {
-            Self::Sqlite => stmt.build(SqliteQueryBuilder),
-            Self::Postgres => stmt.build(PostgresQueryBuilder),
-            Self::Mysql => stmt.build(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.build(builder))
     }
 
     pub(crate) fn build_insert(self, stmt: &InsertStatement) -> (String, SeaValues) {
-        match self {
-            Self::Sqlite => stmt.build(SqliteQueryBuilder),
-            Self::Postgres => stmt.build(PostgresQueryBuilder),
-            Self::Mysql => stmt.build(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.build(builder))
     }
 
     pub(crate) fn build_update(self, stmt: &UpdateStatement) -> (String, SeaValues) {
-        match self {
-            Self::Sqlite => stmt.build(SqliteQueryBuilder),
-            Self::Postgres => stmt.build(PostgresQueryBuilder),
-            Self::Mysql => stmt.build(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.build(builder))
     }
 
     pub(crate) fn build_delete(self, stmt: &DeleteStatement) -> (String, SeaValues) {
-        match self {
-            Self::Sqlite => stmt.build(SqliteQueryBuilder),
-            Self::Postgres => stmt.build(PostgresQueryBuilder),
-            Self::Mysql => stmt.build(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.build(builder))
     }
 
     pub(crate) fn build_table_create(self, stmt: &sea_query::TableCreateStatement) -> String {
-        match self {
-            Self::Sqlite => stmt.to_string(SqliteQueryBuilder),
-            Self::Postgres => stmt.to_string(PostgresQueryBuilder),
-            Self::Mysql => stmt.to_string(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.to_string(builder))
     }
 
     pub(crate) fn build_table_drop(self, stmt: &sea_query::TableDropStatement) -> String {
-        match self {
-            Self::Sqlite => stmt.to_string(SqliteQueryBuilder),
-            Self::Postgres => stmt.to_string(PostgresQueryBuilder),
-            Self::Mysql => stmt.to_string(MysqlQueryBuilder),
-        }
+        with_builder!(self, |builder| stmt.to_string(builder))
     }
 }
 
@@ -174,6 +194,7 @@ pub enum SqliteSynchronous {
 }
 
 impl SqliteJournalMode {
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     fn as_sql(self) -> &'static str {
         match self {
             Self::Delete => "DELETE",
@@ -187,6 +208,7 @@ impl SqliteJournalMode {
 }
 
 impl SqliteSynchronous {
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     fn as_sql(self) -> &'static str {
         match self {
             Self::Off => "OFF",
@@ -200,6 +222,7 @@ impl SqliteSynchronous {
 impl SqliteOptions {
     /// The `PRAGMA` statements to run on a new connection, busy timeout first
     /// so a journal mode change waits for locks instead of failing.
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     fn pragmas(&self) -> Vec<String> {
         let mut pragmas = Vec::new();
         if let Some(ms) = self.busy_timeout_ms {
@@ -1631,9 +1654,14 @@ pub(crate) fn bind_query<'q, DB: BindNative<'q>>(
 
 pub fn dialect_builder(backend: DbBackend) -> &'static dyn QueryBuilder {
     match backend {
+        #[cfg(feature = "sqlite")]
         DbBackend::Sqlite => &SqliteQueryBuilder,
+        #[cfg(feature = "postgres")]
         DbBackend::Postgres => &PostgresQueryBuilder,
+        #[cfg(feature = "mysql")]
         DbBackend::Mysql => &MysqlQueryBuilder,
+        #[allow(unreachable_patterns)]
+        other => backend_disabled(other),
     }
 }
 
