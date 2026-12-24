@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fmt::Write as _;

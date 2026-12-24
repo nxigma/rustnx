@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod antiforgery;
 pub mod api_key;
 pub mod api_key_store;

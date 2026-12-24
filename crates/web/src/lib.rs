@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod antiforgery;
 pub mod app;
 pub mod assets;

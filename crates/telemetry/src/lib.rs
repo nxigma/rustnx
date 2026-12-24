@@ -1,9 +1,4 @@
-//! Enterprise observability, W3C trace propagation, Prometheus metrics, and
-//! live SSE span waterfall streaming for RustNX.
-//!
-//! Integrates with [`tracing`] and [`tracing_subscriber`] so any
-//! `tracing::info_span!` or `#[tracing::instrument]` in handlers, data access,
-//! or background services automatically flows into the live telemetry stream.
+#![doc = include_str!("../README.md")]
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};

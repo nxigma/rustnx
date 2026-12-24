@@ -1,7 +1,4 @@
-//! Unified facade crate re-exporting RustNX runtime modules and extension traits.
-//!
-//! Enable only the features your application needs (for example `web`, `auth`, `health-checks`,
-//! `data-postgres`, `data-sqlite`, `data-mysql`, or `full`).
+#![doc = include_str!("../README.md")]
 
 pub use rustnx_hosting as hosting;
 
