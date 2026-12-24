@@ -138,7 +138,8 @@ The plan and the caller are separate typed parts of the partition, so nothing is
 
 - sea-query backends follow the driver features (`sqlite` → `backend-sqlite`, ...) instead of always compiling all three.
 - The docs recommend `rustnx = { version = "0.15", default-features = false, features = [...] }` and list each feature's dependency cost.
-- `rustnx-data`'s default stays `sqlite` (changing it would be breaking), but `rustnx`'s `data-postgres` disables it.
+- `rustnx-data`'s default stays `sqlite` (changing it would be breaking). `rustnx` already depends on it with `default-features = false`, so `data-postgres` builds no SQLite.
+- Measured: sea-query with one dialect compiles in about 1.5 s instead of 2.3 s, and its debug rlib shrinks from 12.3 MB to 8.9 MB. Most of a data build is still sqlx and its driver.
 
 ## Milestones
 

@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 
 use common::TestDb;
-use rustnx_data::{DataError, DbBackend, DbContext, Entity, EntityState, Row};
+use rustnx_data::{DataError, DbBackend, DbContext, Entity, EntityState};
 
 #[derive(Debug, Clone, PartialEq, Entity)]
 #[entity(table = "products")]
@@ -57,15 +57,25 @@ async fn context(test_db: Arc<TestDb>) -> DbContext {
 }
 
 async fn assigned_columns(db: &DbContext) -> Vec<String> {
-    let rows = sqlx::query("SELECT col FROM assigned ORDER BY rowid")
-        .fetch_all(db.pool().as_sqlite().expect("sqlite pool"))
-        .await
-        .unwrap();
-    db.execute_raw("DELETE FROM assigned").await.unwrap();
-    // Trigger firing order is not meaningful; compare sorted.
-    let mut columns: Vec<String> = rows.iter().map(|row| row.get::<String, _>(0)).collect();
-    columns.sort();
-    columns
+    #[cfg(not(feature = "sqlite"))]
+    {
+        let _ = db;
+        unreachable!("only called on SQLite")
+    }
+    #[cfg(feature = "sqlite")]
+    {
+        use rustnx_data::Row;
+
+        let rows = sqlx::query("SELECT col FROM assigned ORDER BY rowid")
+            .fetch_all(db.pool().as_sqlite().expect("sqlite pool"))
+            .await
+            .unwrap();
+        db.execute_raw("DELETE FROM assigned").await.unwrap();
+        // Trigger firing order is not meaningful; compare sorted.
+        let mut columns: Vec<String> = rows.iter().map(|row| row.get::<String, _>(0)).collect();
+        columns.sort();
+        columns
+    }
 }
 
 async fn load(db: &DbContext, id: i64) -> Product {

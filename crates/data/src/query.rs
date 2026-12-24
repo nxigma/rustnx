@@ -1567,7 +1567,8 @@ impl<T> Stream for ValidatedStream<T> {
     }
 }
 
-#[cfg(test)]
+// These tests render SQL for every backend, so they need all three.
+#[cfg(all(test, feature = "sqlite", feature = "postgres", feature = "mysql"))]
 mod tests {
     use crate::backend::DbRow;
 
