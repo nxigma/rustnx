@@ -134,6 +134,36 @@ impl<E: Entity> DbSet<E> {
             .await
     }
 
+    /// Starts an upsert whose conflict target is `columns` (a natural key) instead of the
+    /// primary key, reporting how many rows were inserted and how many already existed:
+    ///
+    /// ```ignore
+    /// let outcome = db.prices()
+    ///     .upsert_on((Price::INSTRUMENT_ID, Price::DAY))
+    ///     .update((Price::CLOSE, Price::VOLUME)) // optional; default: every column outside
+    ///                                            // the conflict target and the primary key
+    ///     .execute(&price)
+    ///     .await?;
+    /// println!("{} new, {} updated", outcome.inserted, outcome.updated);
+    /// ```
+    ///
+    /// When the context has a model that contains `E`, `columns` must be its primary key or
+    /// one of its unique indexes (`has_unique_index`); anything else fails with
+    /// [`DataError::InvalidEntity`] before a statement runs.
+    ///
+    /// The counts come from `RETURNING (xmax = 0)` on PostgreSQL. SQLite and MySQL cannot
+    /// report them from the statement itself, so the existing keys are read first in the same
+    /// transaction (`FOR UPDATE` on MySQL); a transaction is opened for the call when none is
+    /// active. MySQL has no conflict target: `ON DUPLICATE KEY UPDATE` reacts to any unique
+    /// key, so a row matching another unique index is updated but counted as inserted.
+    pub fn upsert_on<C: crate::model_builder::ColumnList<E>>(&self, columns: C) -> UpsertOn<'_, E> {
+        UpsertOn {
+            set: self,
+            conflict: columns.column_names(),
+            update: None,
+        }
+    }
+
     /// Inserts `entity` unless it collides with an existing row's key or unique index
     /// (`ON CONFLICT DO NOTHING` on SQLite and PostgreSQL, `INSERT IGNORE` on MySQL).
     /// Returns the number of rows inserted.
@@ -213,15 +243,25 @@ fn upsert_statement<E: Entity>(
     backend: crate::backend::DbBackend,
 ) -> Result<sea_query::InsertStatement> {
     let key_columns = E::key_columns();
-    let update_columns: Vec<_> = E::columns()
+    let update_columns: Vec<&'static str> = E::columns()
         .iter()
+        .copied()
         .filter(|column| !key_columns.contains(column))
-        .map(|column| col(column))
         .collect();
-    let mut on_conflict = OnConflict::columns(key_columns.iter().map(|column| col(column)));
+    upsert_statement_on(entities, backend, &key_columns, &update_columns)
+}
+
+fn upsert_statement_on<E: Entity>(
+    entities: &[E],
+    backend: crate::backend::DbBackend,
+    conflict_columns: &[&'static str],
+    update_columns: &[&'static str],
+) -> Result<sea_query::InsertStatement> {
+    let update_columns: Vec<_> = update_columns.iter().map(|column| col(column)).collect();
+    let mut on_conflict = OnConflict::columns(conflict_columns.iter().map(|column| col(column)));
     if update_columns.is_empty() {
         if backend == crate::backend::DbBackend::Mysql {
-            if let Some(first_key) = key_columns.first() {
+            if let Some(first_key) = conflict_columns.first() {
                 // MySQL rejects `ON DUPLICATE KEY IGNORE` from sea-query's `do_nothing()`.
                 // Updating the key to its own value is a no-op that preserves existing rows.
                 on_conflict.update_columns([col(first_key)]);
@@ -242,6 +282,239 @@ fn upsert_statement<E: Entity>(
     }
     stmt.on_conflict(on_conflict);
     Ok(stmt)
+}
+
+/// How many rows an [`UpsertOn`] inserted and how many already existed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UpsertOutcome {
+    /// Rows that did not exist and were inserted.
+    pub inserted: u64,
+    /// Rows whose conflict target matched an existing row, which was updated (or left as it
+    /// was when there is nothing to update).
+    pub updated: u64,
+}
+
+impl UpsertOutcome {
+    /// `inserted + updated`: the number of entities passed in.
+    pub fn total(&self) -> u64 {
+        self.inserted + self.updated
+    }
+}
+
+/// An upsert on a natural key, started with [`DbSet::upsert_on`].
+#[must_use = "an upsert does nothing until `execute` or `execute_many` is awaited"]
+pub struct UpsertOn<'a, E: Entity> {
+    set: &'a DbSet<E>,
+    conflict: Vec<&'static str>,
+    update: Option<Vec<&'static str>>,
+}
+
+/// Rows per statement, so a large batch stays below the backends' parameter limits.
+const UPSERT_CHUNK_PARAMETERS: usize = 30_000;
+
+impl<'a, E: Entity> UpsertOn<'a, E> {
+    /// Columns to overwrite when the row exists. Default: every column outside the conflict
+    /// target and the primary key. An empty tuple is not accepted; to keep existing rows
+    /// unchanged, use [`DbSet::insert_ignore`].
+    pub fn update<C: crate::model_builder::ColumnList<E>>(mut self, columns: C) -> Self {
+        self.update = Some(columns.column_names());
+        self
+    }
+
+    /// Upserts one entity.
+    pub async fn execute(self, entity: &E) -> Result<UpsertOutcome> {
+        self.execute_many(std::slice::from_ref(entity)).await
+    }
+
+    /// Upserts several entities, in statements of at most a few thousand rows.
+    pub async fn execute_many(self, entities: &[E]) -> Result<UpsertOutcome> {
+        let update = self.validate()?;
+        if entities.is_empty() {
+            return Ok(UpsertOutcome::default());
+        }
+        let context = &self.set.context;
+        let backend = context.inner.pool.backend();
+        let chunk = (UPSERT_CHUNK_PARAMETERS / E::columns().len().max(1)).max(1);
+        let mut outcome = UpsertOutcome::default();
+
+        if backend == crate::backend::DbBackend::Postgres {
+            for entities in entities.chunks(chunk) {
+                let stmt = upsert_statement_on(entities, backend, &self.conflict, &update)?;
+                let (sql, values) = backend.build_insert(&stmt);
+                let sql = format!("{sql} RETURNING (xmax = 0)");
+                let rows = context
+                    .fetch_command(&sql, values, E::TABLE_NAME, CommandKind::Upsert)
+                    .await?;
+                let mut inserted = 0;
+                for row in &rows {
+                    if row.get_at::<bool>(0)? {
+                        inserted += 1;
+                    }
+                }
+                outcome.inserted += inserted;
+                outcome.updated += entities.len() as u64 - inserted;
+            }
+            return Ok(outcome);
+        }
+
+        // SQLite and MySQL: read the existing keys, then upsert, in one transaction.
+        let transaction = if context.in_transaction().await {
+            None
+        } else {
+            Some(context.begin_transaction().await?)
+        };
+        for entities in entities.chunks(chunk) {
+            let inserted = self.count_new_keys(entities, backend).await?;
+            let stmt = upsert_statement_on(entities, backend, &self.conflict, &update)?;
+            let (sql, values) = backend.build_insert(&stmt);
+            context
+                .execute_bound(&sql, values, E::TABLE_NAME, CommandKind::Upsert)
+                .await?;
+            outcome.inserted += inserted;
+            outcome.updated += entities.len() as u64 - inserted;
+        }
+        if let Some(transaction) = transaction {
+            transaction.commit().await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Checks the conflict target and returns the columns to update.
+    fn validate(&self) -> Result<Vec<&'static str>> {
+        let invalid = |message: String| DataError::InvalidEntity(message);
+        let table = E::TABLE_NAME;
+        if self.conflict.is_empty() {
+            return Err(invalid(format!(
+                "upsert_on on '{table}' needs at least one column"
+            )));
+        }
+        let columns = E::columns();
+        let mut sorted = self.conflict.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != self.conflict.len() {
+            return Err(invalid(format!(
+                "upsert_on on '{table}' lists a column twice: {:?}",
+                self.conflict
+            )));
+        }
+        let key = E::key_columns();
+        let same_set = |other: &[&'static str]| {
+            let mut other = other.to_vec();
+            other.sort_unstable();
+            other == sorted
+        };
+        if let Some(metadata) = self
+            .set
+            .context
+            .model()
+            .and_then(|model| model.entity(table))
+        {
+            let unique = same_set(&key)
+                || metadata
+                    .indexes
+                    .iter()
+                    .any(|index| index.unique && same_set(&index.columns));
+            if !unique {
+                return Err(invalid(format!(
+                    "upsert_on on '{table}': {:?} is neither the primary key nor a unique index; \
+                     declare it with has_unique_index",
+                    self.conflict
+                )));
+            }
+        }
+        let update = match &self.update {
+            Some(update) => {
+                if update.is_empty() {
+                    return Err(invalid(format!(
+                        "upsert_on on '{table}': update() needs at least one column; use insert_ignore to keep existing rows"
+                    )));
+                }
+                if let Some(column) = update.iter().find(|column| self.conflict.contains(column)) {
+                    return Err(invalid(format!(
+                        "upsert_on on '{table}': column '{column}' is in the conflict target and cannot be updated"
+                    )));
+                }
+                update.clone()
+            }
+            None => columns
+                .iter()
+                .copied()
+                .filter(|column| !self.conflict.contains(column) && !key.contains(column))
+                .collect(),
+        };
+        Ok(update)
+    }
+
+    /// Rows of `entities` whose conflict key is not in the table yet. Keys with a NULL never
+    /// conflict, so those rows are always new.
+    async fn count_new_keys(
+        &self,
+        entities: &[E],
+        backend: crate::backend::DbBackend,
+    ) -> Result<u64> {
+        let positions: Vec<usize> = self
+            .conflict
+            .iter()
+            .map(|column| {
+                E::columns()
+                    .iter()
+                    .position(|candidate| candidate == column)
+                    .ok_or_else(|| {
+                        DataError::InvalidEntity(format!(
+                            "upsert_on: '{column}' is not a column of '{}'",
+                            E::TABLE_NAME
+                        ))
+                    })
+            })
+            .collect::<Result<_>>()?;
+        let mut null_keys = 0u64;
+        let mut keys: Vec<Vec<sea_query::Value>> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for entity in entities {
+            let values = entity.to_values();
+            let key: Vec<sea_query::Value> = positions
+                .iter()
+                .map(|index| values[*index].clone())
+                .collect();
+            if key.iter().any(is_null_value) {
+                null_keys += 1;
+            } else if seen.insert(format!("{key:?}")) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            return Ok(null_keys);
+        }
+        let mut any = sea_query::Cond::any();
+        for key in &keys {
+            let mut all = sea_query::Cond::all();
+            for (column, value) in self.conflict.iter().zip(key) {
+                all = all.add(Expr::col(col(column)).eq(value.clone()));
+            }
+            any = any.add(all);
+        }
+        let mut select = Query::select();
+        select
+            .columns(self.conflict.iter().map(|column| col(column)))
+            .from(col(E::TABLE_NAME))
+            .cond_where(any);
+        if backend == crate::backend::DbBackend::Mysql {
+            // Locks the existing rows and the gaps of missing keys until the upsert ran.
+            select.lock(LockType::Update);
+        }
+        let (sql, values) = backend.build_select(&select);
+        let context = &self.set.context;
+        let existing = fetch_all_bound(&context.inner.pool, &context.inner.active_tx, &sql, values)
+            .await?
+            .len() as u64;
+        Ok(keys.len() as u64 - existing.min(keys.len() as u64) + null_keys)
+    }
+}
+
+fn is_null_value(value: &sea_query::Value) -> bool {
+    *value == value.as_null()
 }
 
 fn insert_ignore_sql<E: Entity>(
@@ -384,6 +657,8 @@ struct Clauses {
     filters: Vec<ExprNode>,
     havings: Vec<ExprNode>,
     orders: Vec<(ExprNode, Order)>,
+    /// `DISTINCT ON` columns (PostgreSQL).
+    distinct_on: Vec<&'static str>,
 }
 
 fn push_order<E: Entity>(
@@ -590,6 +865,38 @@ impl<E: Entity> DbQuery<E> {
     pub fn take(mut self, limit: u64) -> Self {
         self.unsupported_for_bulk.get_or_insert("take");
         self.select.limit(limit);
+        self
+    }
+
+    /// Keeps the first row of each group of rows with equal `columns` (PostgreSQL
+    /// `SELECT DISTINCT ON`), for "latest row per key" queries:
+    ///
+    /// ```ignore
+    /// // The latest price of every instrument.
+    /// let latest = db.prices.query()
+    ///     .distinct_on(Price::INSTRUMENT_ID)
+    ///     .order_by_desc(Price::DAY)
+    ///     .to_list()
+    ///     .await?;
+    /// ```
+    ///
+    /// The `ORDER BY` then picks the first row of each group. PostgreSQL requires it to
+    /// start with the `DISTINCT ON` columns, so those not already leading it are added in
+    /// front, ascending. Other backends fail with [`DataError::UnsupportedBackend`]; write
+    /// the query with a window function in raw SQL there. Cannot be combined with `count`,
+    /// `any`, or set-based updates and deletes.
+    pub fn distinct_on<C: crate::model_builder::ColumnList<E>>(mut self, columns: C) -> Self {
+        self.unsupported_for_bulk.get_or_insert("distinct_on");
+        for name in columns.column_names() {
+            if !E::columns().contains(&name) {
+                self.validation_error.get_or_insert(format!(
+                    "distinct_on: column '{name}' is not mapped on entity table '{}'",
+                    E::TABLE_NAME
+                ));
+            } else if !self.clauses.distinct_on.contains(&name) {
+                self.clauses.distinct_on.push(name);
+            }
+        }
         self
     }
 
@@ -1160,10 +1467,47 @@ fn build_select<E: Entity>(
     for having in &clauses.havings {
         select.and_having(having.resolve(&scope)?);
     }
+    let mut resolved_orders = Vec::new();
     if orders {
         for (node, order) in &clauses.orders {
-            select.order_by_expr(node.resolve(&scope)?, order.clone());
+            resolved_orders.push((node.resolve(&scope)?, order.clone()));
         }
+    }
+    if !clauses.distinct_on.is_empty() {
+        let backend = context.inner.pool.backend();
+        if backend != crate::backend::DbBackend::Postgres {
+            return Err(DataError::UnsupportedBackend {
+                backend,
+                feature: "distinct_on",
+            });
+        }
+        if !orders {
+            return Err(DataError::InvalidEntity(
+                "distinct_on() cannot be combined with count() or any(); load the rows with to_list()"
+                    .to_string(),
+            ));
+        }
+        let distinct: Vec<SimpleExpr> = clauses
+            .distinct_on
+            .iter()
+            .map(|name| SimpleExpr::from(Expr::col(col(name))))
+            .collect();
+        // Distinct columns already leading the ORDER BY keep their direction; the rest go
+        // in front, ascending.
+        let leading = resolved_orders
+            .iter()
+            .take_while(|(expr, _)| distinct.contains(expr))
+            .count();
+        let missing: Vec<(SimpleExpr, Order)> = distinct
+            .iter()
+            .filter(|expr| !resolved_orders[..leading].iter().any(|(e, _)| e == *expr))
+            .map(|expr| (expr.clone(), Order::Asc))
+            .collect();
+        resolved_orders.splice(0..0, missing);
+        select.distinct_on(clauses.distinct_on.iter().map(|name| col(name)));
+    }
+    for (expr, order) in resolved_orders {
+        select.order_by_expr(expr, order);
     }
     Ok(select)
 }

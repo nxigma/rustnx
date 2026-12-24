@@ -52,20 +52,20 @@ These come first because each one currently pushes users out of RustNX into raw 
 ### D1. `upsert_on` and `UpsertOutcome`
 
 ```rust
-let outcome = db.prices()
-    .upsert_on(&[Price::INSTRUMENT_ID, Price::DAY], &price)
-    .update(&[Price::CLOSE, Price::VOLUME])   // optional: default updates every non-key column
-    .execute()
+let outcome = db.prices
+    .upsert_on((Price::INSTRUMENT_ID, Price::DAY))
+    .update((Price::CLOSE, Price::VOLUME))   // optional: default updates every column outside the target and the primary key
+    .execute(&price)                         // or execute_many(&prices)
     .await?;
 outcome.inserted;  // u64
 outcome.updated;   // u64
 ```
 
-- The conflict target is a list of columns that must match a primary key or a unique index in the model. Columns without one fail at build with the entity and columns named, because PostgreSQL and SQLite reject such a statement at run time.
-- `upsert_on_many` takes a slice and is chunked like `insert_many`.
+- The conflict target is a tuple of columns that must match the primary key or a unique index in the context's model. Columns without one fail with the entity and columns named before any statement runs, because PostgreSQL and SQLite would reject the statement anyway. Without a model, the database checks it.
+- `execute_many` takes a slice and is split into statements of at most 30,000 parameters.
 - Counting per backend:
   - **PostgreSQL:** `RETURNING (xmax = 0)` and counting the true values.
-  - **MySQL:** `ON DUPLICATE KEY UPDATE` affected rows (1 per insert, 2 per update, 0 for an unchanged row, counted as updated). MySQL has no conflict target, so any unique key can match; the docs say so.
+  - **MySQL:** the affected-row count cannot be used, because sqlx connects with `CLIENT_FOUND_ROWS` (an unchanged row reports 1, like an insert). The existing keys are read first with `SELECT ... FOR UPDATE` in the same transaction, which also locks the gaps of missing keys. MySQL has no conflict target, so any unique key can match; the docs say so.
   - **SQLite:** `RETURNING` cannot tell the two cases apart. The split is computed with a key lookup in the same transaction (`SELECT` of the conflicting keys, then the upsert). This costs one extra query, and the docs mark it as such.
 - The existing `upsert` / `upsert_many` keep their primary-key behavior and `u64` result.
 
@@ -99,7 +99,7 @@ Navigation filters (correlated subqueries) are rendered too. Table aliases are e
 
 ### D5. Custom column types
 
-A `ColumnType` trait (`store_type`, encode, decode per backend) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails at build. The docs include a complete PostGIS `Geometry` example, using WKB over `bytea`/`geometry` with `ST_AsBinary` / `ST_GeomFromWKB`. Geometry entities can then be full entities instead of read models.
+A `CustomColumnType` trait (`store_type`, encode, decode per backend; `ColumnType` is already the store-type enum) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails at build. The docs include a complete PostGIS `Geometry` example, using WKB over `bytea`/`geometry` with `ST_AsBinary` / `ST_GeomFromWKB`. Geometry entities can then be full entities instead of read models.
 
 ### D6. Database-backed API keys
 

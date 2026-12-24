@@ -413,3 +413,183 @@ async fn detached_entities_check_the_token_they_carry() {
     })
     .await;
 }
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "prices")]
+struct Price {
+    #[key]
+    id: i64,
+    instrument: String,
+    day: i64,
+    close: i64,
+    venue: Option<String>,
+}
+
+fn price(id: i64, instrument: &str, day: i64, close: i64) -> Price {
+    Price {
+        id,
+        instrument: instrument.to_string(),
+        day,
+        close,
+        venue: None,
+    }
+}
+
+async fn prices_context(test_db: Arc<TestDb>) -> DbContext {
+    let db = test_db.context().await;
+    for sql in [
+        "CREATE TABLE prices (id BIGINT PRIMARY KEY, instrument VARCHAR(64) NOT NULL, day BIGINT NOT NULL, close BIGINT NOT NULL, venue VARCHAR(64))",
+        "CREATE UNIQUE INDEX prices_instrument_day ON prices (instrument, day)",
+        "CREATE UNIQUE INDEX prices_venue_day ON prices (venue, day)",
+    ] {
+        db.execute_raw(sql).await.unwrap();
+    }
+    let mut model = rustnx_data::ModelBuilder::new();
+    model.add_entity_with::<Price>(|price| {
+        price.has_unique_index((Price::INSTRUMENT, Price::DAY));
+        price.has_unique_index((Price::VENUE, Price::DAY));
+    });
+    db.with_model(Arc::new(model.build().unwrap()))
+}
+
+async fn all_prices(db: &DbContext) -> Vec<Price> {
+    db.set::<Price>()
+        .as_no_tracking()
+        .order_by(Price::ID)
+        .to_list()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn upsert_on_a_natural_key_reports_inserted_and_updated() {
+    common::for_each_backend(|test_db| async move {
+        let db = prices_context(test_db).await;
+        let prices = db.set::<Price>();
+
+        let first = prices
+            .upsert_on((Price::INSTRUMENT, Price::DAY))
+            .execute_many(&[price(1, "BTC", 1, 100), price(2, "ETH", 1, 10)])
+            .await
+            .unwrap();
+        assert_eq!((first.inserted, first.updated), (2, 0));
+
+        // A new id for an existing natural key updates the row and keeps its id.
+        let second = prices
+            .upsert_on((Price::INSTRUMENT, Price::DAY))
+            .execute_many(&[
+                price(10, "BTC", 1, 105),
+                price(11, "ETH", 1, 10), // unchanged values still count as updated
+                price(12, "BTC", 2, 110),
+            ])
+            .await
+            .unwrap();
+        assert_eq!((second.inserted, second.updated), (1, 2));
+        assert_eq!(second.total(), 3);
+        assert_eq!(
+            all_prices(&db).await,
+            [
+                price(1, "BTC", 1, 105),
+                price(2, "ETH", 1, 10),
+                price(12, "BTC", 2, 110)
+            ]
+        );
+
+        // Only the listed columns change.
+        let mut changed = price(20, "BTC", 2, 999);
+        changed.venue = Some("x".to_string());
+        let third = prices
+            .upsert_on((Price::INSTRUMENT, Price::DAY))
+            .update(Price::VENUE)
+            .execute(&changed)
+            .await
+            .unwrap();
+        assert_eq!((third.inserted, third.updated), (0, 1));
+        let row = all_prices(&db).await.pop().unwrap();
+        assert_eq!((row.close, row.venue.as_deref()), (110, Some("x")));
+
+        // NULL never conflicts: rows with a NULL venue are always new.
+        let nulls = prices
+            .upsert_on((Price::VENUE, Price::DAY))
+            .execute_many(&[price(30, "SOL", 5, 1), price(31, "ADA", 5, 2)])
+            .await
+            .unwrap();
+        assert_eq!((nulls.inserted, nulls.updated), (2, 0));
+        assert_eq!(
+            prices
+                .upsert_on((Price::INSTRUMENT, Price::DAY))
+                .execute_many(&[])
+                .await
+                .unwrap(),
+            rustnx_data::UpsertOutcome::default()
+        );
+        assert_eq!(db.tracked_count(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn upsert_on_rejects_targets_that_are_not_unique() {
+    common::for_each_backend(|test_db| async move {
+        let db = prices_context(test_db).await;
+        let prices = db.set::<Price>();
+        for (result, expected) in [
+            (
+                prices
+                    .upsert_on(Price::INSTRUMENT)
+                    .execute(&price(1, "BTC", 1, 1))
+                    .await,
+                "neither the primary key nor a unique index",
+            ),
+            (
+                prices
+                    .upsert_on((Price::INSTRUMENT, Price::DAY))
+                    .update(Price::DAY)
+                    .execute(&price(1, "BTC", 1, 1))
+                    .await,
+                "is in the conflict target",
+            ),
+        ] {
+            match result {
+                Err(DataError::InvalidEntity(message)) => {
+                    assert!(message.contains(expected), "{message}")
+                }
+                other => panic!("expected InvalidEntity({expected}), got {other:?}"),
+            }
+        }
+        assert!(all_prices(&db).await.is_empty(), "nothing ran");
+
+        // The primary key is always a valid target, and the columns may be in any order.
+        let outcome = prices
+            .upsert_on((Price::DAY, Price::INSTRUMENT))
+            .execute(&price(1, "BTC", 1, 1))
+            .await
+            .unwrap();
+        assert_eq!(outcome.inserted, 1);
+        let outcome = prices
+            .upsert_on(Price::ID)
+            .execute(&price(1, "BTC", 1, 2))
+            .await
+            .unwrap();
+        assert_eq!(outcome.updated, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn upsert_on_joins_the_active_transaction() {
+    common::for_each_backend(|test_db| async move {
+        let db = prices_context(test_db).await;
+        let tx = db.begin_transaction().await.unwrap();
+        let outcome = db
+            .set::<Price>()
+            .upsert_on((Price::INSTRUMENT, Price::DAY))
+            .execute(&price(1, "BTC", 1, 100))
+            .await
+            .unwrap();
+        assert_eq!(outcome.inserted, 1);
+        tx.rollback().await.unwrap();
+        assert!(all_prices(&db).await.is_empty());
+    })
+    .await;
+}
