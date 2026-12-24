@@ -56,6 +56,32 @@ jobs:
           DATABASE_URL_POSTGRES: postgres://postgres:postgres@127.0.0.1:5432/rustnx_test
           DATABASE_URL_MYSQL: mysql://root:mysql@127.0.0.1:3306/rustnx_test
 
+  features:
+    # Each data driver alone, and the facade without optional features: the --all-features
+    # jobs cannot see code that only compiles (or warns) when a single driver is enabled.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [sqlite, postgres, mysql]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.driver }}
+
+      - run: cargo clippy -p rustnx-data --no-default-features --features ${{ matrix.driver }} --all-targets -- -D warnings
+      - run: cargo clippy -p rustnx --no-default-features --features data-${{ matrix.driver }} -- -D warnings
+      - if: matrix.driver == 'sqlite'
+        run: |
+          cargo clippy -p rustnx-data --no-default-features -- -D warnings
+          cargo clippy -p rustnx --no-default-features -- -D warnings
+
   msrv:
     runs-on: ubuntu-latest
     steps:
