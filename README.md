@@ -58,7 +58,7 @@ regression tests (see `crates/web/tests/security_regressions.rs`, and
 | `rustnx-hosting` | [`crates/hosting`](./crates/hosting) | DI container, configuration, options, and host lifecycle |
 | `rustnx-web` | [`crates/web`](./crates/web) | HTTP server, routing, extractors, middleware, and Problem Details |
 | `rustnx-http` | [`crates/http`](./crates/http) | Built-in HTTP/1 client with tracing, resilience pipelines, and optional TLS |
-| `rustnx-auth` | [`crates/auth`](./crates/auth) | JWT Bearer, API Key, and policy/role authorization |
+| `rustnx-auth` | [`crates/auth`](./crates/auth) | Cookies, JWT Bearer with JWKS, OpenID Connect, OAuth, API keys (including stored keys), and policy authorization |
 | `rustnx-openapi` | [`crates/openapi`](./crates/openapi) | OpenAPI 3.1 document generation, `$ref` components, and export |
 | `rustnx-data` | [`crates/data`](./crates/data) | Entities, contexts, typed queries, change tracking, interceptors, and migrations |
 | `rustnx-data-macros` | [`crates/data-macros`](./crates/data-macros) | `#[derive(Entity)]`, `#[derive(DbContext)]`, and `#[derive(FromRow)]` |

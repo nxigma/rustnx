@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 // Without a driver feature the crate only type-checks (nothing can connect), so the
 // driver-specific code paths are unused.
 #![cfg_attr(

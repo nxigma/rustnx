@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod docs_override;
 pub mod document;
 pub mod error;

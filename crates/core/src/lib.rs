@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod affected;
 pub mod boundaries;
 pub mod error;

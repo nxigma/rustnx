@@ -1,14 +1,4 @@
-//! Built-in HTTP/1 client with W3C `traceparent` propagation and
-//! [`ResiliencePipeline`] integration.
-//!
-//! Every attempt creates a child span, injects a fresh `traceparent`, and then
-//! sends the request through the configured resilience pipeline (retry,
-//! circuit breaker, rate limiter, timeout). Inside a pipeline, `408`, `429` and
-//! `5xx` responses count as transient failures; when attempts run out, the last
-//! response is returned.
-//!
-//! Defaults: a 100 second timeout per attempt, a 10 second connect timeout, and
-//! a 10 MiB response body limit.
+#![doc = include_str!("../README.md")]
 
 use std::fmt;
 use std::future::Future;

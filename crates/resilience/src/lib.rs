@@ -1,11 +1,4 @@
-//! Polly-modeled resilience pipelines for RustNX.
-//!
-//! Provides composable `Fallback`, `Retry` (with constant, linear, or exponential
-//! backoff and jitter), per-key `TokenBucketRateLimiter`, `CircuitBreaker`
-//! (sliding-window failure rate with `manual_trip` / `manual_reset` chaos
-//! controls), and `Timeout` strategies integrated with
-//! [`rustnx_hosting::CancellationToken`] and
-//! [`rustnx_hosting::ServiceCollection`].
+#![doc = include_str!("../README.md")]
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
