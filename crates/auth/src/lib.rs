@@ -10,6 +10,7 @@ pub mod middleware;
 pub mod oauth;
 pub mod oidc;
 pub mod policy;
+pub mod rate_limit;
 pub mod remote;
 pub mod scheme;
 pub mod ticket;
@@ -61,6 +62,7 @@ pub use policy::{
     AuthorizationPolicyBuilder, AuthorizationRequirement, AuthorizationService, AuthorizeRule,
     endpoint_authorize_rule,
 };
+pub use rate_limit::ClaimRateLimitExt;
 pub use remote::{CORRELATION_COOKIE_PREFIX, RemoteRedirectContext};
 pub use scheme::{
     AuthFuture, AuthResponseFuture, AuthenticationHandler, AuthenticationResult,

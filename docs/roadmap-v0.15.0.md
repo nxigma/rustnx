@@ -77,17 +77,17 @@ outcome.updated;   // u64
 
 - `DbContext::postgres()`, `mysql()`, `sqlite()` return `Result<&PgPool, Error>` (and the other pools), with a typed `UnsupportedBackend` error, so callers stop writing their own.
 - `db.sql_query::<Price>("SELECT ... WHERE day >= $1").bind(day)` returns entities, mapped with the same model metadata as the fluent API (column names, converters, and the store types from 0.13.0). Missing columns fail with the column name; extra columns are ignored.
-- `db.sql_query_as::<T>` maps to any `#[derive(Projection)]` type for read models.
+- `db.sql_query_as::<T>` maps by position to tuples and `#[derive(FromRow)]` types for read models; `sql_execute` runs statements with bound values.
 - Raw queries run inside the current transaction when there is one, and they apply no global query filters. The docs say so.
 
 ### D4. Filters reusable in raw SQL
 
-A filter expression (`ColumnExpr`, `Expr`) renders to a SQL fragment with numbered parameters for a given backend:
+`DbSet::filter_sql` renders a filter expression (`ColumnExpr`) to a SQL fragment with numbered parameters:
 
 ```rust
 let filter = Price::DAY.gte(day) & Price::INSTRUMENT_ID.is_in(ids);
 let prices = db.prices().filter(filter.clone()).to_list().await?;
-let fragment = filter.to_sql(Backend::Postgres, ParamStart(2))?;   // ("day" >= $2 AND ...), params
+let fragment = db.prices.filter_sql(filter, 2)?;   // ("day" >= $2 AND ...), params
 let rows = db.sql_query::<Price>(&format!("SELECT ... WHERE {}", fragment.sql))
     .bind(x)
     .bind_all(fragment.params)
@@ -95,11 +95,11 @@ let rows = db.sql_query::<Price>(&format!("SELECT ... WHERE {}", fragment.sql))
     .await?;
 ```
 
-Navigation filters (correlated subqueries) are rendered too. Table aliases are explicit (`to_sql_as("p", ...)`) so a fragment fits a hand-written `FROM prices p`.
+The fragment renders against the context's backend and model, so navigation filters (correlated subqueries) work too. Columns are unqualified, so the fragment fits `FROM prices` and `FROM prices p`. Navigation subqueries name the table, so they need `FROM prices` without an alias.
 
 ### D5. Custom column types
 
-A `CustomColumnType` trait (`store_type`, encode, decode per backend; `ColumnType` is already the store-type enum) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails at build. The docs include a complete PostGIS `Geometry` example, using WKB over `bytea`/`geometry` with `ST_AsBinary` / `ST_GeomFromWKB`. Geometry entities can then be full entities instead of read models.
+A `CustomColumnType` trait (`store_type(backend)`, `encode`, `decode`, optional `parameter_cast(backend)`; `ColumnType` is already the store-type enum, which gains `Custom`) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails when the context is built. The docs include a complete PostGIS `Geometry` example. No `ST_AsBinary` / `ST_GeomFromWKB` wrapping is needed: PostGIS reads `bytea` parameters into `geometry` and sends `geometry` as EWKB, which `DbRow::raw_bytes` reads, and filters cast the parameter (`CAST($1 AS geometry)`). Geometry entities can then be full entities instead of read models.
 
 ### D6. Database-backed API keys
 
@@ -123,12 +123,14 @@ pub trait ApiKeyStore: Send + Sync + 'static {
 ### D7. Per-claim rate limit policies
 
 ```rust
-RateLimitPolicy::per_claim("plan")
-    .limit("free", TokenBucket::per_minute(60))
-    .limit("pro", TokenBucket::per_minute(1_000))
-    .fallback(TokenBucket::per_minute(10))        // anonymous or unknown plan
-    .partition_by(Partition::user_id())           // the bucket is per caller within a plan
+RateLimitPolicy::per_claim("plan")                    // rustnx-auth ClaimRateLimitExt; per user (sub)
+    .limit("free", TokenBucketLimiter::per_minute(60))
+    .limit("pro", TokenBucketLimiter::per_minute(1_000))
+    .fallback(TokenBucketLimiter::per_minute(10))     // anonymous or unknown plan
+    .partition_by(|ctx| ...)                          // optional: another caller key
 ```
+
+`rustnx-web` has the claim-free core, `RateLimitPolicy::per_tier(|ctx| ...)`, since it does not know `ClaimsPrincipal`.
 
 The plan and the caller are separate typed parts of the partition, so nothing is parsed back out of a string. Responses include `RateLimit-Policy` / `RateLimit` headers naming the plan's limit. A plan missing from the policy falls back with a log warning.
 
@@ -150,7 +152,7 @@ Acceptance: inserted/updated counts are correct on all three backends for new ro
 
 D3, D4.
 
-Acceptance: `sql_query::<Entity>` maps the same rows as the fluent query, including converters and nullable columns; a filter gives the same rows through `filter()` and through `to_sql()` in raw SQL on every backend; raw queries join an open transaction.
+Acceptance: `sql_query::<Entity>` maps the same rows as the fluent query, including converters and nullable columns; a filter gives the same rows through `filter()` and through `filter_sql()` in raw SQL on every backend; raw queries join an open transaction.
 
 ### Phase 3 — API keys (2–3 days)
 
@@ -176,6 +178,6 @@ Total: about 12–16 working days.
 |---|---|
 | MySQL upserts match any unique key, not the chosen columns | Document it; check at build that the chosen columns are unique; return counts as MySQL reports them. |
 | The SQLite inserted/updated split costs an extra query | Only `upsert_on` with outcome does it. Document the cost. |
-| `to_sql` fragments get combined with untrusted strings | Fragments always use parameters, and the docs show `bind_all`. Identifiers come from the model, never from input. |
+| `filter_sql` fragments get combined with untrusted strings | Fragments always use parameters, and the docs show `bind_all`. Identifiers come from the model, never from input. |
 | API key caching delays revocation | Short default TTL, `invalidate(prefix)`, and a documented setting of TTL 0 for "check every request". |
 | A PostGIS CI image slows CI | Run the PostGIS test only in the PostgreSQL job, with the image cached. |

@@ -283,6 +283,8 @@ pub enum CommandKind {
     ExecuteUpdate,
     /// `DbQuery::execute_delete`.
     ExecuteDelete,
+    /// `DbContext::sql_execute`.
+    Sql,
 }
 
 impl CommandKind {

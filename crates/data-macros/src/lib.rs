@@ -218,6 +218,7 @@ fn expand_db_context(input: DeriveInput) -> syn::Result<TokenStream2> {
                         .__rustnx_apply_on_model_creating(model);
                 })?;
                 let core = core.with_model(model);
+                core.check_model_backend()?;
                 Ok(Self {
                     #(#field_names: core.set::<#entity_types>(),)*
                 })

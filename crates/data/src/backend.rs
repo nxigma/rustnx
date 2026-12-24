@@ -679,6 +679,36 @@ impl DbRow {
         Ok(self.try_get(index)?)
     }
 
+    /// The column's bytes as the driver sent them, without checking the column's SQL type:
+    /// for types RustNX and sqlx do not know, such as PostGIS `geometry` (sent as EWKB).
+    /// Used by [`CustomColumnType::decode`](crate::CustomColumnType::decode). `NULL` is an
+    /// error; check [`Self::is_null`] first or decode an `Option`.
+    pub fn raw_bytes(&self, column: crate::value::ColumnRef<'_>) -> Result<Vec<u8>> {
+        use crate::value::ColumnRef;
+        let bytes: std::result::Result<Vec<u8>, sqlx::Error> = match (&self.inner, column) {
+            #[cfg(feature = "sqlite")]
+            (DbRowInner::Sqlite(row), ColumnRef::Name(name)) => row.try_get_unchecked(name),
+            #[cfg(feature = "sqlite")]
+            (DbRowInner::Sqlite(row), ColumnRef::Index(index)) => row.try_get_unchecked(index),
+            #[cfg(feature = "postgres")]
+            (DbRowInner::Postgres(row), ColumnRef::Name(name)) => row.try_get_unchecked(name),
+            #[cfg(feature = "postgres")]
+            (DbRowInner::Postgres(row), ColumnRef::Index(index)) => row.try_get_unchecked(index),
+            #[cfg(feature = "mysql")]
+            (DbRowInner::Mysql(row), ColumnRef::Name(name)) => row.try_get_unchecked(name),
+            #[cfg(feature = "mysql")]
+            (DbRowInner::Mysql(row), ColumnRef::Index(index)) => row.try_get_unchecked(index),
+            #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
+            _ => {
+                let _ = column;
+                Err(sqlx::Error::Configuration(
+                    "no database driver feature enabled".into(),
+                ))
+            }
+        };
+        Ok(bytes?)
+    }
+
     /// Returns `true` when the column at `index` is SQL `NULL`.
     pub fn is_null(&self, index: impl DbColumnIndex) -> Result<bool> {
         let is_null = match &self.inner {
