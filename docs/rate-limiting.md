@@ -33,6 +33,33 @@ app.use_rate_limiter();
 - `FixedWindowLimiter`, `SlidingWindowLimiter`, and `TokenBucketLimiter` periodically evict expired entries and enforce a bounded LRU cap (`DEFAULT_MAX_RATE_LIMIT_PARTITIONS = 10_000`, customizable with `.with_max_entries(...)`).
 - When no custom `.with_partition_key(...)` is configured, IPv6 client addresses are normalized to their `/64` prefix.
 
+## Limits Per Plan
+
+A tiered policy gives each tier, such as a customer's plan, its own limit, with one bucket per caller within a tier:
+
+```rust
+use rustnx::auth::ClaimRateLimitExt;
+use rustnx::web::{RateLimitPolicy, TokenBucketLimiter};
+
+builder.add_rate_limiter(|rl| {
+    rl.set_default_policy(
+        RateLimitPolicy::per_claim("plan")
+            .limit("free", TokenBucketLimiter::per_minute(60))
+            .limit("pro", TokenBucketLimiter::per_minute(1_000))
+            .fallback(TokenBucketLimiter::per_minute(10)), // anonymous callers, unknown plans
+    );
+});
+
+app.use_authentication();
+app.use_rate_limiter(); // after authentication, so the plan is known
+```
+
+- **Choosing the tier.** `per_claim("plan")` (from `rustnx-auth`) reads the tier from the authenticated user's claim and gives each user (`sub`) their own bucket. `RateLimitPolicy::per_tier(|ctx| ...)` takes any function returning the tier, and `.partition_by(|ctx| ...)` changes the caller, such as an organization id. A caller of `None` uses the client IP.
+- **Fallback.** `fallback` covers anonymous callers and tiers without a `limit`, and is required (`add_policy` panics without it). An unknown tier is logged once as a warning.
+- **Separate buckets.** Every tier has its own limiter, so tiers and callers never share a bucket and no partition string is parsed.
+- **Burst and refill.** `TokenBucketLimiter::per_minute(n)` / `per_second(n)` allow bursts of `n` and refill one token every `period / n`.
+- **Headers.** Responses on a tiered policy carry [IETF RateLimit headers](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/) naming the tier: `RateLimit-Policy: "pro";q=1000;w=60` and `RateLimit: "pro";r=998;t=1` (remaining requests, seconds until the quota is full again). Fixed window, sliding window, and token bucket limiters report them; custom limiters do through `RateLimiter::quota` and `RateLimitLease::with_remaining`.
+
 ## Route & Group Overrides
 
 - `.require_rate_limiting()` / `.require_rate_limiting_policy("Strict")` on `RouteGroup` or `RouteHandlerBuilder`

@@ -69,6 +69,7 @@ app.map_get("/orders", |FromServices(db): FromServices<ShopDb>| async move {
 ```
 
 - The context type is required: `add_db_context::<ShopDb>` (options `DbContextOptions<ShopDb>`, singleton `ContextPool<ShopDb>`, scoped `ShopDb`), `add_db_context::<DbContext>` (scoped plain `DbContext`), or `add_db_context::<()>` (untyped `DbContextOptions`, pre-0.12 behavior). `add_db_context(|o| ...)` without a type does not compile.
+- Database types RustNX does not know (PostGIS `geometry`, extension types): implement `CustomColumnType` (`store_type(backend)`, `encode`, `decode` with `row.raw_bytes(column)`, and `parameter_cast(backend)` when PostgreSQL cannot infer the parameter type, `Some("geometry")`) and use the type as a normal entity field. Unsupported backends (`store_type` → `None`) fail when the context is built. Do not model such columns as read-only projections or raw-SQL-only tables. See docs/data.md → Custom Column Types.
 - Domain types: derive `DbValue` on newtypes and unit enums (`#[db_value(rename_all = "snake_case")]` or `#[db_value(repr = i32)]`), or implement `ValueConverter` with `#[column(converter = ...)]` for external types.
 - Native types: enable `data-uuid`, `data-chrono`, `data-time`, `data-decimal`, `data-json` on `rustnx` (or `uuid`, `chrono`, `time`, `decimal`, `json` on `rustnx-data`).
 - Raw `sqlx` access: use `pool.as_sqlite()`, `pool.as_postgres()`, or `pool.as_mysql()`. Hand-written `Entity::from_row` takes `&DbRow`.

@@ -194,35 +194,83 @@ where
     }
 }
 
+/// The custom store type of `T`, when it is a [`CustomColumnType`](crate::CustomColumnType).
+fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
+    match T::column_type() {
+        ColumnType::Custom(custom) => Some(custom),
+        _ => None,
+    }
+}
+
+/// `value`, cast to the custom type's parameter type on `backend` when it has one.
+fn cast_operand(
+    custom: crate::value::CustomStoreType,
+    backend: DbBackend,
+    value: &sea_query::Value,
+) -> SimpleExpr {
+    match custom.parameter_cast(backend) {
+        Some(type_name) => Expr::val(value.clone()).cast_as(Alias::new(type_name)),
+        None => value.clone().into(),
+    }
+}
+
 impl<E: Entity, T: ColumnInput> Column<E, T> {
+    /// `column <op> value`, casting the value for custom types that need it.
+    fn compare_value(
+        self,
+        value: sea_query::Value,
+        op: fn(Expr, SimpleExpr) -> SimpleExpr,
+    ) -> ColumnExpr<E> {
+        let column = self.col_expr();
+        let Some(custom) = custom_store_type::<T>() else {
+            return ColumnExpr::new(op(column, value.into()));
+        };
+        let fallback = op(column.clone(), value.clone().into());
+        ColumnExpr::from_node(ExprNode::per_backend(fallback, move |backend| {
+            op(column.clone(), cast_operand(custom, backend, &value))
+        }))
+    }
+
     /// Builds `column = value`.
     pub fn eq(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().eq(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.eq(value)
+        })
     }
 
     /// Builds `column <> value`.
     pub fn ne(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().ne(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.ne(value)
+        })
     }
 
     /// Builds `column > value`.
     pub fn gt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gt(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.gt(value)
+        })
     }
 
     /// Builds `column >= value`.
     pub fn ge(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().gte(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.gte(value)
+        })
     }
 
     /// Builds `column < value`.
     pub fn lt(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lt(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.lt(value)
+        })
     }
 
     /// Builds `column <= value`.
     pub fn le(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
-        ColumnExpr::new(self.col_expr().lte(T::input_to_value(value.into())))
+        self.compare_value(T::input_to_value(value.into()), |column, value| {
+            column.lte(value)
+        })
     }
 
     /// Builds `column IN (values...)` (LINQ `values.Contains(column)`).
@@ -240,7 +288,17 @@ impl<E: Entity, T: ColumnInput> Column<E, T> {
         if values.is_empty() {
             return ColumnExpr::new(Expr::cust("1 = 0"));
         }
-        ColumnExpr::new(self.col_expr().is_in(values))
+        let column = self.col_expr();
+        let Some(custom) = custom_store_type::<T>() else {
+            return ColumnExpr::new(column.is_in(values));
+        };
+        let fallback: SimpleExpr = column.clone().is_in(values.clone());
+        ColumnExpr::from_node(ExprNode::per_backend(fallback, move |backend| {
+            let operands = values
+                .iter()
+                .map(|value| cast_operand(custom, backend, value));
+            column.clone().is_in(operands)
+        }))
     }
 
     /// Builds `column NOT IN (values...)`.
@@ -258,7 +316,17 @@ impl<E: Entity, T: ColumnInput> Column<E, T> {
         if values.is_empty() {
             return ColumnExpr::new(Expr::cust("1 = 1"));
         }
-        ColumnExpr::new(self.col_expr().is_not_in(values))
+        let column = self.col_expr();
+        let Some(custom) = custom_store_type::<T>() else {
+            return ColumnExpr::new(column.is_not_in(values));
+        };
+        let fallback: SimpleExpr = column.clone().is_not_in(values.clone());
+        ColumnExpr::from_node(ExprNode::per_backend(fallback, move |backend| {
+            let operands = values
+                .iter()
+                .map(|value| cast_operand(custom, backend, value));
+            column.clone().is_not_in(operands)
+        }))
     }
 }
 
