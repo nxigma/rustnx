@@ -716,7 +716,49 @@ enum PolicyKind {
 /// What one request acquired: the lease, and the tier and quota for `RateLimit` headers.
 struct Acquired {
     lease: RateLimitLease,
-    tier: Option<(String, RateLimitQuota)>,
+    tier: Option<TierHeaders>,
+}
+
+/// A tier's limiter and its `RateLimit` header parts, prepared when the policy is built.
+#[derive(Clone)]
+struct Tier {
+    limiter: Arc<dyn RateLimiter>,
+    headers: Option<TierHeaders>,
+}
+
+#[derive(Clone)]
+struct TierHeaders {
+    /// The tier as a quoted structured-field string, `"pro"`.
+    quoted: Arc<str>,
+    /// The complete `RateLimit-Policy` value.
+    policy: HeaderValue,
+}
+
+impl Tier {
+    fn new(name: &str, limiter: Arc<dyn RateLimiter>) -> Self {
+        let headers = limiter.quota().and_then(|quota| {
+            let mut quoted = String::with_capacity(name.len() + 2);
+            quoted.push('"');
+            for c in name.chars().filter(|c| (' '..='~').contains(c)) {
+                if c == '"' || c == '\\' {
+                    quoted.push('\\');
+                }
+                quoted.push(c);
+            }
+            quoted.push('"');
+            let policy = HeaderValue::from_str(&format!(
+                "{quoted};q={};w={}",
+                quota.limit,
+                ceil_secs(quota.window)
+            ))
+            .ok()?;
+            Some(TierHeaders {
+                quoted: quoted.into(),
+                policy,
+            })
+        });
+        Self { limiter, headers }
+    }
 }
 
 impl RateLimitPolicy {
@@ -815,8 +857,8 @@ fn client_partition(context: &RequestContext) -> String {
 #[derive(Clone)]
 pub struct TieredRateLimitPolicy {
     tier: TierFn,
-    limits: HashMap<String, Arc<dyn RateLimiter>>,
-    fallback: Option<Arc<dyn RateLimiter>>,
+    limits: HashMap<String, Tier>,
+    fallback: Option<Tier>,
     partition: Option<TierFn>,
     warned: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -827,14 +869,16 @@ const MAX_WARNED_TIERS: usize = 1_000;
 impl TieredRateLimitPolicy {
     /// The limit for requests in `tier`.
     pub fn limit<L: RateLimiter>(mut self, tier: impl Into<String>, limiter: L) -> Self {
-        self.limits.insert(tier.into(), Arc::new(limiter));
+        let tier = tier.into();
+        let entry = Tier::new(&tier, Arc::new(limiter));
+        self.limits.insert(tier, entry);
         self
     }
 
     /// The limit for anonymous callers and for tiers without a [`Self::limit`] (those are
     /// logged once as a warning). Required.
     pub fn fallback<L: RateLimiter>(mut self, limiter: L) -> Self {
-        self.fallback = Some(Arc::new(limiter));
+        self.fallback = Some(Tier::new(FALLBACK_RATE_LIMIT_TIER, Arc::new(limiter)));
         self
     }
 
@@ -849,22 +893,15 @@ impl TieredRateLimitPolicy {
     }
 
     fn acquire(&self, context: &RequestContext) -> Acquired {
-        let tier = (self.tier)(context);
-        let (name, limiter) = match tier {
-            Some(tier) => match self.limits.get(&tier) {
-                Some(limiter) => (tier, limiter),
+        let tier = match (self.tier)(context) {
+            Some(name) => match self.limits.get(&name) {
+                Some(tier) => tier,
                 None => {
-                    self.warn_unknown(&tier);
-                    (
-                        FALLBACK_RATE_LIMIT_TIER.to_string(),
-                        self.fallback_limiter(),
-                    )
+                    self.warn_unknown(&name);
+                    self.fallback_tier()
                 }
             },
-            None => (
-                FALLBACK_RATE_LIMIT_TIER.to_string(),
-                self.fallback_limiter(),
-            ),
+            None => self.fallback_tier(),
         };
         let key = self
             .partition
@@ -872,12 +909,12 @@ impl TieredRateLimitPolicy {
             .and_then(|partition| partition(context))
             .unwrap_or_else(|| client_partition(context));
         Acquired {
-            lease: limiter.acquire(&key),
-            tier: limiter.quota().map(|quota| (name, quota)),
+            lease: tier.limiter.acquire(&key),
+            tier: tier.headers.clone(),
         }
     }
 
-    fn fallback_limiter(&self) -> &Arc<dyn RateLimiter> {
+    fn fallback_tier(&self) -> &Tier {
         self.fallback
             .as_ref()
             .expect("tiered rate limit policies are validated to have a fallback")
@@ -899,28 +936,19 @@ impl From<TieredRateLimitPolicy> for RateLimitPolicy {
     }
 }
 
-/// `"tier";q=limit;w=window` and `"tier";r=remaining;t=reset`, per the IETF RateLimit
-/// header fields draft.
+/// `RateLimit-Policy: "tier";q=limit;w=window` and `RateLimit: "tier";r=remaining;t=reset`,
+/// per the IETF RateLimit header fields draft.
 fn rate_limit_headers(
     headers: &mut http::HeaderMap,
-    tier: &str,
-    quota: RateLimitQuota,
+    tier: &TierHeaders,
     remaining: Option<(u64, u64)>,
 ) {
-    let name: String = tier
-        .chars()
-        .filter(|c| (' '..='~').contains(c))
-        .flat_map(|c| match c {
-            '"' | '\\' => vec!['\\', c],
-            c => vec![c],
-        })
-        .collect();
-    let policy = format!("\"{name}\";q={};w={}", quota.limit, ceil_secs(quota.window));
-    if let Ok(value) = HeaderValue::from_str(&policy) {
-        headers.insert(http::HeaderName::from_static("ratelimit-policy"), value);
-    }
+    headers.insert(
+        http::HeaderName::from_static("ratelimit-policy"),
+        tier.policy.clone(),
+    );
     if let Some((left, reset)) = remaining
-        && let Ok(value) = HeaderValue::from_str(&format!("\"{name}\";r={left};t={reset}"))
+        && let Ok(value) = HeaderValue::from_str(&format!("{};r={left};t={reset}", tier.quoted))
     {
         headers.insert(http::HeaderName::from_static("ratelimit"), value);
     }
@@ -1139,8 +1167,8 @@ pub(crate) fn rate_limiter_middleware(options: RateLimiterOptions) -> Middleware
                     drop(lease);
                 });
                 let mut response = next.run(context).await?;
-                if let Some((name, quota)) = &tier {
-                    rate_limit_headers(response.headers_mut(), name, *quota, remaining);
+                if let Some(tier) = &tier {
+                    rate_limit_headers(response.headers_mut(), tier, remaining);
                 }
                 Ok(response)
             } else {
@@ -1160,8 +1188,8 @@ pub(crate) fn rate_limiter_middleware(options: RateLimiterOptions) -> Middleware
                 {
                     response.headers_mut().insert(header::RETRY_AFTER, val);
                 }
-                if let Some((name, quota)) = &tier {
-                    rate_limit_headers(response.headers_mut(), name, *quota, remaining);
+                if let Some(tier) = &tier {
+                    rate_limit_headers(response.headers_mut(), tier, remaining);
                 }
 
                 Ok(response)
