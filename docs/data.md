@@ -536,6 +536,57 @@ cargo run -p rustnx-data --all-features --example native_types
 
   `Webhook::TARGET` has type `Column<Webhook, Converted<EndpointAsText>>`, and queries still accept `Endpoint` directly (`Webhook::TARGET.eq(endpoint)`). Model validation rejects facets that do not match the provider's store type (e.g. `max_length` on a non-string provider or `precision`/`scale` on a non-numeric provider).
 
+## Custom Column Types (PostGIS and Other Extension Types)
+
+For a database type RustNX does not know, implement `CustomColumnType`. It then works like a built-in type in entities, filters, projections, and writes. This PostGIS point is a full entity field, not a read model:
+
+```rust
+use rustnx::data::{ColumnRef, CustomColumnType, DbBackend, DbRow, Result, Value};
+
+/// A geometry as EWKB, the bytes PostGIS sends for `geometry` values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Geometry(pub Vec<u8>);
+
+impl CustomColumnType for Geometry {
+    fn store_type(backend: DbBackend) -> Option<&'static str> {
+        (backend == DbBackend::Postgres).then_some("geometry(Point, 4326)")
+    }
+    fn encode(&self) -> Value {
+        Value::Bytes(Some(Box::new(self.0.clone())))
+    }
+    fn decode(row: &DbRow, column: ColumnRef<'_>) -> Result<Self> {
+        row.raw_bytes(column).map(Geometry)
+    }
+    fn parameter_cast(_: DbBackend) -> Option<&'static str> {
+        Some("geometry")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "places")]
+pub struct Place {
+    #[key]
+    pub id: i64,
+    pub name: String,
+    pub location: Geometry,
+    pub area: Option<Geometry>,
+}
+
+db.places.add(&Place { id: 1, name: "Monas".into(), location: Geometry(ewkb.clone()), area: None });
+db.core().save_changes().await?;
+let here = db.places.query().filter(Place::LOCATION.eq(Geometry(ewkb))).to_list().await?;
+```
+
+- **Store type.** `store_type(backend)` is recorded on the column (`ColumnType::Custom`, with `store_type(backend)` on the metadata) for schema generation.
+- **Unsupported backends.** A context whose model uses the type on a backend where `store_type` returns `None` fails to build with `DataError::UnsupportedBackend`. A geometry entity on SQLite fails when the context is created, not on the first query.
+- **Reading.** `DbRow::raw_bytes(column)` reads a column's bytes without checking its SQL type. sqlx rejects types it does not know, such as `geometry`, and PostGIS sends those as EWKB. Known types read with `row.get` / `row.get_at`.
+- **Writing.** `encode` gives the bound value. PostGIS reads `bytea` parameters into `geometry` columns, so inserts and updates need no SQL wrapping.
+- **Filters.** `parameter_cast(backend)` casts filter values (`eq`, `ne`, comparisons, `is_in`) when the database cannot infer the type. PostgreSQL finds `geometry = bytea` ambiguous, so filters render `location = CAST($1 AS geometry)`.
+- **Limitations.**
+  - Do not use custom types as keys or concurrency tokens: the change tracker compares those without the cast.
+  - For spatial functions (`ST_DWithin`, `ST_Distance`), use raw SQL or a `sea_query` expression.
+- **`NULL`.** `null_value()` (default `Value::Bytes(None)`) is the typed `NULL` bound for `Option<T>` fields.
+
 ## Raw `sqlx` Access
 
 Use the driver-specific accessors on `DbPool` and `DbRow`:

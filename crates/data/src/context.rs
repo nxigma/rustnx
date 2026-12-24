@@ -268,6 +268,29 @@ impl DbContext {
         self
     }
 
+    /// Fails with [`DataError::UnsupportedBackend`] when a [`CustomColumnType`](crate::CustomColumnType)
+    /// in the model has no store type on this context's backend. `#[derive(DbContext)]`
+    /// contexts call it when they are built.
+    pub fn check_model_backend(&self) -> Result<()> {
+        let Some(model) = self.model() else {
+            return Ok(());
+        };
+        let backend = self.inner.pool.backend();
+        for entity in &model.entities {
+            for column in &entity.columns {
+                if let Some(crate::ColumnType::Custom(custom)) = column.column_type
+                    && custom.store_type(backend).is_none()
+                {
+                    return Err(DataError::UnsupportedBackend {
+                        backend,
+                        feature: custom.type_name(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the context model, if one was built for this context.
     pub fn model(&self) -> Option<&ModelMetadata> {
         self.inner.model.get().map(Arc::as_ref)

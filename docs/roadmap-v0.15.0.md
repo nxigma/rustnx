@@ -99,7 +99,7 @@ Navigation filters (correlated subqueries) are rendered too. Table aliases are e
 
 ### D5. Custom column types
 
-A `CustomColumnType` trait (`store_type`, encode, decode per backend; `ColumnType` is already the store-type enum) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails at build. The docs include a complete PostGIS `Geometry` example, using WKB over `bytea`/`geometry` with `ST_AsBinary` / `ST_GeomFromWKB`. Geometry entities can then be full entities instead of read models.
+A `CustomColumnType` trait (`store_type(backend)`, `encode`, `decode`, optional `parameter_cast(backend)`; `ColumnType` is already the store-type enum, which gains `Custom`) lets an entity field use a type RustNX does not know. The model records the store type for migrations, and an unsupported backend fails when the context is built. The docs include a complete PostGIS `Geometry` example. No `ST_AsBinary` / `ST_GeomFromWKB` wrapping is needed: PostGIS reads `bytea` parameters into `geometry` and sends `geometry` as EWKB, which `DbRow::raw_bytes` reads, and filters cast the parameter (`CAST($1 AS geometry)`). Geometry entities can then be full entities instead of read models.
 
 ### D6. Database-backed API keys
 
@@ -124,12 +124,14 @@ pub trait ApiKeyStore: Send + Sync {
 ### D7. Per-claim rate limit policies
 
 ```rust
-RateLimitPolicy::per_claim("plan")
-    .limit("free", TokenBucket::per_minute(60))
-    .limit("pro", TokenBucket::per_minute(1_000))
-    .fallback(TokenBucket::per_minute(10))        // anonymous or unknown plan
-    .partition_by(Partition::user_id())           // the bucket is per caller within a plan
+RateLimitPolicy::per_claim("plan")                    // rustnx-auth ClaimRateLimitExt; per user (sub)
+    .limit("free", TokenBucketLimiter::per_minute(60))
+    .limit("pro", TokenBucketLimiter::per_minute(1_000))
+    .fallback(TokenBucketLimiter::per_minute(10))     // anonymous or unknown plan
+    .partition_by(|ctx| ...)                          // optional: another caller key
 ```
+
+`rustnx-web` has the claim-free core, `RateLimitPolicy::per_tier(|ctx| ...)`, since it does not know `ClaimsPrincipal`.
 
 The plan and the caller are separate typed parts of the partition, so nothing is parsed back out of a string. Responses include `RateLimit-Policy` / `RateLimit` headers naming the plan's limit. A plan missing from the policy falls back with a log warning.
 

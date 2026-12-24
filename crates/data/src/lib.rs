@@ -49,12 +49,15 @@ pub use navigation::{NavigationValue, OrderKey};
 pub use projection::{FromRow, Projection, SelectExpression};
 pub use query::{DbQuery, DbSelectQuery, DbSet, UpdateSetters, UpsertOn, UpsertOutcome};
 pub use rustnx_data_macros::{DbContext, DbValue, Entity, FromRow};
-pub use sea_query::{ColumnDef, Expr, Order, Table};
+pub use sea_query::{ColumnDef, Expr, Order, Table, Value};
 pub use sqlx::Row;
 pub use tracker::{ChangeTracker, EntityState, QueryTrackingBehavior};
 #[cfg(feature = "json")]
 pub use value::Json;
-pub use value::{ColumnInput, ColumnRef, ColumnType, Converted, DbValue, ValueConverter};
+pub use value::{
+    ColumnInput, ColumnRef, ColumnType, Converted, CustomColumnType, CustomStoreType, DbValue,
+    ValueConverter,
+};
 
 #[doc(hidden)]
 pub mod __private {

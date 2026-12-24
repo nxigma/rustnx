@@ -286,6 +286,8 @@ app.use_forwarded_headers();
 app.use_rate_limiter();
 ```
 
+Limits per plan: `RateLimitPolicy::per_claim("plan")` (import `rustnx::auth::ClaimRateLimitExt`) `.limit("free", TokenBucketLimiter::per_minute(60)).limit("pro", TokenBucketLimiter::per_minute(1_000)).fallback(TokenBucketLimiter::per_minute(10))`; one bucket per user within a plan, `RateLimit-Policy` / `RateLimit` headers name the plan. Put `use_authentication()` before `use_rate_limiter()`. For a tier that is not a claim, use `RateLimitPolicy::per_tier(|ctx| ...)` and `.partition_by(|ctx| ...)`; do not encode the plan into `with_partition_key` strings.
+
 Route/group overrides: `.require_cors()`, `.require_cors_policy("PartnerOnly")`, `.disable_cors()`, `.require_rate_limiting()`, `.require_rate_limiting_policy("Strict")`, `.disable_rate_limiting()`.
 
 See the canonical docs for CORS credential rules, forwarded-header trust, and limiter options.

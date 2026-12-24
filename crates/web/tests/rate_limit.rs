@@ -210,3 +210,114 @@ fn token_bucket_limiter_rejects_unset_refill() {
         });
     });
 }
+
+fn tiered_app(policy: rustnx_web::TieredRateLimitPolicy) -> rustnx_web::WebApplication {
+    let mut builder = WebApplication::builder();
+    builder.add_rate_limiter(|rl| {
+        rl.set_default_policy(policy);
+    });
+    let mut app = builder.build();
+    app.use_rate_limiter();
+    app.map_get("/", || async { Results::ok() }).unwrap();
+    app
+}
+
+fn header<'a>(response: &'a WebResponse, name: &str) -> Option<&'a str> {
+    response.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+#[tokio::test]
+async fn tiered_policies_limit_each_tier_and_caller_separately_and_send_ratelimit_headers() {
+    let app = tiered_app(
+        RateLimitPolicy::per_tier(|ctx| ctx.header("x-plan").map(str::to_string))
+            .limit("free", TokenBucketLimiter::per_minute(2))
+            .limit("pro", TokenBucketLimiter::per_minute(5))
+            .fallback(TokenBucketLimiter::per_minute(1))
+            .partition_by(|ctx| ctx.header("x-user").map(str::to_string)),
+    );
+    let call = |plan: Option<&'static str>, user: Option<&'static str>| {
+        let mut headers = Vec::new();
+        if let Some(plan) = plan {
+            headers.push(("x-plan", plan));
+        }
+        if let Some(user) = user {
+            headers.push(("x-user", user));
+        }
+        app.handle(request("/", &headers))
+    };
+
+    let first = call(Some("free"), Some("alice")).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(
+        header(&first, "ratelimit-policy"),
+        Some("\"free\";q=2;w=60")
+    );
+    assert_eq!(header(&first, "ratelimit"), Some("\"free\";r=1;t=30"));
+    assert_eq!(
+        call(Some("free"), Some("alice")).await.status(),
+        StatusCode::OK
+    );
+    let rejected = call(Some("free"), Some("alice")).await;
+    assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(header(&rejected, "retry-after").is_some());
+    assert!(
+        header(&rejected, "ratelimit")
+            .unwrap()
+            .starts_with("\"free\";r=0;")
+    );
+
+    // Another caller on the same plan has its own bucket; a pro caller has a bigger one.
+    assert_eq!(
+        call(Some("free"), Some("bob")).await.status(),
+        StatusCode::OK
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            call(Some("pro"), Some("alice")).await.status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        call(Some("pro"), Some("alice")).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Anonymous callers and unknown plans share the fallback limit (per caller).
+    let anonymous = call(None, Some("carol")).await;
+    assert_eq!(
+        header(&anonymous, "ratelimit-policy"),
+        Some("\"fallback\";q=1;w=60")
+    );
+    assert_eq!(
+        call(Some("enterprise"), Some("carol")).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[test]
+#[should_panic(expected = "needs .fallback")]
+fn tiered_policies_need_a_fallback() {
+    let mut builder = WebApplication::builder();
+    builder.add_rate_limiter(|rl| {
+        rl.add_policy(
+            "plans",
+            RateLimitPolicy::per_tier(|_| None).limit("free", TokenBucketLimiter::per_minute(1)),
+        );
+    });
+}
+
+#[test]
+fn per_minute_buckets_report_their_quota() {
+    use rustnx_web::{RateLimitQuota, RateLimiter};
+    let quota = |limiter: TokenBucketLimiter| limiter.quota().unwrap();
+    assert_eq!(
+        quota(TokenBucketLimiter::per_minute(1_000)),
+        RateLimitQuota::new(1_000, Duration::from_secs(60))
+    );
+    assert_eq!(
+        quota(TokenBucketLimiter::per_second(10)),
+        RateLimitQuota::new(10, Duration::from_secs(1))
+    );
+    let lease = TokenBucketLimiter::per_minute(60).acquire("k");
+    assert_eq!(lease.remaining(), Some((59, 1)));
+}

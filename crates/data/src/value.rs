@@ -1,6 +1,6 @@
 use sea_query::Value;
 
-use crate::backend::DbRow;
+use crate::backend::{DbBackend, DbRow};
 use crate::error::Result;
 
 #[cfg(any(feature = "decimal", feature = "json"))]
@@ -50,6 +50,141 @@ pub enum ColumnType {
     Time,
     Decimal(Option<(u8, u8)>),
     Json,
+    /// A [`CustomColumnType`], with its store type per backend.
+    Custom(CustomStoreType),
+}
+
+/// The store type of a [`CustomColumnType`], as recorded in [`ColumnType::Custom`].
+#[derive(Clone, Copy)]
+pub struct CustomStoreType {
+    type_name: &'static str,
+    store_type: fn(DbBackend) -> Option<&'static str>,
+    parameter_cast: fn(DbBackend) -> Option<&'static str>,
+    null_value: fn() -> Value,
+}
+
+impl CustomStoreType {
+    /// The store type for `T`.
+    pub fn of<T: CustomColumnType>() -> Self {
+        Self {
+            type_name: std::any::type_name::<T>(),
+            store_type: T::store_type,
+            parameter_cast: T::parameter_cast,
+            null_value: T::null_value,
+        }
+    }
+
+    /// The Rust type (`std::any::type_name`).
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// The column's SQL type on `backend`, or `None` when the type does not support it.
+    pub fn store_type(&self, backend: DbBackend) -> Option<&'static str> {
+        (self.store_type)(backend)
+    }
+
+    /// The type filter values are cast to on `backend`; see
+    /// [`CustomColumnType::parameter_cast`].
+    pub fn parameter_cast(&self, backend: DbBackend) -> Option<&'static str> {
+        (self.parameter_cast)(backend)
+    }
+}
+
+impl PartialEq for CustomStoreType {
+    fn eq(&self, other: &Self) -> bool {
+        self.type_name == other.type_name
+    }
+}
+
+impl Eq for CustomStoreType {}
+
+impl std::fmt::Debug for CustomStoreType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CustomStoreType")
+            .field(&self.type_name)
+            .finish()
+    }
+}
+
+/// A column type RustNX does not know, such as PostGIS `geometry`: implement this instead of
+/// [`DbValue`] (which it then implements) to use the type in entities, filters, and
+/// projections.
+///
+/// ```ignore
+/// /// A geometry as WKB. PostGIS reads WKB parameters into `geometry` columns and sends
+/// /// `geometry` values as EWKB.
+/// pub struct Geometry(pub Vec<u8>);
+///
+/// impl CustomColumnType for Geometry {
+///     fn store_type(backend: DbBackend) -> Option<&'static str> {
+///         (backend == DbBackend::Postgres).then_some("geometry(Point, 4326)")
+///     }
+///     fn encode(&self) -> Value {
+///         Value::Bytes(Some(Box::new(self.0.clone())))
+///     }
+///     fn decode(row: &DbRow, column: ColumnRef<'_>) -> Result<Self> {
+///         row.raw_bytes(column).map(Geometry)
+///     }
+///     fn parameter_cast(_: DbBackend) -> Option<&'static str> {
+///         Some("geometry") // filters compare geometry = CAST($1 AS geometry)
+///     }
+/// }
+/// ```
+///
+/// A context whose model uses the type on a backend where [`Self::store_type`] is `None`
+/// fails to build with [`DataError::UnsupportedBackend`](crate::DataError::UnsupportedBackend).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a column type",
+    label = "not a column type",
+    note = "use a supported type, implement `CustomColumnType` (or `DbValue`) for `{Self}`, or map it with `#[column(converter = ...)]`"
+)]
+pub trait CustomColumnType: Sized + Send + Sync + 'static {
+    /// The column's SQL type on `backend`, such as `geometry(Point, 4326)`, recorded in the
+    /// model for schema generation. `None` when the backend cannot store the type.
+    fn store_type(backend: DbBackend) -> Option<&'static str>;
+
+    /// The value bound for this field in inserts, updates, and filters.
+    fn encode(&self) -> Value;
+
+    /// Reads the field from a row. [`DbRow::raw_bytes`] reads types the driver does not
+    /// know; [`DbRow::get`] / [`DbRow::get_at`] read known ones.
+    fn decode(row: &DbRow, column: ColumnRef<'_>) -> Result<Self>;
+
+    /// The SQL type filter values (`eq`, `ne`, comparisons, `is_in`) are cast to on
+    /// `backend`, for databases that cannot infer it: PostgreSQL finds `geometry = bytea`
+    /// ambiguous, so a PostGIS type returns `Some("geometry")`. Default `None`.
+    fn parameter_cast(backend: DbBackend) -> Option<&'static str> {
+        let _ = backend;
+        None
+    }
+
+    /// The typed `NULL` bound for `None` (default `Value::Bytes(None)`).
+    fn null_value() -> Value {
+        Value::Bytes(None)
+    }
+}
+
+impl<T: CustomColumnType> DbValue for T {
+    fn to_value(&self) -> Value {
+        self.encode()
+    }
+
+    fn from_row(row: &DbRow, column: ColumnRef<'_>) -> Result<Self> {
+        T::decode(row, column)
+    }
+
+    fn column_type() -> ColumnType {
+        ColumnType::Custom(CustomStoreType::of::<T>())
+    }
+}
+
+impl<T: CustomColumnType> ColumnInput for T {
+    type Input = Self;
+
+    fn input_to_value(input: Self) -> Value {
+        input.encode()
+    }
 }
 
 impl ColumnType {
@@ -94,6 +229,7 @@ impl ColumnType {
             Self::Json => Value::Json(None),
             #[cfg(not(feature = "json"))]
             Self::Json => Value::String(None),
+            Self::Custom(custom) => (custom.null_value)(),
         }
     }
 
@@ -119,6 +255,11 @@ impl ColumnType {
 }
 
 /// Column type contract for entity fields, typed queries, projections, and domain conversions.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a column type",
+    label = "not a column type",
+    note = "use a supported type, implement `CustomColumnType` (or `DbValue`) for `{Self}`, or map it with `#[column(converter = ...)]`"
+)]
 pub trait DbValue: Sized + Send + Sync + 'static {
     /// The `sea_query::Value` used to bind and compare this value.
     fn to_value(&self) -> Value;

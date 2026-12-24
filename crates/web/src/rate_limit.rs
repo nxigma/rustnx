@@ -107,7 +107,22 @@ impl<V> PartitionStore<V> {
 pub struct RateLimitLease {
     is_acquired: bool,
     retry_after_seconds: Option<u64>,
+    remaining: Option<(u64, u64)>,
     release: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// A limiter's quota, for the `RateLimit-Policy` header: `limit` requests per `window`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RateLimitQuota {
+    pub limit: u64,
+    pub window: Duration,
+}
+
+impl RateLimitQuota {
+    pub fn new(limit: u64, window: Duration) -> Self {
+        Self { limit, window }
+    }
 }
 
 impl RateLimitLease {
@@ -115,6 +130,7 @@ impl RateLimitLease {
         Self {
             is_acquired: true,
             retry_after_seconds: None,
+            remaining: None,
             release: None,
         }
     }
@@ -126,6 +142,7 @@ impl RateLimitLease {
         Self {
             is_acquired: true,
             retry_after_seconds: None,
+            remaining: None,
             release: Some(Box::new(release)),
         }
     }
@@ -134,6 +151,7 @@ impl RateLimitLease {
         Self {
             is_acquired: false,
             retry_after_seconds,
+            remaining: None,
             release: None,
         }
     }
@@ -144,6 +162,18 @@ impl RateLimitLease {
 
     pub fn retry_after_seconds(&self) -> Option<u64> {
         self.retry_after_seconds
+    }
+
+    /// Records the requests left in the partition's quota and the seconds until it is
+    /// fully available again, for the `RateLimit` header.
+    pub fn with_remaining(mut self, remaining: u64, reset_seconds: u64) -> Self {
+        self.remaining = Some((remaining, reset_seconds));
+        self
+    }
+
+    /// The requests left and the seconds until the quota resets, when the limiter reports them.
+    pub fn remaining(&self) -> Option<(u64, u64)> {
+        self.remaining
     }
 }
 
@@ -157,6 +187,20 @@ impl Drop for RateLimitLease {
 
 pub trait RateLimiter: Send + Sync + 'static {
     fn acquire(&self, key: &str) -> RateLimitLease;
+
+    /// The quota, for `RateLimit-Policy` headers. `None` (the default) sends no headers.
+    fn quota(&self) -> Option<RateLimitQuota> {
+        None
+    }
+}
+
+fn ceil_secs(duration: Duration) -> u64 {
+    let secs = duration.as_secs();
+    if duration.subsec_nanos() > 0 {
+        secs + 1
+    } else {
+        secs
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -223,6 +267,13 @@ impl FixedWindowLimiter {
 }
 
 impl RateLimiter for FixedWindowLimiter {
+    fn quota(&self) -> Option<RateLimitQuota> {
+        Some(RateLimitQuota::new(
+            self.options.permit_limit as u64,
+            self.options.window,
+        ))
+    }
+
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
         let window = self.options.window;
@@ -246,13 +297,14 @@ impl RateLimiter for FixedWindowLimiter {
                     entry.count = 0;
                 }
 
+                let reset =
+                    ceil_secs(window.saturating_sub(now.duration_since(entry.window_start)));
                 if entry.count < permit_limit {
                     entry.count += 1;
                     RateLimitLease::acquired()
+                        .with_remaining((permit_limit - entry.count) as u64, reset)
                 } else {
-                    let remaining = window.saturating_sub(now.duration_since(entry.window_start));
-                    let retry_after = remaining.as_secs().max(1);
-                    RateLimitLease::rejected(Some(retry_after))
+                    RateLimitLease::rejected(Some(reset.max(1))).with_remaining(0, reset.max(1))
                 }
             },
         )
@@ -326,6 +378,13 @@ impl SlidingWindowLimiter {
 }
 
 impl RateLimiter for SlidingWindowLimiter {
+    fn quota(&self) -> Option<RateLimitQuota> {
+        Some(RateLimitQuota::new(
+            self.options.permit_limit as u64,
+            self.options.window,
+        ))
+    }
+
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
         let window = self.options.window;
@@ -349,6 +408,14 @@ impl RateLimiter for SlidingWindowLimiter {
                 segments.retain(|seg| now.duration_since(seg.start) < window);
 
                 let total: usize = segments.iter().map(|seg| seg.count).sum();
+                let oldest_reset = |segments: &[Segment]| {
+                    segments
+                        .first()
+                        .map(|oldest| {
+                            ceil_secs(window.saturating_sub(now.duration_since(oldest.start)))
+                        })
+                        .unwrap_or_else(|| ceil_secs(window))
+                };
                 if total < permit_limit {
                     if let Some(last) = segments.last_mut()
                         && now.duration_since(last.start) < segment_duration
@@ -361,6 +428,7 @@ impl RateLimiter for SlidingWindowLimiter {
                         });
                     }
                     RateLimitLease::acquired()
+                        .with_remaining((permit_limit - total - 1) as u64, oldest_reset(segments))
                 } else {
                     let retry_after = segments
                         .first()
@@ -371,7 +439,7 @@ impl RateLimiter for SlidingWindowLimiter {
                                 .max(1)
                         })
                         .unwrap_or_else(|| window.as_secs().max(1));
-                    RateLimitLease::rejected(Some(retry_after))
+                    RateLimitLease::rejected(Some(retry_after)).with_remaining(0, retry_after)
                 }
             },
         )
@@ -428,6 +496,38 @@ impl TokenBucketLimiter {
         }
     }
 
+    /// `permits` requests a minute per partition, with bursts of up to `permits`: a full
+    /// bucket of `permits` tokens, refilled evenly (one token every `60 / permits` seconds).
+    ///
+    /// # Panics
+    ///
+    /// If `permits` is zero.
+    pub fn per_minute(permits: usize) -> Self {
+        Self::per_period(permits, Duration::from_secs(60))
+    }
+
+    /// `permits` requests a second per partition, with bursts of up to `permits`.
+    ///
+    /// # Panics
+    ///
+    /// If `permits` is zero.
+    pub fn per_second(permits: usize) -> Self {
+        Self::per_period(permits, Duration::from_secs(1))
+    }
+
+    fn per_period(permits: usize, period: Duration) -> Self {
+        assert!(permits > 0, "a token bucket needs at least one permit");
+        // One token every `period / permits`, so a drained bucket recovers gradually; at
+        // very high rates, refill in 1000 steps per period instead.
+        let step = period / u32::try_from(permits).unwrap_or(u32::MAX);
+        let options = if step >= Duration::from_millis(1) {
+            TokenBucketOptions::new(permits, 1, step)
+        } else {
+            TokenBucketOptions::new(permits, permits.div_ceil(1_000), period / 1_000)
+        };
+        Self::new(options)
+    }
+
     /// Sets the maximum number of partition entries tracked in memory.
     pub fn with_max_entries(self, max_entries: usize) -> Self {
         self.store
@@ -453,6 +553,18 @@ impl TokenBucketLimiter {
 }
 
 impl RateLimiter for TokenBucketLimiter {
+    /// `token_limit` requests per the time an empty bucket takes to fill.
+    fn quota(&self) -> Option<RateLimitQuota> {
+        let periods = self
+            .options
+            .token_limit
+            .div_ceil(self.options.tokens_per_period.max(1)) as u32;
+        Some(RateLimitQuota::new(
+            self.options.token_limit as u64,
+            self.options.replenishment_period * periods,
+        ))
+    }
+
     fn acquire(&self, key: &str) -> RateLimitLease {
         let now = Instant::now();
         let token_limit = self.options.token_limit;
@@ -499,12 +611,18 @@ impl RateLimiter for TokenBucketLimiter {
 
                 if entry.tokens > 0 {
                     entry.tokens -= 1;
+                    // Seconds until the bucket is full again.
+                    let missing = token_limit - entry.tokens;
+                    let periods = missing.div_ceil(tokens_per_period.max(1)) as u32;
+                    let full_at = (replenishment_period * periods)
+                        .saturating_sub(now.duration_since(entry.last_refill));
                     RateLimitLease::acquired()
+                        .with_remaining(entry.tokens as u64, ceil_secs(full_at))
                 } else {
                     let remaining =
                         replenishment_period.saturating_sub(now.duration_since(entry.last_refill));
                     let retry_after = remaining.as_secs().max(1);
-                    RateLimitLease::rejected(Some(retry_after))
+                    RateLimitLease::rejected(Some(retry_after)).with_remaining(0, retry_after)
                 }
             },
         )
@@ -576,37 +694,235 @@ type RejectedHandler = Arc<
         + Sync,
 >;
 
+type TierFn = Arc<dyn Fn(&RequestContext) -> Option<String> + Send + Sync>;
+
+/// Name of the [`TieredRateLimitPolicy::fallback`] tier in `RateLimit` headers.
+pub const FALLBACK_RATE_LIMIT_TIER: &str = "fallback";
+
 #[derive(Clone)]
 pub struct RateLimitPolicy {
-    limiter: Arc<dyn RateLimiter>,
-    partition_key: Option<PartitionKeyFn>,
+    kind: PolicyKind,
+}
+
+#[derive(Clone)]
+enum PolicyKind {
+    Single {
+        limiter: Arc<dyn RateLimiter>,
+        partition_key: Option<PartitionKeyFn>,
+    },
+    Tiered(Arc<TieredRateLimitPolicy>),
+}
+
+/// What one request acquired: the lease, and the tier and quota for `RateLimit` headers.
+struct Acquired {
+    lease: RateLimitLease,
+    tier: Option<(String, RateLimitQuota)>,
 }
 
 impl RateLimitPolicy {
     pub fn new<L: RateLimiter>(limiter: L) -> Self {
         Self {
-            limiter: Arc::new(limiter),
-            partition_key: None,
+            kind: PolicyKind::Single {
+                limiter: Arc::new(limiter),
+                partition_key: None,
+            },
         }
     }
 
+    /// A policy with a limit per tier, such as a customer's plan: `tier` names the
+    /// request's tier (`None` for anonymous callers), and each tier has its own limiter,
+    /// partitioned per caller. `rustnx-auth` adds `RateLimitPolicy::per_claim("plan")`,
+    /// which reads the tier from a claim.
+    ///
+    /// ```ignore
+    /// RateLimitPolicy::per_tier(|ctx| ctx.header("x-plan").map(str::to_string))
+    ///     .limit("free", TokenBucketLimiter::per_minute(60))
+    ///     .limit("pro", TokenBucketLimiter::per_minute(1_000))
+    ///     .fallback(TokenBucketLimiter::per_minute(10))
+    ///     .partition_by(|ctx| ctx.header("x-customer").map(str::to_string))
+    /// ```
+    pub fn per_tier<F>(tier: F) -> TieredRateLimitPolicy
+    where
+        F: Fn(&RequestContext) -> Option<String> + Send + Sync + 'static,
+    {
+        TieredRateLimitPolicy {
+            tier: Arc::new(tier),
+            limits: HashMap::new(),
+            fallback: None,
+            partition: None,
+            warned: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        }
+    }
+
+    /// Partitions requests by `partition_key` instead of the client IP. On a tiered policy
+    /// this is the caller within a tier, like [`TieredRateLimitPolicy::partition_by`].
     pub fn with_partition_key<F>(mut self, partition_key: F) -> Self
     where
         F: Fn(&RequestContext) -> String + Send + Sync + 'static,
     {
-        self.partition_key = Some(Arc::new(partition_key));
+        match &mut self.kind {
+            PolicyKind::Single {
+                partition_key: key, ..
+            } => *key = Some(Arc::new(partition_key)),
+            PolicyKind::Tiered(tiered) => {
+                let mut tiered = (**tiered).clone();
+                tiered.partition = Some(Arc::new(move |ctx| Some(partition_key(ctx))));
+                self.kind = PolicyKind::Tiered(Arc::new(tiered));
+            }
+        }
         self
     }
 
-    fn resolve_key(&self, context: &RequestContext) -> String {
-        if let Some(partition_key) = &self.partition_key {
-            partition_key(context)
-        } else {
-            context
-                .client_ip()
-                .map(|ip| normalize_rate_limit_ip(&ip))
-                .unwrap_or_else(|| "global".to_string())
+    fn acquire(&self, context: &RequestContext) -> Acquired {
+        match &self.kind {
+            PolicyKind::Single {
+                limiter,
+                partition_key,
+            } => {
+                let key = match partition_key {
+                    Some(partition_key) => partition_key(context),
+                    None => client_partition(context),
+                };
+                Acquired {
+                    lease: limiter.acquire(&key),
+                    tier: None,
+                }
+            }
+            PolicyKind::Tiered(tiered) => tiered.acquire(context),
         }
+    }
+
+    /// Panics when a tiered policy has no fallback, naming the policy.
+    fn validate(&self, name: &str) {
+        if let PolicyKind::Tiered(tiered) = &self.kind {
+            assert!(
+                tiered.fallback.is_some(),
+                "rate limit policy `{name}`: a tiered policy needs .fallback(...) for anonymous callers and unknown tiers"
+            );
+        }
+    }
+}
+
+fn client_partition(context: &RequestContext) -> String {
+    context
+        .client_ip()
+        .map(|ip| normalize_rate_limit_ip(&ip))
+        .unwrap_or_else(|| "global".to_string())
+}
+
+/// A rate limit policy with one limiter per tier; see [`RateLimitPolicy::per_tier`]. Add it
+/// with `add_policy` or `set_default_policy`.
+#[derive(Clone)]
+pub struct TieredRateLimitPolicy {
+    tier: TierFn,
+    limits: HashMap<String, Arc<dyn RateLimiter>>,
+    fallback: Option<Arc<dyn RateLimiter>>,
+    partition: Option<TierFn>,
+    warned: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+/// Unknown tiers logged at most once each, up to this many.
+const MAX_WARNED_TIERS: usize = 1_000;
+
+impl TieredRateLimitPolicy {
+    /// The limit for requests in `tier`.
+    pub fn limit<L: RateLimiter>(mut self, tier: impl Into<String>, limiter: L) -> Self {
+        self.limits.insert(tier.into(), Arc::new(limiter));
+        self
+    }
+
+    /// The limit for anonymous callers and for tiers without a [`Self::limit`] (those are
+    /// logged once as a warning). Required.
+    pub fn fallback<L: RateLimiter>(mut self, limiter: L) -> Self {
+        self.fallback = Some(Arc::new(limiter));
+        self
+    }
+
+    /// The caller within a tier, such as the user id; each caller gets its own bucket.
+    /// `None`, and the default, use the client IP.
+    pub fn partition_by<F>(mut self, partition: F) -> Self
+    where
+        F: Fn(&RequestContext) -> Option<String> + Send + Sync + 'static,
+    {
+        self.partition = Some(Arc::new(partition));
+        self
+    }
+
+    fn acquire(&self, context: &RequestContext) -> Acquired {
+        let tier = (self.tier)(context);
+        let (name, limiter) = match tier {
+            Some(tier) => match self.limits.get(&tier) {
+                Some(limiter) => (tier, limiter),
+                None => {
+                    self.warn_unknown(&tier);
+                    (
+                        FALLBACK_RATE_LIMIT_TIER.to_string(),
+                        self.fallback_limiter(),
+                    )
+                }
+            },
+            None => (
+                FALLBACK_RATE_LIMIT_TIER.to_string(),
+                self.fallback_limiter(),
+            ),
+        };
+        let key = self
+            .partition
+            .as_ref()
+            .and_then(|partition| partition(context))
+            .unwrap_or_else(|| client_partition(context));
+        Acquired {
+            lease: limiter.acquire(&key),
+            tier: limiter.quota().map(|quota| (name, quota)),
+        }
+    }
+
+    fn fallback_limiter(&self) -> &Arc<dyn RateLimiter> {
+        self.fallback
+            .as_ref()
+            .expect("tiered rate limit policies are validated to have a fallback")
+    }
+
+    fn warn_unknown(&self, tier: &str) {
+        let mut warned = self.warned.lock().unwrap_or_else(|p| p.into_inner());
+        if warned.len() < MAX_WARNED_TIERS && warned.insert(tier.to_string()) {
+            tracing::warn!(tier = %tier, "rate limit tier has no limit; using the fallback");
+        }
+    }
+}
+
+impl From<TieredRateLimitPolicy> for RateLimitPolicy {
+    fn from(policy: TieredRateLimitPolicy) -> Self {
+        Self {
+            kind: PolicyKind::Tiered(Arc::new(policy)),
+        }
+    }
+}
+
+/// `"tier";q=limit;w=window` and `"tier";r=remaining;t=reset`, per the IETF RateLimit
+/// header fields draft.
+fn rate_limit_headers(
+    headers: &mut http::HeaderMap,
+    tier: &str,
+    quota: RateLimitQuota,
+    remaining: Option<(u64, u64)>,
+) {
+    let name: String = tier
+        .chars()
+        .filter(|c| (' '..='~').contains(c))
+        .flat_map(|c| match c {
+            '"' | '\\' => vec!['\\', c],
+            c => vec![c],
+        })
+        .collect();
+    let policy = format!("\"{name}\";q={};w={}", quota.limit, ceil_secs(quota.window));
+    if let Ok(value) = HeaderValue::from_str(&policy) {
+        headers.insert(http::HeaderName::from_static("ratelimit-policy"), value);
+    }
+    if let Some((left, reset)) = remaining
+        && let Ok(value) = HeaderValue::from_str(&format!("\"{name}\";r={left};t={reset}"))
+    {
+        headers.insert(http::HeaderName::from_static("ratelimit"), value);
     }
 }
 
@@ -733,13 +1049,28 @@ impl RateLimiterOptions {
         self.add_policy(name, RateLimitPolicy::new(ConcurrencyLimiter::new(options)))
     }
 
-    pub fn set_default_policy(&mut self, policy: RateLimitPolicy) -> &mut Self {
+    /// # Panics
+    ///
+    /// If a tiered policy has no fallback.
+    pub fn set_default_policy(&mut self, policy: impl Into<RateLimitPolicy>) -> &mut Self {
+        let policy = policy.into();
+        policy.validate("default");
         self.default_policy = Some(policy);
         self
     }
 
-    pub fn add_policy(&mut self, name: impl Into<String>, policy: RateLimitPolicy) -> &mut Self {
-        self.policies.insert(name.into(), policy);
+    /// # Panics
+    ///
+    /// If a tiered policy has no fallback.
+    pub fn add_policy(
+        &mut self,
+        name: impl Into<String>,
+        policy: impl Into<RateLimitPolicy>,
+    ) -> &mut Self {
+        let name = name.into();
+        let policy = policy.into();
+        policy.validate(&name);
+        self.policies.insert(name, policy);
         self
     }
 
@@ -800,14 +1131,18 @@ pub(crate) fn rate_limiter_middleware(options: RateLimiterOptions) -> Middleware
                 return next.run(context).await;
             };
 
-            let key = policy.resolve_key(&context);
-            let lease = policy.limiter.acquire(&key);
+            let Acquired { lease, tier } = policy.acquire(&context);
+            let remaining = lease.remaining();
 
             if lease.is_acquired() {
                 context.on_completed(move |_ctx| async move {
                     drop(lease);
                 });
-                next.run(context).await
+                let mut response = next.run(context).await?;
+                if let Some((name, quota)) = &tier {
+                    rate_limit_headers(response.headers_mut(), name, *quota, remaining);
+                }
+                Ok(response)
             } else {
                 let retry_after = lease.retry_after_seconds();
                 let mut response = if let Some(on_rejected) = &options.on_rejected {
@@ -824,6 +1159,9 @@ pub(crate) fn rate_limiter_middleware(options: RateLimiterOptions) -> Middleware
                     && let Ok(val) = HeaderValue::from_str(&seconds.to_string())
                 {
                     response.headers_mut().insert(header::RETRY_AFTER, val);
+                }
+                if let Some((name, quota)) = &tier {
+                    rate_limit_headers(response.headers_mut(), name, *quota, remaining);
                 }
 
                 Ok(response)
