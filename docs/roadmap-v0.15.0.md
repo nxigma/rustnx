@@ -77,17 +77,17 @@ outcome.updated;   // u64
 
 - `DbContext::postgres()`, `mysql()`, `sqlite()` return `Result<&PgPool, Error>` (and the other pools), with a typed `UnsupportedBackend` error, so callers stop writing their own.
 - `db.sql_query::<Price>("SELECT ... WHERE day >= $1").bind(day)` returns entities, mapped with the same model metadata as the fluent API (column names, converters, and the store types from 0.13.0). Missing columns fail with the column name; extra columns are ignored.
-- `db.sql_query_as::<T>` maps to any `#[derive(Projection)]` type for read models.
+- `db.sql_query_as::<T>` maps by position to tuples and `#[derive(FromRow)]` types for read models; `sql_execute` runs statements with bound values.
 - Raw queries run inside the current transaction when there is one, and they apply no global query filters. The docs say so.
 
 ### D4. Filters reusable in raw SQL
 
-A filter expression (`ColumnExpr`, `Expr`) renders to a SQL fragment with numbered parameters for a given backend:
+`DbSet::filter_sql` renders a filter expression (`ColumnExpr`) to a SQL fragment with numbered parameters:
 
 ```rust
 let filter = Price::DAY.gte(day) & Price::INSTRUMENT_ID.is_in(ids);
 let prices = db.prices().filter(filter.clone()).to_list().await?;
-let fragment = filter.to_sql(Backend::Postgres, ParamStart(2))?;   // ("day" >= $2 AND ...), params
+let fragment = db.prices.filter_sql(filter, 2)?;   // ("day" >= $2 AND ...), params
 let rows = db.sql_query::<Price>(&format!("SELECT ... WHERE {}", fragment.sql))
     .bind(x)
     .bind_all(fragment.params)
@@ -95,7 +95,7 @@ let rows = db.sql_query::<Price>(&format!("SELECT ... WHERE {}", fragment.sql))
     .await?;
 ```
 
-Navigation filters (correlated subqueries) are rendered too. Table aliases are explicit (`to_sql_as("p", ...)`) so a fragment fits a hand-written `FROM prices p`.
+The fragment renders against the context's backend and model, so navigation filters (correlated subqueries) work too. Columns are unqualified, so the fragment fits `FROM prices` and `FROM prices p`. Navigation subqueries name the table, so they need `FROM prices` without an alias.
 
 ### D5. Custom column types
 
@@ -153,7 +153,7 @@ Acceptance: inserted/updated counts are correct on all three backends for new ro
 
 D3, D4.
 
-Acceptance: `sql_query::<Entity>` maps the same rows as the fluent query, including converters and nullable columns; a filter gives the same rows through `filter()` and through `to_sql()` in raw SQL on every backend; raw queries join an open transaction.
+Acceptance: `sql_query::<Entity>` maps the same rows as the fluent query, including converters and nullable columns; a filter gives the same rows through `filter()` and through `filter_sql()` in raw SQL on every backend; raw queries join an open transaction.
 
 ### Phase 3 — API keys (2–3 days)
 
@@ -179,6 +179,6 @@ Total: about 12–16 working days.
 |---|---|
 | MySQL upserts match any unique key, not the chosen columns | Document it; check at build that the chosen columns are unique; return counts as MySQL reports them. |
 | The SQLite inserted/updated split costs an extra query | Only `upsert_on` with outcome does it. Document the cost. |
-| `to_sql` fragments get combined with untrusted strings | Fragments always use parameters, and the docs show `bind_all`. Identifiers come from the model, never from input. |
+| `filter_sql` fragments get combined with untrusted strings | Fragments always use parameters, and the docs show `bind_all`. Identifiers come from the model, never from input. |
 | API key caching delays revocation | Short default TTL, `invalidate(prefix)`, and a documented setting of TTL 0 for "check every request". |
 | A PostGIS CI image slows CI | Run the PostGIS test only in the PostgreSQL job, with the image cached. |

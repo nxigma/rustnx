@@ -586,10 +586,65 @@ let here = db.places.query().filter(Place::LOCATION.eq(Geometry(ewkb))).to_list(
   - Do not use custom types as keys or concurrency tokens: the change tracker compares those without the cast.
   - For spatial functions (`ST_DWithin`, `ST_Distance`), use raw SQL or a `sea_query` expression.
 - **`NULL`.** `null_value()` (default `Value::Bytes(None)`) is the typed `NULL` bound for `Option<T>` fields.
+## Raw SQL
+
+For queries the fluent API cannot express (window functions, CTEs, vendor syntax), write SQL and keep the model's row mapping, the active transaction, and the same typed filters. Placeholders follow the backend: `$1, $2, ...` on PostgreSQL, `?` on SQLite and MySQL.
+
+```rust
+// Rows mapped to an entity with the model's mapping (column names, converters, NULLs).
+let recent: Vec<Price> = db
+    .core()
+    .sql_query::<Price>("SELECT * FROM prices WHERE day >= $1 ORDER BY id")
+    .bind(day)
+    .to_list()
+    .await?;
+
+// Rows mapped by position to a tuple or a #[derive(FromRow)] type.
+let totals: Vec<(String, i64)> = db
+    .core()
+    .sql_query_as::<(String, i64)>("SELECT instrument, SUM(volume) FROM prices GROUP BY instrument")
+    .to_list()
+    .await?;
+
+// A statement with bound values; returns the affected rows.
+let n = db.core().sql_execute("UPDATE prices SET note = $1 WHERE day < $2").bind("old").bind(day).execute().await?;
+```
+
+- **Mapping:** `sql_query::<E>` decodes columns by name: select every mapped column (`SELECT *` or a list). Extra columns are ignored, and a missing one fails with `DataError::Database` naming it. `sql_query_as::<T>` decodes by position.
+- **Binding:** `bind(value)` takes anything `sea_query::Value` converts from. `bind_value(&domain_value)` takes a `DbValue`, including types with a `ValueConverter`. `bind_all(values)` binds a list in order.
+- **Transactions:** raw queries and commands run inside the transaction opened with `begin_transaction`, if one is open.
+- **What does not apply:** global query filters and change tracking. Command interceptors see `sql_execute` as `CommandKind::Sql`.
+
+**One filter for both paths.** `filter_sql` renders a typed filter to a SQL condition and its parameters, so the filter written for `query().filter(...)` also serves raw SQL:
+
+```rust
+let filter = Price::DAY.ge(day).and(Price::INSTRUMENT_ID.is_in(ids));
+let page = db.prices.query().filter(filter.clone()).to_list().await?;
+
+let fragment = db.prices.filter_sql(filter, 2)?; // PostgreSQL placeholders start at $2
+let latest: Vec<Price> = db
+    .core()
+    .sql_query::<Price>(format!(
+        "SELECT * FROM (SELECT p.*, row_number() OVER (PARTITION BY instrument_id ORDER BY day DESC) AS rn \
+         FROM prices p WHERE p.close > $1 AND ({})) t WHERE rn = 1",
+        fragment.sql
+    ))
+    .bind(0)
+    .bind_all(fragment.params)
+    .to_list()
+    .await?;
+```
+
+- **Placeholders:** values are always parameters and are never inlined. On SQLite and MySQL the placeholders are `?`, so bind in the order they appear in the SQL.
+- **Columns:** they render unqualified (`"day"`), so the fragment works with `FROM prices` and `FROM prices p` alike.
+- **Navigations:** navigation filters render as correlated subqueries that name the table. Use them with `FROM prices`, without an alias.
+- **Global filters:** the model's global query filters are not added.
 
 ## Raw `sqlx` Access
 
-Use the driver-specific accessors on `DbPool` and `DbRow`:
+`db.core().postgres()`, `mysql()`, and `sqlite()` return the sqlx pool, or `DataError::UnsupportedBackend` on another backend. Statements sent through the pool do not join a transaction opened with `begin_transaction`; use `sql_query` / `sql_execute` inside one.
+
+The `Option`-returning accessors on `DbPool` and `DbRow` remain:
 
 ```rust
 if let Some(pg) = pool.as_postgres() {
