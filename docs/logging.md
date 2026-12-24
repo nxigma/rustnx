@@ -34,4 +34,4 @@ app.use_http_logging_with(|options| {
 });
 ```
 
-Requests are logged with method, path, status code, and latency (`elapsed_ms`), using `info` for `< 400`, `warn` for `4xx`, and `error` for `5xx` or unhandled errors.
+Requests are logged with method, path, status code, and latency (`elapsed_ms`), using `info` for `< 400`, `warn` for `4xx`, and `error` for `5xx`. The status is the one sent to the client: an unknown route is logged as a `404` warning, an oversized body as a `413` warning, and an error a handler returns with the status its exception handler chose, plus the error message (`error=...`).

@@ -663,7 +663,10 @@ pub(crate) fn antiforgery_middleware() -> Middleware {
             None => antiforgery.options().enforce_by_default,
         };
 
+        // A rejected body ends in its own error (413 / 408 / 400) without calling the
+        // endpoint; checking a form token in the empty body would mask it with a 403.
         if !should_enforce
+            || context.is_body_rejected()
             || is_safe_http_method(context.method())
             || antiforgery.is_request_valid(&context)
         {

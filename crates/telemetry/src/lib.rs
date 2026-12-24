@@ -817,6 +817,8 @@ async fn run_telemetry_middleware(
     };
 
     context.insert_typed_item(trace_ctx.clone());
+    // Problem Details `traceId` and error logs use the same id as `X-Trace-Id`.
+    context.set_trace_identifier(trace_ctx.trace_id.clone());
 
     let method = context.method().as_str().to_string();
     let path = context.path().to_string();
@@ -835,7 +837,7 @@ async fn run_telemetry_middleware(
     let result = CURRENT_TRACE_CONTEXT
         .scope(
             trace_ctx.clone(),
-            next.run(context).instrument(span.clone()),
+            next.run(context.clone()).instrument(span.clone()),
         )
         .await;
     let elapsed = start.elapsed().as_secs_f64();
@@ -850,7 +852,15 @@ async fn run_telemetry_middleware(
             Ok(response)
         }
         Err(err) => {
-            metrics.record_http_request(&method, 500, elapsed);
+            // The status is known only once the error becomes a response (a 404, a 413, or
+            // whatever an exception handler chose): record it and add the trace headers then.
+            context.on_starting(move |response| {
+                let status = response.status().as_u16();
+                span.record("status", status);
+                metrics.record_http_request(&method, status, elapsed);
+                // Header values built from a generated trace context are always valid.
+                let _ = inject_trace_headers(response.headers_mut(), &trace_ctx);
+            });
             Err(err)
         }
     }

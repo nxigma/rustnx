@@ -212,3 +212,63 @@ fn custom_metrics_render_in_prometheus_format() {
     assert!(out.contains("queue_depth 7"));
     assert!(out.contains("db_query_seconds_count 1"));
 }
+
+#[tokio::test]
+async fn errors_are_counted_with_their_final_status_and_carry_trace_headers() {
+    let mut builder = WebApplication::builder();
+    builder.configure_server(|opts| opts.max_body_size_bytes = 8);
+    builder.services().add_telemetry(|_| {});
+    let mut app = builder.build();
+    app.use_telemetry();
+    app.map_metrics("/metrics").unwrap();
+    app.map_post("/upload", || async { Results::ok() }).unwrap();
+
+    // An unknown route is returned as an error and becomes a 404 after the middleware.
+    let not_found = app.handle(request("GET", "/wp-admin")).await;
+    assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    assert!(not_found.headers().contains_key("x-trace-id"));
+    assert!(not_found.headers().contains_key("traceparent"));
+
+    // A body over the limit is rejected before the endpoint, but still measured.
+    let too_large = app
+        .handle(
+            Request::builder()
+                .method("POST")
+                .uri("/upload")
+                .body(Full::new(Bytes::from_static(b"0123456789")))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(too_large.headers().contains_key("x-trace-id"));
+
+    let metrics = app.handle(request("GET", "/metrics")).await;
+    let body = String::from_utf8(metrics.into_body().into_bytes().await.unwrap().to_vec()).unwrap();
+    assert!(
+        body.contains("http_requests_total{method=\"GET\",status=\"404\"} 1"),
+        "{body}"
+    );
+    assert!(
+        body.contains("http_requests_total{method=\"POST\",status=\"413\"} 1"),
+        "{body}"
+    );
+    assert!(!body.contains("status=\"500\""), "{body}");
+}
+
+#[tokio::test]
+async fn problem_trace_id_matches_the_x_trace_id_header() {
+    let mut builder = WebApplication::builder();
+    builder.services().add_telemetry(|_| {});
+    let mut app = builder.build();
+    app.use_telemetry();
+    app.map_get("/id", |ctx: rustnx_web::RequestContext| async move {
+        Results::text(StatusCode::OK, ctx.trace_identifier().to_string())
+    })
+    .unwrap();
+
+    // No incoming traceparent: telemetry starts a new W3C trace.
+    let res = app.handle(request("GET", "/id")).await;
+    let header = res.headers()["x-trace-id"].to_str().unwrap().to_string();
+    let body = String::from_utf8(res.into_body().into_bytes().await.unwrap().to_vec()).unwrap();
+    assert_eq!(body, header);
+}

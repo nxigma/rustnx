@@ -893,10 +893,28 @@ impl WebApplication {
             client_ip,
             request_token,
             timed_out.clone(),
+            body_result.is_err(),
         );
 
         let pipeline_result: WebResult<WebResponse> = match body_result {
-            Err(body_err) => Err(body_err),
+            Err(body_err) if self.middleware.is_empty() => Err(body_err),
+            // A rejected body still goes through the middleware, so CORS, logging, metrics,
+            // and trace headers cover the 413 / 408 / 400; the endpoint is never called.
+            Err(body_err) => {
+                let terminal: Handler = Arc::new(move |_context| {
+                    let error = body_err.clone_for_handler();
+                    Box::pin(async move { Err(error) })
+                });
+                let pipeline = Next::chain(Arc::clone(&self.middleware), terminal);
+                let execution = futures_catch_unwind(pipeline.call(context.clone()));
+                await_execution(
+                    execution,
+                    self.server_options.request_timeout,
+                    timed_out.as_deref(),
+                    context.cancellation_token(),
+                )
+                .await
+            }
             Ok(_) => {
                 if self.middleware.is_empty() {
                     let execution = futures_catch_unwind(dispatch_route(route, context.clone()));

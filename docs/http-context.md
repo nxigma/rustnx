@@ -11,7 +11,8 @@
 | `header(name)` / `headers()` | Case-insensitive header lookup and full `HeaderMap` |
 | `body()` | Bounded request payload `Bytes` |
 | `services()` | Per-request scoped `ServiceProvider` |
-| `trace_identifier()` | Unique correlation ID for the current request (`rustnx-...`) |
+| `trace_identifier()` | Correlation ID for the current request: the trace id of an incoming `traceparent` or of the trace `use_telemetry` started (the same value as `X-Trace-Id`), else `rustnx-<process>-<sequence>` with a random prefix per process |
+| `set_trace_identifier(id)` | Sets it, for tracing middleware; returns `false` if it was already read or set |
 | `cancellation_token()` | Cooperative `CancellationToken` cancelled on timeout or server shutdown |
 | `insert_item` / `get_item` / `insert_typed_item` / `get_typed_item` | Per-request state dictionary and type-keyed feature bag (`items`) |
 
@@ -59,7 +60,7 @@ builder.configure_server(|opts| {
 });
 ```
 
-- **`max_body_size_bytes`**: Enforced both on `Content-Length` headers and incrementally while streaming body frames.
+- **`max_body_size_bytes`**: Enforced both on `Content-Length` headers and incrementally while streaming body frames. The `413` still passes through the middleware (CORS headers, logs, metrics), but the endpoint is not called; `context.is_body_rejected()` tells middleware that the body is missing.
 - **Per-route override**: `.with_max_body_size_bytes(bytes)` on a route builder or route group overrides the server default for those endpoints, so a single upload or webhook route can accept larger (or smaller) bodies without weakening every route.
 - **`request_timeout`**: Cancels the request's `CancellationToken` before dropping the handler future and returns `503 Service Unavailable` (`https://nxigma.dev/problems/timeout`).
 - **`header_read_timeout`**: Maximum time to receive the request line and headers. Slow or stalled clients are disconnected. `None` disables it.

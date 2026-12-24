@@ -2,6 +2,12 @@
 
 Middleware components form an onion pipeline around routing and endpoint execution. Global middleware runs in registration order for every incoming request, including `404 Not Found` and `405 Method Not Allowed`.
 
+### Errors and the Final Status
+
+Routing failures (`404`, `405`), rejected bodies, and handler errors travel back through the pipeline as `Err(WebError)`; they become responses only after the outermost middleware returns, through the exception handlers (which may choose any status). Middleware that needs the status that is actually sent, such as logging, metrics, or response headers, should register `context.on_starting(|response| ...)`: the hook runs on the final response, error responses included. `use_http_logging`, `use_telemetry`, and `use_cors` work this way.
+
+A request body over the size limit (`413`), too slow (`408`), or unreadable (`400`) is rejected before the endpoint, but the middleware still runs, so the error response gets CORS headers, logs, metrics, and trace headers. In that case `context.is_body_rejected()` is `true`, `context.body()` is empty, and the endpoint is never called: middleware that reads the body should pass such requests on unchanged (`use_antiforgery` does).
+
 ## Closure Middleware (`use_middleware`)
 
 ```rust
