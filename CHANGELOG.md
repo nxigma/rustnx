@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `docs/auth-security.md` covers database-backed API keys and per-plan rate limits (threats, defenses, regression tests, residual risks such as the per-process key cache). `SECURITY.md` lists every crate in scope, the supported version, the new defaults, and the middleware order for per-plan limits.
+- A full API key cache now drops expired entries, then unknown ids, before known keys, so a flood of guessed keys cannot evict real ones. New regression tests: store errors fail closed and are not cached; tier names cannot inject `RateLimit` header parameters.
+
 ### Added
 
 - **Leaner builds (`rustnx-data`)**: sea-query's SQL dialects follow the driver features (`sqlite` → `backend-sqlite`, ...), so a PostgreSQL-only build no longer compiles the SQLite and MySQL query builders. Rendering SQL for a backend whose feature is off panics with the feature to enable. `docs/quick-start.md` → Choosing Features lists what each `rustnx` feature brings in. Every single-driver build (`--no-default-features --features sqlite|postgres|mysql`) now passes clippy and its tests: driver-specific tests and SQLite-only helpers are gated, and the `native_types` example declares its required features.
