@@ -275,3 +275,45 @@ fn one_validation_source_is_required() {
     });
     assert!(error.unwrap().contains("with_store"));
 }
+
+/// A store whose database is down: every lookup fails.
+struct BrokenStore(Arc<AtomicUsize>);
+
+impl ApiKeyStore for BrokenStore {
+    fn find<'a>(&'a self, _id: &'a str) -> ApiKeyStoreFuture<'a> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("connection refused".to_string()) })
+    }
+}
+
+#[tokio::test]
+async fn store_errors_fail_closed_and_are_not_cached() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut builder = WebApplication::builder();
+    let counter = calls.clone();
+    builder
+        .services()
+        .add_singleton(move |_| Ok(BrokenStore(counter.clone())));
+    builder.services().add_authentication().add_api_key(|o| {
+        o.with_store::<BrokenStore>().with_key_tag("rnx_live");
+    });
+    builder.services().add_authorization();
+    let mut app = builder.build();
+    app.use_authentication();
+    app.use_authorization();
+    app.map_get("/me", || async { Results::ok() })
+        .unwrap()
+        .require_authorization();
+
+    let key = ApiKey::generate("rnx_live").key;
+    for _ in 0..2 {
+        let res = app.handle(get("/me", Some(&key))).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert!(!body(res).await.contains("connection refused"));
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "errors are retried, not cached"
+    );
+}

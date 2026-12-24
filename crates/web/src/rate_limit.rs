@@ -1197,3 +1197,22 @@ pub(crate) fn rate_limiter_middleware(options: RateLimiterOptions) -> Middleware
         }
     })
 }
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+
+    #[test]
+    fn tier_names_are_quoted_and_cannot_inject_header_parameters() {
+        let tier = Tier::new(
+            "pro\";q=999999;w=1\r\nX-Evil: 1\\",
+            Arc::new(TokenBucketLimiter::per_minute(10)),
+        );
+        let headers = tier.headers.expect("token buckets report a quota");
+        assert_eq!(&*headers.quoted, r#""pro\";q=999999;w=1X-Evil: 1\\""#);
+        assert_eq!(
+            headers.policy.to_str().unwrap(),
+            r#""pro\";q=999999;w=1X-Evil: 1\\";q=10;w=60"#
+        );
+    }
+}

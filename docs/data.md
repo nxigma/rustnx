@@ -612,6 +612,7 @@ let n = db.core().sql_execute("UPDATE prices SET note = $1 WHERE day < $2").bind
 
 - **Mapping:** `sql_query::<E>` decodes columns by name: select every mapped column (`SELECT *` or a list). Extra columns are ignored, and a missing one fails with `DataError::Database` naming it. `sql_query_as::<T>` decodes by position.
 - **Binding:** `bind(value)` takes anything `sea_query::Value` converts from. `bind_value(&domain_value)` takes a `DbValue`, including types with a `ValueConverter`. `bind_all(values)` binds a list in order.
+- **Injection:** pass values with `bind`, `bind_value`, and `bind_all`, never by formatting them into the SQL text. `filter_sql` fragments contain only placeholders and column names from the model, so appending one is safe; anything else spliced into the SQL string must not come from input.
 - **Transactions:** raw queries and commands run inside the transaction opened with `begin_transaction`, if one is open.
 - **What does not apply:** global query filters and change tracking. Command interceptors see `sql_execute` as `CommandKind::Sql`.
 

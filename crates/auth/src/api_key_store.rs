@@ -216,7 +216,12 @@ impl ApiKeyCache {
         }
         let mut entries = self.lock();
         if entries.len() >= CACHE_CAPACITY {
+            // Expired entries first, then unknown ids (a flood of guessed keys must not
+            // evict real ones), and everything only as a last resort.
             entries.retain(|_, (stored_at, _)| stored_at.elapsed() < ttl);
+            if entries.len() >= CACHE_CAPACITY {
+                entries.retain(|_, (_, entry)| entry.is_some());
+            }
             if entries.len() >= CACHE_CAPACITY {
                 entries.clear();
             }
@@ -235,6 +240,24 @@ impl ApiKeyCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_unknown_ids_does_not_evict_known_keys() {
+        let cache = ApiKeyCache::default();
+        let ttl = Duration::from_secs(60);
+        let principal = ClaimsPrincipal::authenticated("ApiKey", Vec::new());
+        cache.put(
+            "ApiKey",
+            "real",
+            ttl,
+            Some(StoredApiKey::new("hash", principal)),
+        );
+        for i in 0..CACHE_CAPACITY + 10 {
+            cache.put("ApiKey", &format!("guess{i}"), ttl, None);
+        }
+        assert!(matches!(cache.get("ApiKey", "real", ttl), Some(Some(_))));
+        assert!(cache.lock().len() <= CACHE_CAPACITY);
+    }
 
     #[test]
     fn generated_keys_parse_hash_and_verify() {
