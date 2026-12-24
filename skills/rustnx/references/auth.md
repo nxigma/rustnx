@@ -100,6 +100,8 @@ builder
     });
 ```
 
+- Database-backed keys: implement `ApiKeyStore::find(id)` (return `StoredApiKey::new(hash, principal)` or `None` when unknown or revoked), register it scoped, and use `o.with_store::<S>().with_key_tag("rnx_live")`. Issue keys with `ApiKey::generate("rnx_live")` (store `id` and `hash`, show `key` once). Lookups are cached 60 s (`with_cache_ttl`); call `ApiKeyCache::invalidate(id)` from DI on revocation. Do not hand-roll hashing, prefixes, or caches.
+- `with_service_validator(|key, services| ...)` gets the request's services; resolve dependencies there instead of building a `DbContext` in the validator.
 - Default header is `X-Api-Key`; change with `.with_header`.
 - Compare secrets with `constant_time_eq` or fixed-length cryptographic digests, never `==`.
 - The validator returns `Option<ClaimsPrincipal>`; `None` rejects the request.
