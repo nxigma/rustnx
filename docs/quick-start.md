@@ -10,7 +10,7 @@ Add `rustnx` to your `Cargo.toml`:
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.14", features = ["web"] }
+rustnx = { version = "0.15", features = ["web"] }
 ```
 
 ```rust
