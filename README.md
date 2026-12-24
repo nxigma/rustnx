@@ -154,7 +154,6 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [v0.14.0 Roadmap: Relations in Queries](./docs/roadmap-v0.14.0.md) (released in 0.14.0)
 - [v0.14.1 Roadmap: Workspace Tooling](./docs/roadmap-v0.14.1.md) (released in 0.14.1)
 - [v0.15.0 Roadmap: Real-World Data and Access](./docs/roadmap-v0.15.0.md) (released in 0.15.0)
-- [v0.15.0 Roadmap: Real-World Data and Access](./docs/roadmap-v0.15.0.md) (planned)
 
 ## Trademark Notice
 
