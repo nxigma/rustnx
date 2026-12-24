@@ -54,8 +54,13 @@ pub fn http_logging_middleware(options: HttpLoggingOptions) -> Middleware {
                 Err(error) => {
                     // The status is known only once the error becomes a response (a 404, a
                     // 413, or whatever an exception handler chose), so log it then.
+                    // The hook runs after the request's span (such as `use_telemetry`'s
+                    // `http.request`) has been left: enter it again so the line keeps its
+                    // trace context, as it does on the `Ok` path.
                     let message = error.to_string();
+                    let span = tracing::Span::current();
                     ctx.on_starting(move |response| {
+                        let _entered = span.enter();
                         let status = response.status().as_u16();
                         log_completed(&method, &target, status, start, Some(&message));
                     });

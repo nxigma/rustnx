@@ -168,3 +168,33 @@ async fn antiforgery_does_not_mask_an_oversized_upload_with_a_403() {
         .await;
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn an_error_log_line_keeps_the_request_span() {
+    use tracing::Instrument;
+
+    let (logs, _guard) = capture_logs();
+    let mut app = WebApplication::builder().build();
+    // Stands in for `use_telemetry`, which runs the rest of the pipeline in its span.
+    app.use_middleware(|ctx: RequestContext, next| async move {
+        let span = tracing::info_span!("http.request", trace_id = "4bf92f35");
+        next.run(ctx).instrument(span).await
+    });
+    app.use_http_logging();
+
+    let response = app
+        .handle(
+            Request::get("/missing")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let logs = logs.text();
+    let line = log_line(&logs, "/missing");
+    assert!(
+        line.contains("http.request{trace_id=\"4bf92f35\"}"),
+        "{line}"
+    );
+}
