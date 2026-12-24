@@ -2,7 +2,11 @@
 
 use rustnx_web::{RateLimitPolicy, TieredRateLimitPolicy};
 
-use crate::claims::AuthContextExt;
+use std::sync::Arc;
+
+use rustnx_web::RequestContext;
+
+use crate::claims::{ClaimsPrincipal, USER_ITEM_KEY};
 
 /// Adds [`per_claim`](Self::per_claim) to [`RateLimitPolicy`].
 pub trait ClaimRateLimitExt {
@@ -30,18 +34,18 @@ impl ClaimRateLimitExt for RateLimitPolicy {
     fn per_claim(claim_type: impl Into<String>) -> TieredRateLimitPolicy {
         let claim_type = claim_type.into();
         RateLimitPolicy::per_tier(move |ctx| {
-            let user = ctx.user();
-            if !user.is_authenticated {
-                return None;
-            }
+            let user = authenticated_user(ctx)?;
             user.find_first(&claim_type).map(str::to_string)
         })
         .partition_by(|ctx| {
-            let user = ctx.user();
-            if !user.is_authenticated {
-                return None;
-            }
+            let user = authenticated_user(ctx)?;
             user.subject().map(|sub| format!("user:{sub}"))
         })
     }
+}
+
+/// The signed-in user without cloning the principal (`ctx.user()` clones it).
+fn authenticated_user(ctx: &RequestContext) -> Option<Arc<ClaimsPrincipal>> {
+    ctx.get_item::<ClaimsPrincipal>(USER_ITEM_KEY)
+        .filter(|user| user.is_authenticated)
 }

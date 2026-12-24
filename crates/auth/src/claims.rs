@@ -1,7 +1,7 @@
 use rustnx_web::{FromRequest, RequestContext, WebResult};
 use serde::Serialize;
 
-const USER_ITEM_KEY: &str = "rustnx.auth.user";
+pub(crate) const USER_ITEM_KEY: &str = "rustnx.auth.user";
 
 /// A single identity claim (`type` and `value`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
