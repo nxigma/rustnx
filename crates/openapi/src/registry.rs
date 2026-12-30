@@ -156,22 +156,66 @@ pub fn sanitize_component_name(raw: &str) -> String {
     }
 }
 
-/// Document-scoped `schemars` 1.x generator & `$ref` component registry.
-///
-/// Enforces:
-/// - Single `SchemaGenerator` instance per generated OpenAPI document
-/// - Draft 2020-12 schemas routed directly to `#/components/schemas/`
-/// - Fail-closed name collision checks (or `UseSchemaId` / `schema_reference_id`)
-/// - Clean rejection of recursive inline schemas
-pub struct OpenApiSchemaRegistry {
+/// Which way a schema is used: request bodies and parameters are deserialized, responses are
+/// serialized. `schemars` describes the two separately (for example, a serialized `Option<T>`
+/// field is always present, possibly `null`, while a deserialized one may be left out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direction {
+    Request,
+    Response,
+}
+
+/// Suffix of the request-side component when a type's request and response schemas differ.
+pub(crate) const INPUT_COMPONENT_SUFFIX: &str = "Input";
+
+/// Generator and per-type state for one [`Direction`].
+struct DirectionState {
     generator: SchemaGenerator,
-    conflict_policy: NameConflictPolicy,
-    schema_reference_id: Option<SchemaReferenceIdFn>,
-    claimed_names: HashMap<String, (TypeId, &'static str)>,
     type_final_names: HashMap<TypeId, String>,
     raw_to_final_names: HashMap<String, String>,
     inlined_types: HashMap<TypeId, Value>,
     inlined_raw_names: HashMap<String, Value>,
+}
+
+impl DirectionState {
+    fn new(direction: Direction) -> Self {
+        let mut settings = SchemaSettings::draft2020_12();
+        settings.definitions_path = "/components/schemas".into();
+        settings.meta_schema = None;
+        let settings = match direction {
+            Direction::Request => settings.for_deserialize(),
+            Direction::Response => settings.for_serialize(),
+        };
+        Self {
+            generator: SchemaGenerator::new(settings),
+            type_final_names: HashMap::new(),
+            raw_to_final_names: HashMap::new(),
+            inlined_types: HashMap::new(),
+            inlined_raw_names: HashMap::new(),
+        }
+    }
+}
+
+/// Document-scoped `schemars` 1.x generator & `$ref` component registry.
+///
+/// Enforces:
+/// - One `SchemaGenerator` per direction per generated OpenAPI document: request bodies and
+///   parameters use the deserialize contract, responses the serialize contract
+/// - Draft 2020-12 schemas routed directly to `#/components/schemas/`
+/// - Fail-closed name collision checks (or `UseSchemaId` / `schema_reference_id`), shared by
+///   both directions
+/// - Clean rejection of recursive inline schemas
+///
+/// A type whose request and response schemas are equal is one component; when they differ,
+/// the response keeps the name and the request side gets an `Input` suffix.
+///
+/// The public methods describe request-side schemas, as before the split.
+pub struct OpenApiSchemaRegistry {
+    request: DirectionState,
+    response: DirectionState,
+    conflict_policy: NameConflictPolicy,
+    schema_reference_id: Option<SchemaReferenceIdFn>,
+    claimed_names: HashMap<String, (TypeId, &'static str)>,
     uses_problem_details: bool,
 }
 
@@ -180,27 +224,36 @@ impl OpenApiSchemaRegistry {
         conflict_policy: NameConflictPolicy,
         schema_reference_id: Option<SchemaReferenceIdFn>,
     ) -> Self {
-        let mut settings = SchemaSettings::draft2020_12();
-        settings.definitions_path = "/components/schemas".into();
-        settings.meta_schema = None;
-
         Self {
-            generator: SchemaGenerator::new(settings),
+            request: DirectionState::new(Direction::Request),
+            response: DirectionState::new(Direction::Response),
             conflict_policy,
             schema_reference_id,
             claimed_names: HashMap::new(),
-            type_final_names: HashMap::new(),
-            raw_to_final_names: HashMap::new(),
-            inlined_types: HashMap::new(),
-            inlined_raw_names: HashMap::new(),
             uses_problem_details: false,
         }
     }
 
-    /// Resolves a schema by `TypeId`, falling back to built-in primitives or [`ProblemDetails`]
-    /// when no [`OpenApiSchemaEntry`] is explicitly registered.
+    fn state(&mut self, direction: Direction) -> &mut DirectionState {
+        match direction {
+            Direction::Request => &mut self.request,
+            Direction::Response => &mut self.response,
+        }
+    }
+
+    /// Resolves a request-side schema by `TypeId`, falling back to built-in primitives or
+    /// [`ProblemDetails`] when no [`OpenApiSchemaEntry`] is explicitly registered.
     pub fn resolve_schema(
         &mut self,
+        type_id: TypeId,
+        entries: &HashMap<TypeId, OpenApiSchemaEntry>,
+    ) -> Result<Option<Value>> {
+        self.resolve_schema_for(Direction::Request, type_id, entries)
+    }
+
+    pub(crate) fn resolve_schema_for(
+        &mut self,
+        direction: Direction,
         type_id: TypeId,
         entries: &HashMap<TypeId, OpenApiSchemaEntry>,
     ) -> Result<Option<Value>> {
@@ -212,26 +265,41 @@ impl OpenApiSchemaRegistry {
         }
 
         if let Some(entry) = entries.get(&type_id) {
-            return self.register_entry(entry).map(Some);
+            return self.register_entry_for(direction, entry).map(Some);
         }
 
         Ok(builtin_primitive_schema(type_id))
     }
 
-    /// Expands a type's direct JSON Schema using the shared document generator without
-    /// inserting the outer container type itself into `components.schemas`.
+    /// Expands a type's direct request-side JSON Schema (parameters) using the shared document
+    /// generator without inserting the outer container type itself into `components.schemas`.
     pub(crate) fn expand_direct_schema(&mut self, entry: &OpenApiSchemaEntry) -> Value {
-        (entry.direct_schema_fn)(&mut self.generator).to_value()
+        (entry.direct_schema_fn)(&mut self.request.generator).to_value()
     }
 
-    /// Looks up a raw component definition generated so far by `$ref` string.
+    /// Looks up a raw request-side component definition generated so far by `$ref` string.
     pub(crate) fn lookup_raw_definition(&self, ref_str: &str) -> Option<&Value> {
+        Self::lookup_in(&self.request, ref_str)
+    }
+
+    /// Whether `direction` has generated a raw component definition for `ref_str` so far.
+    pub(crate) fn has_raw_definition(&self, direction: Direction, ref_str: &str) -> bool {
+        let state = match direction {
+            Direction::Request => &self.request,
+            Direction::Response => &self.response,
+        };
+        Self::lookup_in(state, ref_str).is_some()
+    }
+
+    fn lookup_in<'a>(state: &'a DirectionState, ref_str: &str) -> Option<&'a Value> {
         let name = extract_component_ref_name_str(ref_str)?;
-        self.generator
+        state
+            .generator
             .definitions()
             .get(&name)
-            .or_else(|| self.inlined_raw_names.get(&name))
+            .or_else(|| state.inlined_raw_names.get(&name))
     }
+
     /// Marks `ProblemDetails` as used by the document so it is included in `components.schemas`.
     pub fn problem_details_ref(&mut self) -> Value {
         self.uses_problem_details = true;
@@ -240,17 +308,27 @@ impl OpenApiSchemaRegistry {
         })
     }
 
-    /// Generates and registers the JSON Schema for an [`OpenApiSchemaEntry`] using the shared
-    /// document `SchemaGenerator`.
+    /// Generates and registers the request-side JSON Schema for an [`OpenApiSchemaEntry`].
     pub fn register_entry(&mut self, entry: &OpenApiSchemaEntry) -> Result<Value> {
-        if let Some(final_name) = self.type_final_names.get(&entry.type_id) {
-            return Ok(json!({
-                "$ref": format!("{COMPONENT_REF_PREFIX}{final_name}")
-            }));
-        }
+        self.register_entry_for(Direction::Request, entry)
+    }
 
-        if let Some(inlined) = self.inlined_types.get(&entry.type_id) {
-            return Ok(inlined.clone());
+    pub(crate) fn register_entry_for(
+        &mut self,
+        direction: Direction,
+        entry: &OpenApiSchemaEntry,
+    ) -> Result<Value> {
+        {
+            let state = self.state(direction);
+            if let Some(final_name) = state.type_final_names.get(&entry.type_id) {
+                return Ok(json!({
+                    "$ref": format!("{COMPONENT_REF_PREFIX}{final_name}")
+                }));
+            }
+
+            if let Some(inlined) = state.inlined_types.get(&entry.type_id) {
+                return Ok(inlined.clone());
+            }
         }
 
         // Built-in `ProblemDetails` is always emitted as a shared component unless user overrides it.
@@ -273,24 +351,26 @@ impl OpenApiSchemaRegistry {
         };
 
         if entry.inline_schema() {
-            let val = (entry.direct_schema_fn)(&mut self.generator).to_value();
+            let state = self.state(direction);
+            let val = (entry.direct_schema_fn)(&mut state.generator).to_value();
             return Ok(val);
         }
 
         match action {
             SchemaReferenceAction::Inline => {
+                let state = self.state(direction);
                 // Generate with the shared generator so nested named fields still register
                 // into components.schemas, while checking for recursive self-$refs.
-                let generated_ref = (entry.subschema_fn)(&mut self.generator).to_value();
+                let generated_ref = (entry.subschema_fn)(&mut state.generator).to_value();
                 let Some(raw_name) = extract_component_ref_name(&generated_ref) else {
                     return Ok(generated_ref);
                 };
 
-                let def = self
+                let def = state
                     .generator
                     .definitions_mut()
                     .remove(&raw_name)
-                    .unwrap_or_else(|| (entry.direct_schema_fn)(&mut self.generator).to_value());
+                    .unwrap_or_else(|| (entry.direct_schema_fn)(&mut state.generator).to_value());
 
                 let self_ref = format!("{COMPONENT_REF_PREFIX}{raw_name}");
                 if contains_exact_ref(&def, &self_ref) {
@@ -300,8 +380,8 @@ impl OpenApiSchemaRegistry {
                     });
                 }
 
-                self.inlined_raw_names.insert(raw_name, def.clone());
-                self.inlined_types.insert(entry.type_id, def.clone());
+                state.inlined_raw_names.insert(raw_name, def.clone());
+                state.inlined_types.insert(entry.type_id, def.clone());
                 Ok(def)
             }
             SchemaReferenceAction::Default | SchemaReferenceAction::Rename(_) => {
@@ -318,12 +398,16 @@ impl OpenApiSchemaRegistry {
 
                 let final_name = self.claim_component_name(entry, desired, &schema_id)?;
 
-                let generated_ref = (entry.subschema_fn)(&mut self.generator).to_value();
+                let state = self.state(direction);
+                let generated_ref = (entry.subschema_fn)(&mut state.generator).to_value();
                 if let Some(raw_name) = extract_component_ref_name(&generated_ref) {
                     if raw_name != final_name {
-                        self.raw_to_final_names.insert(raw_name, final_name.clone());
+                        state
+                            .raw_to_final_names
+                            .insert(raw_name, final_name.clone());
                     }
-                    self.type_final_names
+                    state
+                        .type_final_names
                         .insert(entry.type_id, final_name.clone());
                     Ok(json!({
                         "$ref": format!("{COMPONENT_REF_PREFIX}{final_name}")
@@ -377,40 +461,34 @@ impl OpenApiSchemaRegistry {
         Ok(desired)
     }
 
-    /// Finalizes `components.schemas`, applies all `$ref` / key rewrites, inserts `ProblemDetails`
-    /// if used, and overlays manual `components.schemas` overrides with precedence.
-    pub(crate) fn finalize(mut self, manual_schemas: &BTreeMap<String, Value>) -> FinalizedSchemas {
-        let raw_defs = self.generator.take_definitions(true);
+    /// Finalizes `components.schemas`: finalizes each direction, merges them (one component
+    /// when a type's request and response schemas are equal, `<Name>` and `<Name>Input` when
+    /// they differ), inserts `ProblemDetails` if used, and overlays manual
+    /// `components.schemas` overrides with precedence.
+    pub(crate) fn finalize(self, manual_schemas: &BTreeMap<String, Value>) -> FinalizedSchemas {
+        let request = finalize_direction(self.request);
+        let response = finalize_direction(self.response);
 
-        // Compute final key mapping for every definition in the shared generator (including nested
-        // types discovered transitively by schemars that were not top-level route entries).
-        let mut rename_map = self.raw_to_final_names;
-        for raw_key in raw_defs.keys() {
-            rename_map
-                .entry(raw_key.clone())
-                .or_insert_with(|| sanitize_component_name(raw_key));
-        }
-
-        let mut inlined_by_raw = self.inlined_raw_names;
-        for inlined in inlined_by_raw.values_mut() {
-            rewrite_refs(inlined, &rename_map, &HashMap::new(), 0);
-        }
-
-        let mut schemas = BTreeMap::new();
-        for (raw_key, mut value) in raw_defs {
-            let final_key = rename_map
-                .get(&raw_key)
-                .cloned()
-                .unwrap_or_else(|| sanitize_component_name(&raw_key));
-            rewrite_refs(&mut value, &rename_map, &inlined_by_raw, 0);
-            schemas.insert(final_key, value);
-        }
-
+        let mut schemas = response.schemas.clone();
         if self.uses_problem_details {
             schemas.insert(
                 PROBLEM_DETAILS_SCHEMA_NAME.to_string(),
                 problem_details_schema(),
             );
+        }
+
+        let input_names = split_differing_components(&request.schemas, &schemas);
+        for (name, mut value) in request.schemas.clone() {
+            rename_component_refs(&mut value, &input_names);
+            match input_names.get(&name) {
+                Some(input_name) => {
+                    schemas.insert(input_name.clone(), value);
+                }
+                // Equal in both directions (already present), or request-only.
+                None => {
+                    schemas.entry(name).or_insert(value);
+                }
+            }
         }
 
         // User-supplied component schemas override generated schemas with the same name.
@@ -420,21 +498,202 @@ impl OpenApiSchemaRegistry {
 
         FinalizedSchemas {
             schemas,
-            rename_map,
-            inlined_by_raw,
+            request,
+            response,
+            input_names,
         }
+    }
+}
+
+/// One direction's components with final names, and how to rewrite its `$ref`s.
+pub(crate) struct DirectionSchemas {
+    schemas: BTreeMap<String, Value>,
+    rename_map: HashMap<String, String>,
+    inlined_by_raw: HashMap<String, Value>,
+}
+
+fn finalize_direction(mut state: DirectionState) -> DirectionSchemas {
+    let raw_defs = state.generator.take_definitions(true);
+    warn_numbered_duplicates(&raw_defs, &state.raw_to_final_names);
+
+    // Compute final key mapping for every definition in the generator (including nested
+    // types discovered transitively by schemars that were not top-level route entries).
+    let mut rename_map = state.raw_to_final_names;
+    for raw_key in raw_defs.keys() {
+        rename_map
+            .entry(raw_key.clone())
+            .or_insert_with(|| sanitize_component_name(raw_key));
+    }
+
+    let mut inlined_by_raw = state.inlined_raw_names;
+    for inlined in inlined_by_raw.values_mut() {
+        rewrite_refs(inlined, &rename_map, &HashMap::new(), 0);
+    }
+
+    let mut schemas = BTreeMap::new();
+    for (raw_key, mut value) in raw_defs {
+        let final_key = rename_map
+            .get(&raw_key)
+            .cloned()
+            .unwrap_or_else(|| sanitize_component_name(&raw_key));
+        rewrite_refs(&mut value, &rename_map, &inlined_by_raw, 0);
+        schemas.insert(final_key, value);
+    }
+
+    DirectionSchemas {
+        schemas,
+        rename_map,
+        inlined_by_raw,
+    }
+}
+
+/// `schemars` numbers a nested type whose schema name is taken by another type (`Owner`,
+/// `Owner2`) without telling the caller. Only top-level route types go through the conflict
+/// policy, so warn about the pattern: a type really named `Owner2` next to `Owner` is
+/// indistinguishable, so this is a warning, not an error.
+fn warn_numbered_duplicates(
+    raw_defs: &serde_json::Map<String, Value>,
+    claimed: &HashMap<String, String>,
+) {
+    for (name, base) in numbered_duplicates(raw_defs.keys(), claimed) {
+        tracing::warn!(
+            component = %name,
+            original = %base,
+            "OpenAPI component `{name}` looks like a second type whose schema name is \
+             `{base}`; name collisions of nested types are not checked. Give one of them \
+             #[schemars(rename = \"...\")] if they are distinct types"
+        );
+    }
+}
+
+/// `(name, base)` pairs such as `("Owner2", "Owner")` where both names were generated and
+/// `name` was not chosen by the registry itself (a rename or `UseSchemaId`).
+fn numbered_duplicates<'a>(
+    names: impl Iterator<Item = &'a String> + Clone,
+    claimed: &HashMap<String, String>,
+) -> Vec<(&'a str, &'a str)> {
+    let all: std::collections::BTreeSet<&str> = names.clone().map(String::as_str).collect();
+    names
+        .filter_map(|name| {
+            let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            (base.len() != name.len()
+                && !base.is_empty()
+                && all.contains(base)
+                && !claimed.contains_key(name))
+            .then_some((name.as_str(), base))
+        })
+        .collect()
+}
+
+/// Request-side components whose schema differs from the response-side component of the
+/// same name, mapped to their `<Name>Input` name. A component that is textually equal but
+/// refers to a split component is split too, because its references end up different.
+fn split_differing_components(
+    request: &BTreeMap<String, Value>,
+    response: &BTreeMap<String, Value>,
+) -> HashMap<String, String> {
+    let common: Vec<&String> = request
+        .keys()
+        .filter(|k| response.contains_key(*k))
+        .collect();
+    let mut differing: std::collections::BTreeSet<&String> = common
+        .iter()
+        .copied()
+        .filter(|name| request[*name] != response[*name])
+        .collect();
+
+    loop {
+        let before = differing.len();
+        for name in &common {
+            if differing.contains(name) {
+                continue;
+            }
+            let refers_to_split = |value: &Value| {
+                differing.iter().any(|split| {
+                    contains_exact_ref(value, &format!("{COMPONENT_REF_PREFIX}{split}"))
+                })
+            };
+            if refers_to_split(&request[*name]) {
+                differing.insert(name);
+            }
+        }
+        if differing.len() == before {
+            break;
+        }
+    }
+
+    let mut input_names = HashMap::new();
+    for name in differing {
+        let mut candidate = format!("{name}{INPUT_COMPONENT_SUFFIX}");
+        let mut n = 2;
+        while request.contains_key(&candidate)
+            || response.contains_key(&candidate)
+            || input_names.values().any(|v: &String| v == &candidate)
+        {
+            candidate = format!("{name}{INPUT_COMPONENT_SUFFIX}{n}");
+            n += 1;
+        }
+        input_names.insert(name.clone(), candidate);
+    }
+    input_names
+}
+
+/// Rewrites `#/components/schemas/<old>` to `<new>` for every entry of `renames`.
+fn rename_component_refs(value: &mut Value, renames: &HashMap<String, String>) {
+    if renames.is_empty() {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(ref_str)) = map.get("$ref")
+                && let Some(name) = extract_component_ref_name_str(ref_str)
+                && let Some(renamed) = renames.get(&name)
+            {
+                map.insert(
+                    "$ref".to_string(),
+                    Value::String(format!("{COMPONENT_REF_PREFIX}{renamed}")),
+                );
+            }
+            for v in map.values_mut() {
+                rename_component_refs(v, renames);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                rename_component_refs(v, renames);
+            }
+        }
+        _ => {}
     }
 }
 
 pub(crate) struct FinalizedSchemas {
     pub schemas: BTreeMap<String, Value>,
-    pub rename_map: HashMap<String, String>,
-    pub inlined_by_raw: HashMap<String, Value>,
+    request: DirectionSchemas,
+    response: DirectionSchemas,
+    input_names: HashMap<String, String>,
 }
 
 impl FinalizedSchemas {
-    pub fn rewrite_value(&self, value: &mut Value) {
-        rewrite_refs(value, &self.rename_map, &self.inlined_by_raw, 0);
+    /// Rewrites the `$ref`s of a schema generated for `direction` to final component names.
+    pub fn rewrite_value(&self, direction: Direction, value: &mut Value) {
+        match direction {
+            Direction::Request => {
+                rewrite_refs(
+                    value,
+                    &self.request.rename_map,
+                    &self.request.inlined_by_raw,
+                    0,
+                );
+                rename_component_refs(value, &self.input_names);
+            }
+            Direction::Response => rewrite_refs(
+                value,
+                &self.response.rename_map,
+                &self.response.inlined_by_raw,
+                0,
+            ),
+        }
     }
 }
 
@@ -648,5 +907,49 @@ fn builtin_primitive_schema(type_id: TypeId) -> Option<Value> {
         Some(json!({}))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::*;
+
+    #[test]
+    fn numbered_duplicates_find_schemars_renames_only() {
+        let names: Vec<String> = ["Owner", "Owner2", "Point2", "Item", "Item10", "V2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let claimed = HashMap::new();
+        let found = numbered_duplicates(names.iter(), &claimed);
+        // `Point2` has no `Point`, and `V2` no `V`: not reported.
+        assert_eq!(found, vec![("Owner2", "Owner"), ("Item10", "Item")]);
+    }
+
+    #[test]
+    fn components_that_refer_to_a_split_component_are_split_too() {
+        let request = BTreeMap::from([
+            (
+                "Wrapper".to_string(),
+                json!({"properties": {"inner": {"$ref": "#/components/schemas/Inner"}}}),
+            ),
+            ("Inner".to_string(), json!({"required": ["id"]})),
+            ("Same".to_string(), json!({"type": "string"})),
+            ("InnerInput".to_string(), json!({"type": "integer"})),
+        ]);
+        let response = BTreeMap::from([
+            (
+                "Wrapper".to_string(),
+                json!({"properties": {"inner": {"$ref": "#/components/schemas/Inner"}}}),
+            ),
+            ("Inner".to_string(), json!({"required": ["id", "note"]})),
+            ("Same".to_string(), json!({"type": "string"})),
+        ]);
+        let split = split_differing_components(&request, &response);
+        assert_eq!(split.len(), 2, "{split:?}");
+        // `InnerInput` is taken by a request-only type, so the next free name is used.
+        assert_eq!(split["Inner"], "InnerInput2");
+        assert_eq!(split["Wrapper"], "WrapperInput");
+        assert!(!split.contains_key("Same"));
     }
 }

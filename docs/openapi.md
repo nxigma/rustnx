@@ -72,10 +72,12 @@ Calling `app.validate()?`, `app.start_host().await?`, or `app.run(...)` refreshe
 
 ## Reusable Schema Components, Name Collisions & `$ref`
 
-- A single `schemars` 1.x generator per document routes schemas to `#/components/schemas/<Name>` so shared types (including generics and recursive types) emit once and are referenced via `$ref`.
+- `schemars` 1.x generators route schemas to `#/components/schemas/<Name>` so shared types (including generics and recursive types) emit once and are referenced via `$ref`.
+- **Request vs response schemas:** request bodies and parameters describe how a type is **deserialized**, responses how it is **serialized** (`schemars`' deserialize and serialize contracts). They differ for `Option<T>` (a response always contains the field, possibly `null`, so it is `required`; a request may leave it out), `#[serde(default)]`, `skip_serializing_if`, and direction-specific `rename`. A type used in one direction keeps its name. A type used in both is one component when both schemas are equal; when they differ, the response keeps `<Name>` and the request side becomes `<Name>Input` (with a number if that name is taken), and so does any type that contains it.
 - `ProblemDetails` is always emitted once as `#/components/schemas/ProblemDetails` when referenced by `.produces_problem(...)`, auto-documented `400` validation responses, or `401`/`403` auth responses.
 - User schemas registered via `opts.with_component_schema("Name", schema)` override generated schemas with the same name.
 - **Collision handling:** Two distinct Rust types sharing the same `schema_name()` (for example `billing::User` and `auth::User`) fail generation by default with `OpenApiError::SchemaNameConflict`. Switch to `NameConflictPolicy::UseSchemaId` to disambiguate via `schema_id()`, or supply `opts.with_schema_reference_id(...)` returning `SchemaReferenceAction::{Default, Rename(...), Inline}` (recursive types cannot be inlined).
+- **Nested types are not checked for collisions:** the check above covers types used directly on a route (`FromBody<T>`, `produces_json::<T>`, ...). Two distinct types with the same schema name that only appear as fields of other types are numbered by `schemars` (`Owner`, `Owner2`), and generation succeeds, also in strict mode, with a `tracing::warn!` naming the pair. Give one of them `#[schemars(rename = "BillingOwner")]`. (A type really named `Owner2` next to `Owner` triggers the same warning; it can be ignored.)
 
 ## Per-Endpoint Documentation (`with_openapi_docs`)
 
