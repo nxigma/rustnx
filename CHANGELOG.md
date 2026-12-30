@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **OpenAPI response schemas used the deserialize contract (`rustnx-openapi`, #58)**: every schema was generated as `schemars` describes deserializing, so an `Option<T>` field of a response was optional (`note?: string | null` in generated clients) although serde always writes it. Responses now use the serialize contract and request bodies and parameters keep the deserialize contract, which also covers `#[serde(default)]`, `skip_serializing_if`, and direction-specific `rename`. A type used in both directions stays one component when both schemas are equal; when they differ, the response keeps `<Name>` and the request side is `<Name>Input` (likewise for types containing it). The public `OpenApiSchemaRegistry` methods keep their signatures and describe request-side schemas.
 - **Name collisions of nested types (`rustnx-openapi`, #58)**: two distinct types with the same schema name that only appear as fields were silently numbered (`Owner`, `Owner2`). Generation now logs a `tracing::warn!` for the pattern, and `docs/openapi.md` states that the `SchemaNameConflict` check covers only types used directly on a route (the names `schemars` assigns are not visible, so the check cannot fail closed without rejecting types really named like `Owner2`).
 
+## [0.15.2] - 2026-12-30
+
+Fixes and a schema fix for `rustnx-openapi` (#58): responses now use the serialize contract, so an `Option<T>` field of a response is required (possibly `null`) instead of optional in generated clients; types used in both directions that differ are split into `<Name>` (response) and `<Name>Input` (request), with nested types following. Types equal in both directions stay a single component. The public `OpenApiSchemaRegistry` API is unchanged.
+
 ## [0.15.1] - 2026-12-24
 
 Fixes for errors seen by middleware in `rustnx-web` and `rustnx-telemetry`: error responses get their real status in logs and metrics, rejected request bodies pass through the middleware, and trace ids match `X-Trace-Id`. Additive: `RequestContext::is_body_rejected` and `set_trace_identifier` are new; nothing is removed.
