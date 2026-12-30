@@ -311,8 +311,7 @@ impl OpenIdConnectOptions {
             return fail("a public client (no client_secret) must use PKCE");
         }
         self.credentials()
-            .validate(self.client_authentication)
-            .or_else(&fail)?;
+            .validate(self.client_authentication)?;
         if self.refresh_interval > self.automatic_refresh_interval {
             return fail("refresh_interval must not exceed automatic_refresh_interval");
         }
