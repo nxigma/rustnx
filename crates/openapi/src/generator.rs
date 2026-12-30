@@ -17,7 +17,7 @@ use crate::params::{
     convert_path_pattern, expand_query_or_header_parameters, expand_route_parameters,
     extract_path_params, fallback_path_param,
 };
-use crate::registry::OpenApiSchemaRegistry;
+use crate::registry::{Direction, OpenApiSchemaRegistry};
 
 pub(crate) const EXCLUDE_METADATA_KEY: &str = "rustnx.openapi.exclude";
 pub(crate) const DOCS_METADATA_KEY: &str = "rustnx.openapi.docs";
@@ -130,12 +130,11 @@ pub fn generate_openapi_document(
     // Apply registered_schemas hooks (such as schema_reference_id Rename/Inline) to any
     // nested types already emitted transitively by schemars.
     for entry in options.registered_schemas.values() {
-        let raw_name = entry.schema_name();
-        if registry
-            .lookup_raw_definition(&format!("#/components/schemas/{raw_name}"))
-            .is_some()
-        {
-            let _ = registry.register_entry(entry)?;
+        let raw_ref = format!("#/components/schemas/{}", entry.schema_name());
+        for direction in [Direction::Request, Direction::Response] {
+            if registry.has_raw_definition(direction, &raw_ref) {
+                let _ = registry.register_entry_for(direction, entry)?;
+            }
         }
     }
 
@@ -145,20 +144,20 @@ pub fn generate_openapi_document(
         for_each_operation_mut(path_item, |op| {
             for param in &mut op.parameters {
                 if let Some(schema) = &mut param.schema {
-                    finalized.rewrite_value(schema);
+                    finalized.rewrite_value(Direction::Request, schema);
                 }
             }
             if let Some(body) = &mut op.request_body {
                 for media in body.content.values_mut() {
                     if let Some(schema) = &mut media.schema {
-                        finalized.rewrite_value(schema);
+                        finalized.rewrite_value(Direction::Request, schema);
                     }
                 }
             }
             for response in op.responses.values_mut() {
                 for media in response.content.values_mut() {
                     if let Some(schema) = &mut media.schema {
-                        finalized.rewrite_value(schema);
+                        finalized.rewrite_value(Direction::Response, schema);
                     }
                 }
             }
@@ -415,7 +414,9 @@ fn build_operation(
 
             let schema = if let Some(schema_meta) = prod.schema() {
                 if let Some(type_id) = schema_meta.type_id() {
-                    if let Some(resolved) = registry.resolve_schema(type_id, entries)? {
+                    if let Some(resolved) =
+                        registry.resolve_schema_for(Direction::Response, type_id, entries)?
+                    {
                         Some(resolved)
                     } else {
                         has_undocumented = true;

@@ -793,3 +793,115 @@ fn antiforgery_emits_header_parameter_and_403_problem_ref_for_unsafe_methods() {
             .is_none()
     );
 }
+
+mod issue_58 {
+    use super::*;
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    struct ItemDto {
+        id: u64,
+        note: Option<String>,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    struct Tag {
+        name: String,
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct Filter {
+        text: Option<String>,
+    }
+
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    struct Order {
+        item: ItemDto,
+        tags: Vec<Tag>,
+    }
+
+    fn component<'a>(doc: &'a Value, name: &str) -> &'a Value {
+        doc.pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("no component {name} in {doc:#}"))
+    }
+
+    fn required(doc: &Value, name: &str) -> Vec<String> {
+        component(doc, name)["required"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn response_schemas_use_the_serialize_contract() {
+        let mut builder = WebApplication::builder();
+        builder.add_openapi(|_| {});
+        let mut app = builder.build();
+        app.api_get("/item", || async { Results::ok() })
+            .unwrap()
+            .produces_json::<ItemDto>(StatusCode::OK);
+        app.api_post("/search", |FromBody(_): FromBody<Filter>| async {
+            Results::ok()
+        })
+        .unwrap();
+
+        let doc = assert_valid_openapi_31(&app.generate_openapi().unwrap());
+        // Serialized: `note` is always written, as `null` when empty.
+        assert_eq!(required(&doc, "ItemDto"), ["id", "note"]);
+        // Deserialized (request-only): an `Option` field may be left out, and no suffix.
+        assert!(required(&doc, "Filter").is_empty());
+        assert!(doc.pointer("/components/schemas/FilterInput").is_none());
+    }
+
+    #[test]
+    fn a_type_used_both_ways_is_split_only_when_its_schemas_differ() {
+        let mut builder = WebApplication::builder();
+        builder.add_openapi(|_| {});
+        let mut app = builder.build();
+        app.api_post("/orders", |FromBody(_): FromBody<Order>| async {
+            Results::ok()
+        })
+        .unwrap()
+        .produces_json::<Order>(StatusCode::CREATED);
+        app.api_put("/tags", |FromBody(_): FromBody<Tag>| async {
+            Results::ok()
+        })
+        .unwrap()
+        .produces_json::<Tag>(StatusCode::OK);
+
+        let doc = assert_valid_openapi_31(&app.generate_openapi().unwrap());
+
+        // `Tag` is the same both ways: one component, referenced by both.
+        assert!(doc.pointer("/components/schemas/TagInput").is_none());
+        let tags = &doc["paths"]["/tags"]["put"];
+        assert_eq!(
+            tags["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Tag"
+        );
+
+        // `ItemDto` differs (`note`), so `Order`, which contains it, differs too.
+        assert_eq!(required(&doc, "ItemDto"), ["id", "note"]);
+        assert_eq!(required(&doc, "ItemDtoInput"), ["id"]);
+        assert_eq!(
+            component(&doc, "OrderInput")["properties"]["item"]["$ref"],
+            "#/components/schemas/ItemDtoInput"
+        );
+        assert_eq!(
+            component(&doc, "Order")["properties"]["item"]["$ref"],
+            "#/components/schemas/ItemDto"
+        );
+        let orders = &doc["paths"]["/orders"]["post"];
+        assert_eq!(
+            orders["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/OrderInput"
+        );
+        assert_eq!(
+            orders["responses"]["201"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/Order"
+        );
+        // Both directions share `Tag` inside `Order`.
+        assert_eq!(
+            component(&doc, "OrderInput")["properties"]["tags"]["items"]["$ref"],
+            "#/components/schemas/Tag"
+        );
+    }
+}
