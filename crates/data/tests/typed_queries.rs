@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use common::TestDb;
 use futures_util::StreamExt;
-use rustnx_data::{Column, DataError, DbBackend, DbContext, DbQuery, Entity, FromRow, count};
+use rustnx_data::{
+    Column, ColumnExpr, DataError, DbBackend, DbContext, DbQuery, Entity, FromRow, count, row,
+};
 
 #[derive(Debug, Clone, PartialEq, Entity)]
 #[entity(table = "orders")]
@@ -669,6 +671,151 @@ fn quote(id: i64, instrument: &str, day: i64, close: i64) -> Quote {
         day,
         close,
     }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn ilike_ignores_case_on_postgres_and_is_refused_elsewhere() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let orders = db.set::<Order>();
+        let query = orders
+            .query()
+            .filter(Order::STATUS.ilike("PA%").and(Order::TOTAL.ge(1000)))
+            .order_by(Order::ID)
+            .select(Order::ID);
+
+        if db.pool().backend() != DbBackend::Postgres {
+            assert!(matches!(
+                query.to_query_string(),
+                Err(DataError::UnsupportedBackend {
+                    feature: "ilike",
+                    ..
+                })
+            ));
+            assert!(matches!(
+                query.to_list::<i64>().await,
+                Err(DataError::UnsupportedBackend {
+                    feature: "ilike",
+                    ..
+                })
+            ));
+            return;
+        }
+
+        assert_eq!(
+            query.to_query_string().unwrap(),
+            r#"SELECT "id" FROM "orders" WHERE ("status" ILIKE $1) AND "total" >= $2 ORDER BY "id" ASC"#
+        );
+        assert_eq!(query.to_list::<i64>().await.unwrap(), [1, 4, 5]);
+
+        // `like` stays case-sensitive, and a backslash escapes a wildcard.
+        let count = |filter| orders.query().filter(filter).count();
+        assert_eq!(count(Order::STATUS.like("PA%")).await.unwrap(), 0);
+        assert_eq!(count(Order::STATUS.ilike(r"PA\%")).await.unwrap(), 0);
+        assert_eq!(count(Order::STATUS.ilike("PA%").not()).await.unwrap(), 2);
+    })
+    .await;
+}
+
+/// The keyset pagination patterns of `docs/data.md`: a row value, and the filter written out.
+#[tokio::test]
+async fn keyset_pagination_visits_every_row_once() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let row_value =
+            |customer: i64, id: i64| row((Order::CUSTOMER_ID, Order::ID)).lt((customer, id));
+        let written_out = |customer: i64, id: i64| {
+            Order::CUSTOMER_ID
+                .le(customer)
+                .and(Order::CUSTOMER_ID.lt(customer).or(Order::ID.lt(id)))
+        };
+        let filters: [&dyn Fn(i64, i64) -> ColumnExpr<Order>; 2] = [&row_value, &written_out];
+        for after in filters {
+            let mut last: Option<(i64, i64)> = None;
+            let mut pages = Vec::new();
+            loop {
+                let mut query = db.set::<Order>().query();
+                if let Some((customer, id)) = last {
+                    query = query.filter(after(customer, id));
+                }
+                let page: Vec<(i64, i64)> = query
+                    .order_by_desc(Order::CUSTOMER_ID)
+                    .then_by_desc(Order::ID)
+                    .take(3)
+                    .select((Order::CUSTOMER_ID, Order::ID))
+                    .to_list()
+                    .await
+                    .unwrap();
+                let Some(end) = page.last() else { break };
+                last = Some(*end);
+                pages.push(page);
+            }
+            // The first page ends between two rows with the same customer.
+            assert_eq!(
+                pages,
+                [
+                    vec![(30, 6), (30, 5), (20, 4)],
+                    vec![(20, 3), (10, 2), (10, 1)]
+                ]
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn row_values_compare_and_combine_with_other_predicates() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let orders = db.set::<Order>();
+        let query = orders
+            .query()
+            .filter(
+                Order::TOTAL
+                    .ge(600)
+                    .and(row((Order::CUSTOMER_ID, Order::STATUS, Order::ID)).gt((20, "new", 3))),
+            )
+            .order_by(Order::ID)
+            .skip(1)
+            .take(5);
+        let expected = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "total" >= ? AND ("customer_id", "status", "id") > (?, ?, ?) ORDER BY "id" ASC LIMIT ? OFFSET ?"#
+            }
+            DbBackend::Postgres => {
+                r#"SELECT "id", "customer_id", "status", "total", "note" FROM "orders" WHERE "total" >= $1 AND ("customer_id", "status", "id") > ($2, $3, $4) ORDER BY "id" ASC LIMIT $5 OFFSET $6"#
+            }
+            DbBackend::Mysql => {
+                "SELECT `id`, `customer_id`, `status`, `total`, `note` FROM `orders` WHERE `total` >= ? AND (`customer_id`, `status`, `id`) > (?, ?, ?) ORDER BY `id` ASC LIMIT ? OFFSET ?"
+            }
+            other => unreachable!("unexpected backend {other:?}"),
+        };
+        assert_eq!(query.to_query_string().unwrap(), expected);
+        let ids: Vec<i64> = query.select(Order::ID).to_list().await.unwrap();
+        assert_eq!(ids, [5, 6]);
+
+        let key = || row((Order::CUSTOMER_ID, Order::ID));
+        for (filter, expected) in [
+            (key().lt((20, 3)), vec![1, 2]),
+            (key().le((20, 3)), vec![1, 2, 3]),
+            (key().gt((20, 3)), vec![4, 5, 6]),
+            (key().ge((20, 3)), vec![3, 4, 5, 6]),
+            (key().lt((20, 3)).not(), vec![3, 4, 5, 6]),
+            (key().lt((10, 2)).or(Order::ID.eq(6)), vec![1, 6]),
+        ] {
+            let ids: Vec<i64> = orders
+                .query()
+                .filter(filter)
+                .order_by(Order::ID)
+                .select(Order::ID)
+                .to_list()
+                .await
+                .unwrap();
+            assert_eq!(ids, expected);
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

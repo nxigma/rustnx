@@ -202,7 +202,8 @@ let revenue: Vec<CustomerRevenue> = db
 | `AsNoTracking()` / `IgnoreQueryFilters()` | `.as_no_tracking()` / `.ignore_query_filters()` |
 | `ToQueryString()` | `.to_query_string()?` |
 
-- **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`; combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
+- **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`, `ilike` (PostgreSQL); combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
+- **Case-insensitive search**: `Customer::NAME.ilike("%ann%")` renders `ILIKE` with the pattern as a parameter; `%` and `_` are wildcards, as in `like`. It exists with the `postgres` feature, and queries on SQLite or MySQL fail with `DataError::UnsupportedBackend`: their `LIKE` already ignores case (SQLite for ASCII letters only, MySQL with its default `_ci` collations). A B-tree index does not serve `ILIKE '%ann%'`; on large tables, add a GIN index with `gin_trgm_ops` (extension `pg_trgm`).
 - **Aggregates**: `count::<E>()`, and `sum`, `avg`, `min`, `max`, `count` on numeric columns; use them in `select`, `having`, and ordering. For a paged list of groups, see [Aggregate a Fine-Grain Table on a Paged List](#aggregate-a-fine-grain-table-on-a-paged-list).
 - **Streaming**: `.stream()` yields rows as they arrive instead of collecting them; nothing runs until it is polled and dropping it stops the query. Tracked streams attach each entity as it is yielded.
 - **Reusable fragments**: write an extension trait on `DbQuery<E>` (the pattern of C# extension methods on `IQueryable<T>`):
@@ -223,6 +224,37 @@ let revenue: Vec<CustomerRevenue> = db
 - `filter(Order::STATUS.is_in(["paid", "shipped"]))` (LINQ `list.Contains(o.Status)`) and `not_in`; an empty list matches no rows (`not_in`: every row). Negate any predicate with `.not()` or `!`.
 - `distinct_on(Price::INSTRUMENT_ID)` (PostgreSQL `SELECT DISTINCT ON`) keeps the first row of each group of equal columns, chosen by the `ORDER BY`: `.distinct_on(Price::INSTRUMENT_ID).order_by_desc(Price::DAY)` returns the latest price per instrument. The distinct columns are put in front of the `ORDER BY` (ascending) unless they already lead it. SQLite and MySQL return `DataError::UnsupportedBackend`; `count`, `any`, and set-based writes refuse it.
 - Projections are never tracked.
+
+### Keyset Pagination
+
+`skip(n)` reads and discards `n` rows, so deep pages get slower, and rows inserted meanwhile shift the pages. For large tables, continue after the last row of the previous page instead:
+
+```rust
+use rustnx::data::row;
+
+// Newest first; `last` is the last row of the previous page.
+let page: Vec<Event> = db
+    .events
+    .query()
+    .filter(row((Event::OCCURRED_AT, Event::ID)).lt((last.occurred_at, last.id)))
+    .order_by_desc(Event::OCCURRED_AT)
+    .then_by_desc(Event::ID)
+    .take(20)
+    .to_list()
+    .await?;
+```
+
+- `row((a, b)).lt((x, y))` renders `(a, b) < (x, y)` on every backend, with the values as parameters. It takes two to six columns and has `lt`, `le`, `gt`, and `ge`; use `gt` for ascending order. Column and value types are checked at compile time.
+- List the columns in `ORDER BY` order, and index them in that order. The last one must be unique, and none may be `NULL`.
+- Leave the filter out for the first page. There is no jump to page N; use `skip` when the list needs page numbers.
+- A row value needs all columns sorted in the same direction. For mixed directions, write the comparison out and choose it per column. The same form can help on MySQL, whose optimizer may not use an index range for row values (check with `EXPLAIN`):
+
+  ```rust
+  // occurred_at DESC, id ASC
+  Event::OCCURRED_AT
+      .le(last.occurred_at)
+      .and(Event::OCCURRED_AT.lt(last.occurred_at).or(Event::ID.gt(last.id)))
+  ```
 
 ### Aggregate a Fine-Grain Table on a Paged List
 
@@ -334,7 +366,7 @@ let rows: Vec<(i64, i64, i32)> = db
     .await?;
 ```
 
-`ILIKE` and row-value comparisons (`WHERE (a, b) < (x, y)`) also need raw SQL until [#59](https://github.com/nxigma/rustnx/issues/59). Keyset pagination itself does not: write the comparison out, `a.lt(x).or(a.eq(x).and(b.lt(y)))`. See [Raw SQL](#raw-sql) for binding and injection rules.
+See [Raw SQL](#raw-sql) for binding and injection rules.
 
 ## Relations
 
