@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Name collisions of nested types (`rustnx-openapi`, #58)**: two distinct types with the same schema name that only appear as fields were silently numbered (`Owner`, `Owner2`). Generation now logs a `tracing::warn!` for the pattern, and `docs/openapi.md` states that the `SchemaNameConflict` check covers only types used directly on a route (the names `schemars` assigns are not visible, so the check cannot fail closed without rejecting types really named like `Owner2`).
 - **Rollback with a shared migration history (`rustnx-data`, #60)**: `Migrator::rollback_last` ignored `with_allow_missing_applied(true)` and failed when the latest applied migration belonged to another module's migrator. With the option enabled it now rolls back the latest migration registered on the migrator and leaves other records untouched. Without it, an unregistered latest migration is still an error. `docs/data.md` covers modules sharing one database.
 
+### Documentation
+
+- `docs/data.md` shows how to page over a fine-grain table aggregated to its parent (total, grouped page, ordering by an aggregate) and what still needs raw SQL (#63). The example runs as a test on every backend.
+
 ## [0.15.2] - 2026-12-30
 
 Fixes and a schema fix for `rustnx-openapi` (#58): responses now use the serialize contract, so an `Option<T>` field of a response is required (possibly `null`) instead of optional in generated clients; types used in both directions that differ are split into `<Name>` (response) and `<Name>Input` (request), with nested types following. Types equal in both directions stay a single component. The public `OpenApiSchemaRegistry` API is unchanged.
