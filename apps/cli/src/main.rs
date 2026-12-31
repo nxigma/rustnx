@@ -882,6 +882,9 @@ cargo test --workspace
 ```
 "#;
 
+    // Links are pinned to the CLI's release tag, so they describe the generated version.
+    let version = env!("CARGO_PKG_VERSION");
+    let raw = format!("https://raw.githubusercontent.com/nxigma/rustnx/v{version}");
     let skill_md = format!(
         r#"---
 name: rustnx
@@ -906,6 +909,32 @@ This project uses the RustNX framework.
 - Keep `rustnx boundaries` passing; extend `[boundaries]` in `rustnx.toml` instead of working around a violation.
 - Test a branch with `rustnx test --affected`; free disk with `rustnx target gc`, never by deleting `target/` subdirectories.
 - Verify changes with `cargo fmt --all`, workspace clippy, and workspace tests.
+
+## Framework Rules
+
+- `map_*`, `api_*`, `group`, and the OpenAPI and health-check mappings return `Result`; propagate it with `?`.
+- A handler takes at most one `FromBody<T>`.
+- Register services before `builder.build()`; `FromServices<T>` resolves only registered services.
+- Enable exactly one `data-<driver>` feature. `full` includes `data-sqlite`.
+- Prefer `api_*` over `map_*` when the OpenAPI document matters.
+- Do not edit applied migrations; add a new one.
+
+## Documentation
+
+Read the page for the task before using an API you have not used in this workspace. The links are for RustNX {version}: after upgrading `rustnx`, change the tag in them to the new version.
+
+- Index of all pages: {raw}/llms.txt
+- Quick start and features: {raw}/docs/quick-start.md
+- Routing: {raw}/docs/routing.md
+- Request binding: {raw}/docs/declarative-binding.md
+- Dependency injection: {raw}/docs/dependency-injection.md
+- Configuration: {raw}/docs/configuration.md
+- Data access and migrations: {raw}/docs/data.md
+- Authentication: {raw}/docs/auth.md
+- OpenAPI: {raw}/docs/openapi.md
+- CLI: {raw}/docs/cli.md
+- Common mistakes: {raw}/skills/rustnx/references/pitfalls.md
+- Examples: https://github.com/nxigma/rustnx/tree/v{version}/skills/rustnx/examples
 "#
     );
 
