@@ -85,7 +85,7 @@ Reads the resolved Cargo graph and prints `Workspace Project Graph: "<name>"`, t
 ## Affected Packages
 
 ```bash
-rustnx affected                    # base: --base, else [affected] base in rustnx.toml, else origin/develop
+rustnx affected                    # base: --base, else [affected] base in rustnx.toml, else the remote's default branch
 rustnx affected --base origin/main --json
 rustnx test --affected
 rustnx check --affected --base HEAD~1 --all-targets

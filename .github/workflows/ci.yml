@@ -96,9 +96,9 @@ jobs:
 
   semver:
     runs-on: ubuntu-latest
-    # Compares the public API with the last release on crates.io. A breaking change is
-    # expected while the version is unbumped on develop, so pull requests only report it;
-    # pushes to main (releases) must pass.
+    # Compares the public API with the last release on crates.io. Pull requests only
+    # report a breaking change; pushes to main must pass, so bump the version in the pull
+    # request that makes the change.
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4

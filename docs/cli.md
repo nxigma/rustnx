@@ -88,7 +88,7 @@ rustnx db rollback --steps 1
 - **Dependents**: every workspace package that depends on a changed package, transitively, including dev-dependencies, because their tests can break.
 - **Workspace-wide files**: a change to the root `Cargo.toml`, `Cargo.lock`, `rustnx.toml`, `rust-toolchain(.toml)`, or `.cargo/config(.toml)` affects every package. Files outside all packages (`docs/`, `README.md`) affect nothing.
 
-The base is `--base <ref>`, else `[affected] base` in `rustnx.toml`, else `origin/develop`; a base that is not a commit is an error. In CI, fetch enough history for the base (for example `actions/checkout` with `fetch-depth: 0`).
+The base is `--base <ref>`, else `[affected] base` in `rustnx.toml`, else the default branch of the remote (`origin/HEAD`), else `origin/main`, else `origin/develop`; a base that is not a commit is an error. The output names the base that was used. In CI, fetch enough history for the base (for example `actions/checkout` with `fetch-depth: 0`).
 
 ```toml
 # rustnx.toml

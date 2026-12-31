@@ -81,7 +81,7 @@ struct BuildArgs {
     #[arg(long, conflicts_with_all = ["package", "workspace"])]
     affected: bool,
 
-    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then the remote's default branch)
     #[arg(long, requires = "affected")]
     base: Option<String>,
 
@@ -123,7 +123,7 @@ struct TestArgs {
     #[arg(long, conflicts_with_all = ["package", "workspace"])]
     affected: bool,
 
-    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then the remote's default branch)
     #[arg(long, requires = "affected")]
     base: Option<String>,
 
@@ -165,7 +165,7 @@ struct CheckArgs {
     #[arg(long, conflicts_with_all = ["package", "workspace"])]
     affected: bool,
 
-    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    /// Git ref `--affected` compares with (default: `[affected] base` in rustnx.toml, then the remote's default branch)
     #[arg(long, requires = "affected")]
     base: Option<String>,
 
@@ -218,7 +218,7 @@ struct WatchArgs {
 
 #[derive(Debug, Args)]
 struct AffectedArgs {
-    /// Git ref to compare with (default: `[affected] base` in rustnx.toml, then origin/develop)
+    /// Git ref to compare with (default: `[affected] base` in rustnx.toml, then the remote's default branch)
     #[arg(long)]
     base: Option<String>,
 
