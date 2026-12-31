@@ -40,9 +40,9 @@ RustNX is a backend application framework and Cargo workspace CLI for building s
 
 ## Stability
 
-RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.14` → `0.15`)
-may contain breaking changes, while patch releases (`0.15.0` → `0.15.2`) stay compatible: depend
-on `rustnx = "0.15"` to receive patches only. From 0.9 on, breaking changes are marked
+RustNX is pre-1.0. Following Cargo's SemVer rules for `0.x`, a minor release (`0.15` → `0.16`)
+may contain breaking changes, while patch releases (`0.16.0` → `0.16.1`) stay compatible: depend
+on `rustnx = "0.16"` to receive patches only. From 0.9 on, breaking changes are marked
 **Breaking** in the [changelog](./CHANGELOG.md). APIs documented as experimental may change in
 any release.
 
@@ -86,7 +86,7 @@ See [docs/cli.md](./docs/cli.md) for the full command reference.
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-rustnx = { version = "0.15", features = ["web"] }
+rustnx = { version = "0.16", features = ["web"] }
 ```
 
 ```rust
@@ -105,7 +105,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 
 ## Roadmap
 
-### 0.16.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
+### 0.17.0 — Migrations from the model (`rustnx-data`, `rustnx-cli`)
 
 - Model snapshots and schema diffing that generate migrations (`rustnx db migrations add <name>`), using the store types recorded in 0.13.0.
 

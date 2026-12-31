@@ -9,8 +9,8 @@ Part of [RustNX](https://github.com/nxigma/rustnx), an ASP.NET Core-style backen
 ```toml
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-rustnx-web = "0.15"
-rustnx-openapi = "0.15"
+rustnx-web = "0.16"
+rustnx-openapi = "0.16"
 ```
 
 ## Example

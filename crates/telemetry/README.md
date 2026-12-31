@@ -10,8 +10,8 @@ It integrates with `tracing` and `tracing-subscriber`, so every `tracing::info_s
 
 ```toml
 [dependencies]
-rustnx-web = "0.15"
-rustnx-telemetry = "0.15"
+rustnx-web = "0.16"
+rustnx-telemetry = "0.16"
 ```
 
 ## Example
