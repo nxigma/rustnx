@@ -100,4 +100,5 @@ For a focused change, run `cargo test -p <crate>` and `cargo clippy -p <crate> -
 - `docs/responses.md`, `docs/exception-handling.md`, `docs/endpoint-filters.md`
 - `docs/cors.md`, `docs/forwarded-headers.md`, `docs/rate-limiting.md`, `docs/http-client.md`
 - `docs/auth.md`, `docs/data-protection.md`, `docs/data.md`, `docs/openapi.md`, `docs/health-checks.md`, `docs/cli.md`
+- `docs/releasing.md` (changing RustNX itself)
 - `docs/decisions/0001-openapi-3-1-and-schema-binding.md`

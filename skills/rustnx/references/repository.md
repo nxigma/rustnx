@@ -59,6 +59,10 @@ For a focused change, start with `cargo test -p <crate>`. CI runs the three comm
 - If you add/remove a docs page or skill reference, update `llms.txt` and `skills/rustnx/SKILL.md`.
 - Keep examples in `skills/rustnx/examples/` compiling against the current API.
 
+## Releases
+
+Pull requests target `main`; a release is a tag on `main`. Read `docs/releasing.md` before preparing one: it says when a benchmark or a release candidate is required.
+
 ## CLI Changes
 
 - `crates/core` holds workspace discovery and graph logic; `crates/data` holds migration logic; `apps/cli` wires commands.
