@@ -214,6 +214,7 @@ let applied = rustnx::data::Migrator::new(pool, vec![Box::new(CreateOrdersTable)
 - Override `transactional() -> false` for PostgreSQL `CREATE INDEX CONCURRENTLY` / `VACUUM`.
 - SQLite ignores `PRAGMA foreign_keys` inside `BEGIN IMMEDIATE`; override `defer_foreign_keys() -> true` instead.
 - Fail-closed by default on duplicate/invalid IDs, checksum mismatch, missing applied migrations, and out-of-order pending migrations.
+- Modules sharing one database: one `Migrator` per module with `with_allow_missing_applied(true)` and globally unique (prefixed) IDs; `rollback_last()` then only rolls back that module's own latest migration.
 
 SQL-file migrations:
 
