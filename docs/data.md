@@ -204,7 +204,7 @@ let revenue: Vec<CustomerRevenue> = db
 
 - **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`, `ilike` (PostgreSQL); combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
 - **Case-insensitive search**: `Customer::NAME.ilike("%ann%")` renders `ILIKE` with the pattern as a parameter; `%` and `_` are wildcards, as in `like`. It exists with the `postgres` feature, and queries on SQLite or MySQL fail with `DataError::UnsupportedBackend`: their `LIKE` already ignores case (SQLite for ASCII letters only, MySQL with its default `_ci` collations). A B-tree index does not serve `ILIKE '%ann%'`; on large tables, add a GIN index with `gin_trgm_ops` (extension `pg_trgm`).
-- **Aggregates**: `count::<E>()`, and `sum`, `avg`, `min`, `max`, `count` on numeric columns; use them in `select`, `having`, and ordering. For a paged list of groups, see [Aggregate a Fine-Grain Table on a Paged List](#aggregate-a-fine-grain-table-on-a-paged-list).
+- **Aggregates**: `count::<E>()`; `count`, `count_distinct`, `min`, and `max` on any column; `sum` and `avg` on numeric columns; use them in `select`, `having`, and ordering. For a paged list of groups, see [Aggregate a Fine-Grain Table on a Paged List](#aggregate-a-fine-grain-table-on-a-paged-list).
 - **Streaming**: `.stream()` yields rows as they arrive instead of collecting them; nothing runs until it is polled and dropping it stops the query. Tracked streams attach each entity as it is yielded.
 - **Reusable fragments**: write an extension trait on `DbQuery<E>` (the pattern of C# extension methods on `IQueryable<T>`):
 
@@ -290,9 +290,10 @@ async fn stock_page(
     skip: u64,
     take: u64,
 ) -> Result<(Vec<StockRow>, i64)> {
-    let levels = db.set::<StockLevel>();
-    let filter = StockLevel::WAREHOUSE_ID.is_in(warehouses);
-    let query = levels.query().filter(filter.clone());
+    let query = db
+        .set::<StockLevel>()
+        .query()
+        .filter(StockLevel::WAREHOUSE_ID.is_in(warehouses));
 
     if !per_item {
         // Grain level: one row per (item, warehouse).
@@ -312,15 +313,11 @@ async fn stock_page(
         return Ok((rows, total));
     }
 
-    // Parent level: the total is the number of distinct items (raw SQL, same filter) ...
-    let filter = levels.filter_sql(filter, 1)?;
-    let total = db
-        .sql_query_as::<i64>(format!(
-            "SELECT COUNT(DISTINCT item_id) FROM stock_levels WHERE {}",
-            filter.sql
-        ))
-        .bind_all(filter.params)
-        .first_or_default()
+    // Parent level: the total is the number of distinct items ...
+    let total = query
+        .clone()
+        .select(StockLevel::ITEM_ID.count_distinct())
+        .first_or_default::<i64>()
         .await?
         .unwrap_or(0);
     // ... and LIMIT/OFFSET apply to the groups, ordered by an aggregate.
@@ -341,8 +338,7 @@ async fn stock_page(
 }
 ```
 
-- **Total:** do not call `.count()` on the grouped query. It counts the rows of the first group, not the groups. There is no typed `COUNT(DISTINCT ...)` yet ([#61](https://github.com/nxigma/rustnx/issues/61)); `filter_sql` keeps the raw count on the same filter as the page. With a `having`, count the groups instead: `SELECT COUNT(*) FROM (SELECT item_id FROM ... GROUP BY item_id HAVING ...) t`.
-- **Global query filters** apply to the typed page but not to the raw count. Repeat them in the filter if the entity has any.
+- **Total:** use `count_distinct()` on the grouping column, without `group_by`. Do not call `.count()` on the grouped query: it counts the rows of the first group, not the groups. `count_distinct()` skips `NULL`, while `GROUP BY` makes a group of them. With several grouping columns or a `having`, count the groups with raw SQL: `SELECT COUNT(*) FROM (SELECT item_id FROM ... GROUP BY item_id HAVING ...) t`; `filter_sql` keeps it on the same filter, but does not add the global query filters.
 - **Ordering:** pass the aggregate itself (`.order_by(StockLevel::AVAILABLE.sum())`); there are no column aliases to refer to. End with a unique column, or rows can repeat or go missing between pages.
 - **Casts:** none are needed in the typed query. `sum()` is cast back to the integer type of the column (PostgreSQL returns `NUMERIC`, MySQL `DECIMAL`), `avg()` is always an `f64`, and `min()` / `max()` already have the column's type. The sum of an `i32` column is therefore an `i32`, and PostgreSQL reports an error when it does not fit.
 
@@ -733,7 +729,7 @@ let here = db.places.query().filter(Place::LOCATION.eq(Geometry(ewkb))).to_list(
 - **`NULL`.** `null_value()` (default `Value::Bytes(None)`) is the typed `NULL` bound for `Option<T>` fields.
 ## Raw SQL
 
-For queries the fluent API cannot express (window functions, CTEs, `CASE`, `COUNT(DISTINCT ...)`, vendor syntax), write SQL and keep the model's row mapping, the active transaction, and the same typed filters. Placeholders follow the backend: `$1, $2, ...` on PostgreSQL, `?` on SQLite and MySQL.
+For queries the fluent API cannot express (window functions, CTEs, `CASE`, vendor syntax), write SQL and keep the model's row mapping, the active transaction, and the same typed filters. Placeholders follow the backend: `$1, $2, ...` on PostgreSQL, `?` on SQLite and MySQL.
 
 ```rust
 // Rows mapped to an entity with the model's mapping (column names, converters, NULLs).

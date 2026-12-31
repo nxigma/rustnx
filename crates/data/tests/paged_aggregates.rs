@@ -32,9 +32,10 @@ async fn stock_page(
     skip: u64,
     take: u64,
 ) -> Result<(Vec<StockRow>, i64)> {
-    let levels = db.set::<StockLevel>();
-    let filter = StockLevel::WAREHOUSE_ID.is_in(warehouses);
-    let query = levels.query().filter(filter.clone());
+    let query = db
+        .set::<StockLevel>()
+        .query()
+        .filter(StockLevel::WAREHOUSE_ID.is_in(warehouses));
 
     if !per_item {
         // Grain level: one row per (item, warehouse).
@@ -54,15 +55,11 @@ async fn stock_page(
         return Ok((rows, total));
     }
 
-    // Parent level: the total is the number of distinct items (raw SQL, same filter) ...
-    let filter = levels.filter_sql(filter, 1)?;
-    let total = db
-        .sql_query_as::<i64>(format!(
-            "SELECT COUNT(DISTINCT item_id) FROM stock_levels WHERE {}",
-            filter.sql
-        ))
-        .bind_all(filter.params)
-        .first_or_default()
+    // Parent level: the total is the number of distinct items ...
+    let total = query
+        .clone()
+        .select(StockLevel::ITEM_ID.count_distinct())
+        .first_or_default::<i64>()
         .await?
         .unwrap_or(0);
     // ... and LIMIT/OFFSET apply to the groups, ordered by an aggregate.

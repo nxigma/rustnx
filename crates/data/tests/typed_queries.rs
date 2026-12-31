@@ -283,6 +283,49 @@ async fn group_by_with_aggregates_and_having() {
 }
 
 #[tokio::test]
+async fn count_distinct_in_select_having_and_ordering() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let orders = db.set::<Order>();
+
+        let total = orders.query().select(Order::CUSTOMER_ID.count_distinct());
+        let expected = match db.pool().backend() {
+            DbBackend::Mysql => "SELECT COUNT(DISTINCT `customer_id`) FROM `orders`",
+            _ => r#"SELECT COUNT(DISTINCT "customer_id") FROM "orders""#,
+        };
+        assert_eq!(total.to_query_string().unwrap(), expected);
+        assert_eq!(total.first_or_default::<i64>().await.unwrap(), Some(3));
+
+        // NULL is not counted: only one order has a note.
+        let notes = orders.query().select(Order::NOTE.count_distinct());
+        assert_eq!(notes.first_or_default::<i64>().await.unwrap(), Some(1));
+
+        // Customer 10 has two orders with the same status.
+        let grouped: Vec<(i64, i64)> = orders
+            .query()
+            .group_by(Order::CUSTOMER_ID)
+            .select((Order::CUSTOMER_ID, Order::STATUS.count_distinct()))
+            .order_by(Order::STATUS.count_distinct())
+            .then_by(Order::CUSTOMER_ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(grouped, [(10, 1), (20, 2), (30, 2)]);
+        let mixed: Vec<i64> = orders
+            .query()
+            .group_by(Order::CUSTOMER_ID)
+            .having(Order::STATUS.count_distinct().gt(1))
+            .select(Order::CUSTOMER_ID)
+            .order_by(Order::CUSTOMER_ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(mixed, [20, 30]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn generated_sql_matches_snapshots() {
     common::for_each_backend(|test_db| async move {
         let db = seeded_context(test_db).await;

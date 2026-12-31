@@ -175,6 +175,11 @@ impl<E: Entity, T: DbValue> Column<E, T> {
         AggregateExpr::new(self.col_expr().count())
     }
 
+    /// Builds `COUNT(DISTINCT column)`: the number of different values, not counting `NULL`.
+    pub fn count_distinct(self) -> AggregateExpr<E, i64> {
+        AggregateExpr::new(self.col_expr().count_distinct())
+    }
+
     /// Builds `MIN(column)`.
     pub fn min(self) -> AggregateExpr<E, T> {
         AggregateExpr::new(self.col_expr().min())

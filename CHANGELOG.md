@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Case-insensitive search (`rustnx-data`, #59)**: `Column::<E, String>::ilike(pattern)` renders PostgreSQL `ILIKE`. It needs the `postgres` feature; queries on SQLite and MySQL fail with `DataError::UnsupportedBackend`.
 - **Row-value comparisons (`rustnx-data`, #59)**: `row((Event::OCCURRED_AT, Event::ID)).lt((at, id))` renders `(occurred_at, id) < (?, ?)` for keyset pagination, with `lt`, `le`, `gt`, and `ge` over two to six columns on every backend.
+- **Distinct counts (`rustnx-data`, #61)**: `Column::count_distinct()` renders `COUNT(DISTINCT column)` for `select`, `having`, and ordering, such as the total of a paged list of groups.
 
 ### Fixed
 
