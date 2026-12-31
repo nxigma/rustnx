@@ -100,5 +100,6 @@ Install with `cargo install --path apps/cli`; the binary is `rustnx`.
 ## Optional
 
 - [Changelog](CHANGELOG.md): Release history and changes.
+- [Releasing](docs/releasing.md): Versioning, when a benchmark is required, release candidates, and the release steps.
 - [Security Policy](SECURITY.md): Vulnerability reporting and supported versions.
 - [License (MIT)](LICENSE): Terms of use.

@@ -147,6 +147,7 @@ Run the bundled example with `cargo run -p rustnx-web --example hello`.
 - [Authentication security model](./docs/auth-security.md)
 - [Antiforgery (CSRF)](./docs/antiforgery.md)
 - [Data Protection](./docs/data-protection.md)
+- [Releasing RustNX](./docs/releasing.md)
 - [ADR 0001: OpenAPI 3.1 & Schema Binding](./docs/decisions/0001-openapi-3-1-and-schema-binding.md)
 - [ADR 0002: EF Core-Style Data Model & Typed Queries](./docs/decisions/0002-ef-core-style-data-model-and-typed-queries.md) (accepted)
 - [v0.12.0 Roadmap: EF Core-Style Data Model & Typed Queries](./docs/roadmap-v0.12.0.md) (released in 0.12.0)
