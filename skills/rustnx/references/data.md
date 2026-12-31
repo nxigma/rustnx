@@ -105,7 +105,7 @@ let totals: Vec<CustomerTotal> = db.orders.query()
 - Filters: `eq ne gt ge lt le is_null is_not_null like starts_with ends_with`, combined with `.and` / `.or`; `ilike` on PostgreSQL only (`UnsupportedBackend` elsewhere). Keyset pagination: `row((Order::TOTAL, Order::ID)).lt((total, id))` with both columns ordered descending. Entity and value types are checked at compile time.
 - Ordering takes columns, aggregates, or navigation values: `order_by`, `order_by_desc`, `then_by`, `then_by_desc`; `try_order_by("name", Order::Asc)` for run-time names.
 - `col.is_in([..])` / `col.not_in([..])` (empty list: no rows / all rows); negate any predicate with `.not()` or `!`.
-- `select` projects into tuples (up to 12) or `#[derive(FromRow)]` structs (fields in select order); projections are never tracked. Aggregates: `count::<E>()`, `col.sum() / avg() / min() / max() / count()`.
+- `select` projects into tuples (up to 12) or `#[derive(FromRow)]` structs (fields in select order); projections are never tracked. Aggregates: `count::<E>()`, `col.sum() / avg() / min() / max() / count() / count_distinct()`; compare two aggregates with `le_expr(..)` etc. `case().when(pred, value).otherwise(value)` works in `select`, `having`, and ordering.
 - `.stream()` yields rows as they arrive (EF `AsAsyncEnumerable`); `.to_query_string()?` returns the SQL.
 - Reusable fragments: an extension trait implemented for `DbQuery<Order>`.
 - `find` / `find_no_tracking` by key; tracking defaults per context, override with `.as_tracking()` / `.as_no_tracking()`.

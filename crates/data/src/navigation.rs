@@ -125,6 +125,27 @@ impl ExprNode {
         }
     }
 
+    /// One expression built from several, resolved together.
+    pub(crate) fn combine(
+        nodes: Vec<Self>,
+        f: impl Fn(Vec<SimpleExpr>) -> SimpleExpr + Send + Sync + 'static,
+    ) -> Self {
+        let ready: Option<Vec<_>> = nodes.iter().cloned().map(Self::into_ready).collect();
+        let fallback = ready.map(&f);
+        if nodes.iter().all(|node| matches!(node.0, Inner::Ready(_)))
+            && let Some(expr) = fallback
+        {
+            return Self::ready(expr);
+        }
+        Self(Inner::Deferred {
+            resolve: Arc::new(move |scope| {
+                let exprs: Result<Vec<_>> = nodes.iter().map(|node| node.resolve(scope)).collect();
+                Ok(f(exprs?))
+            }),
+            fallback,
+        })
+    }
+
     pub(crate) fn zip(
         self,
         other: Self,

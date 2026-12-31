@@ -3,7 +3,7 @@
 
 mod common;
 
-use rustnx_data::{DbBackend, DbContext, Entity, FromRow, Result};
+use rustnx_data::{DbContext, Entity, FromRow, Result, case};
 
 #[derive(Debug, Clone, PartialEq, Entity)]
 #[entity(table = "stock_levels")]
@@ -32,9 +32,10 @@ async fn stock_page(
     skip: u64,
     take: u64,
 ) -> Result<(Vec<StockRow>, i64)> {
-    let levels = db.set::<StockLevel>();
-    let filter = StockLevel::WAREHOUSE_ID.is_in(warehouses);
-    let query = levels.query().filter(filter.clone());
+    let query = db
+        .set::<StockLevel>()
+        .query()
+        .filter(StockLevel::WAREHOUSE_ID.is_in(warehouses));
 
     if !per_item {
         // Grain level: one row per (item, warehouse).
@@ -54,15 +55,11 @@ async fn stock_page(
         return Ok((rows, total));
     }
 
-    // Parent level: the total is the number of distinct items (raw SQL, same filter) ...
-    let filter = levels.filter_sql(filter, 1)?;
-    let total = db
-        .sql_query_as::<i64>(format!(
-            "SELECT COUNT(DISTINCT item_id) FROM stock_levels WHERE {}",
-            filter.sql
-        ))
-        .bind_all(filter.params)
-        .first_or_default()
+    // Parent level: the total is the number of distinct items ...
+    let total = query
+        .clone()
+        .select(StockLevel::ITEM_ID.count_distinct())
+        .first_or_default::<i64>()
         .await?
         .unwrap_or(0);
     // ... and LIMIT/OFFSET apply to the groups, ordered by an aggregate.
@@ -82,16 +79,24 @@ async fn stock_page(
     Ok((rows, total))
 }
 
-/// The `CASE` over aggregates that needs raw SQL, as written in the guide (PostgreSQL).
-const CONDITION_SQL: &str = "\
-SELECT item_id, CAST(SUM(available) AS BIGINT) AS available,
-       CASE WHEN SUM(available) <= 0 THEN 2
-            WHEN SUM(available) <= MIN(min_stock) THEN 1
-            ELSE 0 END AS condition_rank
-FROM stock_levels
-GROUP BY item_id
-ORDER BY condition_rank DESC, item_id
-LIMIT $1 OFFSET $2";
+/// Items with the worst stock condition first: 2 is out of stock, 1 is low, 0 is fine.
+async fn stock_conditions(db: &DbContext, take: u64) -> Result<Vec<(i64, i64, i32)>> {
+    let available = StockLevel::AVAILABLE.sum();
+    let condition = case()
+        .when(available.clone().le(0), 2)
+        .when(available.clone().le_expr(StockLevel::MIN_STOCK.min()), 1)
+        .otherwise(0);
+
+    db.set::<StockLevel>()
+        .query()
+        .group_by(StockLevel::ITEM_ID)
+        .select((StockLevel::ITEM_ID, available, condition.clone()))
+        .order_by_desc(condition)
+        .then_by(StockLevel::ITEM_ID)
+        .take(take)
+        .to_list()
+        .await
+}
 
 async fn seeded_context(test_db: &common::TestDb) -> DbContext {
     let db = test_db.context().await;
@@ -140,24 +145,10 @@ async fn pages_over_the_grain_or_the_aggregated_parent() {
 }
 
 #[tokio::test]
-async fn case_over_aggregates_runs_as_raw_sql() {
+async fn sorts_by_a_condition_computed_from_aggregates() {
     common::for_each_backend(|test_db| async move {
         let db = seeded_context(&test_db).await;
-        let sql = match db.pool().backend() {
-            DbBackend::Postgres => CONDITION_SQL.to_string(),
-            DbBackend::Mysql => CONDITION_SQL
-                .replace("BIGINT", "SIGNED")
-                .replace("$1", "?")
-                .replace("$2", "?"),
-            _ => CONDITION_SQL.replace("$1", "?").replace("$2", "?"),
-        };
-        let rows: Vec<(i64, i64, i32)> = db
-            .sql_query_as(sql)
-            .bind(3_i64)
-            .bind(0_i64)
-            .to_list()
-            .await
-            .unwrap();
+        let rows = stock_conditions(&db, 3).await.unwrap();
         assert_eq!(rows, [(30, 0, 2), (20, 3, 1), (10, 12, 0)]);
     })
     .await;

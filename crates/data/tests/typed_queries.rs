@@ -5,7 +5,7 @@ use std::sync::Arc;
 use common::TestDb;
 use futures_util::StreamExt;
 use rustnx_data::{
-    Column, ColumnExpr, DataError, DbBackend, DbContext, DbQuery, Entity, FromRow, count, row,
+    Column, ColumnExpr, DataError, DbBackend, DbContext, DbQuery, Entity, FromRow, case, count, row,
 };
 
 #[derive(Debug, Clone, PartialEq, Entity)]
@@ -278,6 +278,144 @@ async fn group_by_with_aggregates_and_having() {
                 .unwrap();
             assert!((avg - 1500.0).abs() < f64::EPSILON);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn case_in_select_having_ordering_and_filter() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let orders = db.set::<Order>();
+
+        // Over aggregates: customer totals are 2000, 5500, and 1700.
+        let tier = case()
+            .when(Order::TOTAL.sum().ge(5000), 2_i64)
+            .when(count::<Order>().ge(2).and(Order::TOTAL.sum().ge(1800)), 1)
+            .otherwise(0);
+        let query = orders
+            .query()
+            .group_by(Order::CUSTOMER_ID)
+            .having(tier.clone().lt(2))
+            .select((Order::CUSTOMER_ID, tier.clone()))
+            .order_by(tier);
+        let sql = query.to_query_string().unwrap();
+        let expected = match db.pool().backend() {
+            DbBackend::Sqlite => {
+                r#"(CASE WHEN (SUM("total") >= ?) THEN ? WHEN (COUNT(*) >= ? AND SUM("total") >= ?) THEN ? ELSE ? END)"#
+            }
+            DbBackend::Postgres => {
+                r#"(CASE WHEN (CAST(SUM("total") AS BIGINT) >= $1) THEN $2 WHEN (COUNT(*) >= $3 AND CAST(SUM("total") AS BIGINT) >= $4) THEN $5 ELSE $6 END)"#
+            }
+            DbBackend::Mysql => {
+                "(CASE WHEN (CAST(SUM(`total`) AS SIGNED) >= ?) THEN ? WHEN (COUNT(*) >= ? AND CAST(SUM(`total`) AS SIGNED) >= ?) THEN ? ELSE ? END)"
+            }
+            other => unreachable!("unexpected backend {other:?}"),
+        };
+        assert!(sql.contains(expected), "{sql}");
+        let tiers: Vec<(i64, i64)> = query.to_list().await.unwrap();
+        assert_eq!(tiers, [(30, 0), (10, 1)]);
+
+        // Over columns, with text and nullable results.
+        let size = case()
+            .when(Order::TOTAL.ge(2500), "large".to_string())
+            .otherwise("small".to_string());
+        let flag = case().when(Order::NOTE.is_not_null(), Some(1)).otherwise(None);
+        let rows: Vec<(i64, String, Option<i32>)> = orders
+            .query()
+            .filter(Order::ID.ge(4))
+            .select((Order::ID, size.clone(), flag))
+            .order_by(Order::ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (4, "large".to_string(), None),
+                (5, "small".to_string(), None),
+                (6, "small".to_string(), Some(1)),
+            ]
+        );
+        let large = orders.query().filter(size.eq("large")).count().await;
+        assert_eq!(large.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn aggregates_compare_with_each_other() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let (min, max) = (|| Order::TOTAL.min(), || Order::TOTAL.max());
+        let note = || Order::NOTE.min();
+        for (having, expected) in [
+            (min().eq_expr(max()), vec![]),
+            (min().ne_expr(max()), vec![10, 20, 30]),
+            (min().lt_expr(max()), vec![10, 20, 30]),
+            (min().le_expr(max()), vec![10, 20, 30]),
+            (min().gt_expr(max()), vec![]),
+            (min().ge_expr(max()), vec![]),
+            (Order::TOTAL.sum().gt_expr(max()), vec![10, 20, 30]),
+            // `Option<String>` with `String`; a NULL note does not match.
+            (note().lt_expr(Order::STATUS.max()), vec![]),
+            (note().gt_expr(Order::STATUS.min()), vec![30]),
+        ] {
+            let customers: Vec<i64> = db
+                .set::<Order>()
+                .query()
+                .group_by(Order::CUSTOMER_ID)
+                .having(having)
+                .select(Order::CUSTOMER_ID)
+                .order_by(Order::CUSTOMER_ID)
+                .to_list()
+                .await
+                .unwrap();
+            assert_eq!(customers, expected);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn count_distinct_in_select_having_and_ordering() {
+    common::for_each_backend(|test_db| async move {
+        let db = seeded_context(test_db).await;
+        let orders = db.set::<Order>();
+
+        let total = orders.query().select(Order::CUSTOMER_ID.count_distinct());
+        let expected = match db.pool().backend() {
+            DbBackend::Mysql => "SELECT COUNT(DISTINCT `customer_id`) FROM `orders`",
+            _ => r#"SELECT COUNT(DISTINCT "customer_id") FROM "orders""#,
+        };
+        assert_eq!(total.to_query_string().unwrap(), expected);
+        assert_eq!(total.first_or_default::<i64>().await.unwrap(), Some(3));
+
+        // NULL is not counted: only one order has a note.
+        let notes = orders.query().select(Order::NOTE.count_distinct());
+        assert_eq!(notes.first_or_default::<i64>().await.unwrap(), Some(1));
+
+        // Customer 10 has two orders with the same status.
+        let grouped: Vec<(i64, i64)> = orders
+            .query()
+            .group_by(Order::CUSTOMER_ID)
+            .select((Order::CUSTOMER_ID, Order::STATUS.count_distinct()))
+            .order_by(Order::STATUS.count_distinct())
+            .then_by(Order::CUSTOMER_ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(grouped, [(10, 1), (20, 2), (30, 2)]);
+        let mixed: Vec<i64> = orders
+            .query()
+            .group_by(Order::CUSTOMER_ID)
+            .having(Order::STATUS.count_distinct().gt(1))
+            .select(Order::CUSTOMER_ID)
+            .order_by(Order::CUSTOMER_ID)
+            .to_list()
+            .await
+            .unwrap();
+        assert_eq!(mixed, [20, 30]);
     })
     .await;
 }

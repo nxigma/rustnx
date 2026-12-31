@@ -175,6 +175,11 @@ impl<E: Entity, T: DbValue> Column<E, T> {
         AggregateExpr::new(self.col_expr().count())
     }
 
+    /// Builds `COUNT(DISTINCT column)`: the number of different values, not counting `NULL`.
+    pub fn count_distinct(self) -> AggregateExpr<E, i64> {
+        AggregateExpr::new(self.col_expr().count_distinct())
+    }
+
     /// Builds `MIN(column)`.
     pub fn min(self) -> AggregateExpr<E, T> {
         AggregateExpr::new(self.col_expr().min())
@@ -393,7 +398,7 @@ impl Numeric for f64 {}
 #[cfg(feature = "decimal")]
 impl Numeric for rust_decimal::Decimal {}
 
-/// Typed SQL aggregate expression over entity `E`.
+/// Typed SQL aggregate, or a [`case`](crate::case) expression, over entity `E`.
 #[derive(Debug, Clone)]
 pub struct AggregateExpr<E: Entity, T> {
     node: ExprNode,
@@ -479,6 +484,64 @@ where
     pub fn le(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
         let value = T::input_to_value(value.into());
         self.compare(move |expr| ExprTrait::lte(expr, value.clone()))
+    }
+}
+
+/// Types that compare as the same SQL type: equal, or differing only in `Option`.
+pub trait SameSqlType<U> {}
+impl<T> SameSqlType<T> for T {}
+impl<T> SameSqlType<Option<T>> for T {}
+impl<T> SameSqlType<T> for Option<T> {}
+
+/// Comparisons between two aggregates of the same group. A `NULL` on either side does not
+/// match.
+impl<E: Entity, T> AggregateExpr<E, T> {
+    /// Builds `aggregate = other`.
+    pub fn eq_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::eq))
+    }
+
+    /// Builds `aggregate <> other`.
+    pub fn ne_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::ne))
+    }
+
+    /// Builds `aggregate > other`.
+    pub fn gt_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::gt))
+    }
+
+    /// Builds `aggregate >= other`.
+    pub fn ge_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::gte))
+    }
+
+    /// Builds `aggregate < other`.
+    pub fn lt_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::lt))
+    }
+
+    /// Builds `aggregate <= other`.
+    pub fn le_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::lte))
     }
 }
 
