@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Agent skill of new workspaces (`rustnx-cli`)**: the `.agents/skills/rustnx/SKILL.md` written by `rustnx workspace init` now lists framework rules that are easy to miss and links to the docs and examples of the CLI's version. Existing files are not overwritten.
+
 ## [0.16.0] - 2026-12-31
 
 Typed queries for paged read models in `rustnx-data`: `CASE WHEN`, `COUNT(DISTINCT ...)`, comparisons between aggregates, row values for keyset pagination, and PostgreSQL `ILIKE`; plus rollback scoped to one module in a shared migration history. Additive: no breaking changes. Guide: [docs/data.md](docs/data.md).

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use tempfile::tempdir;
@@ -168,6 +169,30 @@ fn new_with_relative_path_registers_workspace_member() {
 
     let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     assert!(manifest.contains("apps/domain"));
+}
+
+#[test]
+fn workspace_init_skill_links_to_the_docs_of_its_version() {
+    let temp = tempdir().unwrap();
+    let output = rustnx()
+        .current_dir(temp.path())
+        .args(["workspace", "init"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let skill = fs::read_to_string(temp.path().join(".agents/skills/rustnx/SKILL.md")).unwrap();
+
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tag = concat!("/v", env!("CARGO_PKG_VERSION"), "/");
+    let links: Vec<&str> = skill
+        .split_whitespace()
+        .filter(|word| word.starts_with("https://"))
+        .collect();
+    assert!(!links.is_empty());
+    for link in links {
+        let (_, path) = link.split_once(tag).expect(link);
+        assert!(repository.join(path).exists(), "broken link: {link}");
+    }
 }
 
 #[test]
