@@ -10,8 +10,12 @@ use serde::Serialize;
 
 use crate::workspace::Workspace;
 
-/// Base ref used when neither `--base` nor `[affected] base` in `rustnx.toml` is set.
-pub const DEFAULT_BASE: &str = "origin/develop";
+/// Base ref used when neither `--base` nor `[affected] base` in `rustnx.toml` is set and
+/// `origin/HEAD` does not name the default branch of the remote.
+pub const DEFAULT_BASE: &str = "origin/main";
+
+/// Tried after [`DEFAULT_BASE`], for repositories without a `main` branch.
+const FALLBACK_BASE: &str = "origin/develop";
 
 /// Files, relative to the workspace root, whose change affects every package.
 const GLOBAL_FILES: &[&str] = &[
@@ -47,8 +51,8 @@ pub enum AffectedError {
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct AffectedOptions {
-    /// Git ref to compare with; defaults to `[affected] base` in `rustnx.toml`, then
-    /// [`DEFAULT_BASE`].
+    /// Git ref to compare with; defaults to `[affected] base` in `rustnx.toml`, then the
+    /// default branch of the remote (`origin/HEAD`), [`DEFAULT_BASE`], and `origin/develop`.
     pub base: Option<String>,
 }
 
@@ -127,7 +131,7 @@ impl Workspace {
             .base
             .clone()
             .or(config.base.clone())
-            .unwrap_or_else(|| DEFAULT_BASE.to_string());
+            .unwrap_or_else(|| default_base(self.root()));
 
         let git_root = PathBuf::from(git(self.root(), &["rev-parse", "--show-toplevel"])?.trim());
         let git_root = git_root.canonicalize().unwrap_or(git_root);
@@ -136,17 +140,7 @@ impl Workspace {
             .canonicalize()
             .unwrap_or_else(|_| self.root().to_path_buf());
 
-        if git(
-            self.root(),
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .is_err()
-        {
+        if !is_commit(self.root(), &base) {
             return Err(AffectedError::UnknownBase(base));
         }
 
@@ -271,6 +265,30 @@ impl Workspace {
         }
         into_packages(reasons)
     }
+}
+
+fn is_commit(root: &Path, base: &str) -> bool {
+    let commit = format!("{base}^{{commit}}");
+    git(root, &["rev-parse", "--verify", "--quiet", &commit]).is_ok()
+}
+
+/// The first of `origin/HEAD`, [`DEFAULT_BASE`], and [`FALLBACK_BASE`] that is a commit, else
+/// [`DEFAULT_BASE`]. A CI checkout often has no `origin/HEAD`.
+fn default_base(root: &Path) -> String {
+    let head = git(
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    );
+    let head = head.ok().map(|name| name.trim().to_string());
+    head.into_iter()
+        .chain([DEFAULT_BASE.to_string(), FALLBACK_BASE.to_string()])
+        .find(|base| is_commit(root, base))
+        .unwrap_or_else(|| DEFAULT_BASE.to_string())
 }
 
 fn into_packages(reasons: BTreeMap<String, AffectedReason>) -> Vec<AffectedPackage> {

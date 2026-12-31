@@ -169,6 +169,31 @@ fn rustnx_toml_configures_base_and_global_globs() {
 }
 
 #[test]
+fn default_base_follows_the_default_branch_of_the_remote() {
+    let dir = workspace();
+    let root = dir.path();
+    let base = || {
+        Workspace::discover(root)
+            .unwrap()
+            .affected(&AffectedOptions::default())
+            .unwrap()
+            .base
+    };
+
+    git(root, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+    assert_eq!(base(), "origin/develop");
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    assert_eq!(base(), "origin/main");
+
+    let head = "refs/remotes/origin/HEAD";
+    git(root, &["symbolic-ref", head, "refs/remotes/origin/develop"]);
+    assert_eq!(base(), "origin/develop");
+    // A stale `origin/HEAD`, whose branch was deleted, is skipped.
+    git(root, &["symbolic-ref", head, "refs/remotes/origin/gone"]);
+    assert_eq!(base(), "origin/main");
+}
+
+#[test]
 fn unknown_base_is_an_error() {
     let dir = workspace();
     let error = Workspace::discover(dir.path())
@@ -176,7 +201,7 @@ fn unknown_base_is_an_error() {
         .affected(&AffectedOptions::default())
         .unwrap_err();
     assert!(
-        matches!(&error, AffectedError::UnknownBase(base) if base == "origin/develop"),
+        matches!(&error, AffectedError::UnknownBase(base) if base == "origin/main"),
         "{error}"
     );
     assert!(error.to_string().contains("--base"));
