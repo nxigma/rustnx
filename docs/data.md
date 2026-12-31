@@ -202,8 +202,9 @@ let revenue: Vec<CustomerRevenue> = db
 | `AsNoTracking()` / `IgnoreQueryFilters()` | `.as_no_tracking()` / `.ignore_query_filters()` |
 | `ToQueryString()` | `.to_query_string()?` |
 
-- **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`; combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
-- **Aggregates**: `count::<E>()`, and `sum`, `avg`, `min`, `max`, `count` on numeric columns; use them in `select` and `having`.
+- **Filters**: `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `is_null`, `is_not_null`, and for strings `like`, `starts_with`, `ends_with`, `ilike` (PostgreSQL); combine with `.and(...)` / `.or(...)`. The column's entity and value type are checked at compile time: `Customer::NAME` in a `DbQuery<Order>`, or `Order::TOTAL.eq("x")`, does not compile.
+- **Case-insensitive search**: `Customer::NAME.ilike("%ann%")` renders `ILIKE` with the pattern as a parameter; `%` and `_` are wildcards, as in `like`. It exists with the `postgres` feature, and queries on SQLite or MySQL fail with `DataError::UnsupportedBackend`: their `LIKE` already ignores case (SQLite for ASCII letters only, MySQL with its default `_ci` collations). A B-tree index does not serve `ILIKE '%ann%'`; on large tables, add a GIN index with `gin_trgm_ops` (extension `pg_trgm`).
+- **Aggregates**: `count::<E>()`; `count`, `count_distinct`, `min`, and `max` on any column; `sum` and `avg` on numeric columns; use them in `select`, `having`, and ordering. For `CASE WHEN`, use `case()`. For it and for paged lists of groups, see [Aggregate a Fine-Grain Table on a Paged List](#aggregate-a-fine-grain-table-on-a-paged-list).
 - **Streaming**: `.stream()` yields rows as they arrive instead of collecting them; nothing runs until it is polled and dropping it stops the query. Tracked streams attach each entity as it is yielded.
 - **Reusable fragments**: write an extension trait on `DbQuery<E>` (the pattern of C# extension methods on `IQueryable<T>`):
 
@@ -223,6 +224,154 @@ let revenue: Vec<CustomerRevenue> = db
 - `filter(Order::STATUS.is_in(["paid", "shipped"]))` (LINQ `list.Contains(o.Status)`) and `not_in`; an empty list matches no rows (`not_in`: every row). Negate any predicate with `.not()` or `!`.
 - `distinct_on(Price::INSTRUMENT_ID)` (PostgreSQL `SELECT DISTINCT ON`) keeps the first row of each group of equal columns, chosen by the `ORDER BY`: `.distinct_on(Price::INSTRUMENT_ID).order_by_desc(Price::DAY)` returns the latest price per instrument. The distinct columns are put in front of the `ORDER BY` (ascending) unless they already lead it. SQLite and MySQL return `DataError::UnsupportedBackend`; `count`, `any`, and set-based writes refuse it.
 - Projections are never tracked.
+
+### Keyset Pagination
+
+`skip(n)` reads and discards `n` rows, so deep pages get slower, and rows inserted meanwhile shift the pages. For large tables, continue after the last row of the previous page instead:
+
+```rust
+use rustnx::data::row;
+
+// Newest first; `last` is the last row of the previous page.
+let page: Vec<Event> = db
+    .events
+    .query()
+    .filter(row((Event::OCCURRED_AT, Event::ID)).lt((last.occurred_at, last.id)))
+    .order_by_desc(Event::OCCURRED_AT)
+    .then_by_desc(Event::ID)
+    .take(20)
+    .to_list()
+    .await?;
+```
+
+- `row((a, b)).lt((x, y))` renders `(a, b) < (x, y)` on every backend, with the values as parameters. It takes two to six columns and has `lt`, `le`, `gt`, and `ge`; use `gt` for ascending order. Column and value types are checked at compile time.
+- List the columns in `ORDER BY` order, and index them in that order. The last one must be unique, and none may be `NULL`.
+- Leave the filter out for the first page. There is no jump to page N; use `skip` when the list needs page numbers.
+- A row value needs all columns sorted in the same direction. For mixed directions, write the comparison out and choose it per column. The same form can help on MySQL, whose optimizer may not use an index range for row values (check with `EXPLAIN`):
+
+  ```rust
+  // occurred_at DESC, id ASC
+  Event::OCCURRED_AT
+      .le(last.occurred_at)
+      .and(Event::OCCURRED_AT.lt(last.occurred_at).or(Event::ID.gt(last.id)))
+  ```
+
+### Aggregate a Fine-Grain Table on a Paged List
+
+A read model is often stored at a finer grain than the list shows: one stock row per item and warehouse, listed per item. The page then has to count and limit *items*, not rows. One repository method can serve both shapes (this example is compiled and run by `crates/data/tests/paged_aggregates.rs`):
+
+```rust
+use rustnx::data::{DbContext, Entity, FromRow, Result};
+
+#[derive(Debug, Clone, PartialEq, Entity)]
+#[entity(table = "stock_levels")]
+struct StockLevel {
+    #[key]
+    id: i64,
+    item_id: i64,
+    warehouse_id: i64,
+    available: i64,
+    min_stock: i64,
+}
+
+/// One list row, for a single warehouse row or for an item summed over its warehouses.
+#[derive(Debug, PartialEq, FromRow)]
+struct StockRow {
+    item_id: i64,
+    available: i64,
+    min_stock: i64,
+}
+
+/// Returns one page and the total number of rows in the whole list.
+async fn stock_page(
+    db: &DbContext,
+    warehouses: Vec<i64>,
+    per_item: bool,
+    skip: u64,
+    take: u64,
+) -> Result<(Vec<StockRow>, i64)> {
+    let query = db
+        .set::<StockLevel>()
+        .query()
+        .filter(StockLevel::WAREHOUSE_ID.is_in(warehouses));
+
+    if !per_item {
+        // Grain level: one row per (item, warehouse).
+        let total = query.clone().count().await?;
+        let rows = query
+            .select((
+                StockLevel::ITEM_ID,
+                StockLevel::AVAILABLE,
+                StockLevel::MIN_STOCK,
+            ))
+            .order_by(StockLevel::AVAILABLE)
+            .then_by(StockLevel::ID)
+            .skip(skip)
+            .take(take)
+            .to_list()
+            .await?;
+        return Ok((rows, total));
+    }
+
+    // Parent level: the total is the number of distinct items ...
+    let total = query
+        .clone()
+        .select(StockLevel::ITEM_ID.count_distinct())
+        .first_or_default::<i64>()
+        .await?
+        .unwrap_or(0);
+    // ... and LIMIT/OFFSET apply to the groups, ordered by an aggregate.
+    let rows = query
+        .group_by(StockLevel::ITEM_ID)
+        .select((
+            StockLevel::ITEM_ID,
+            StockLevel::AVAILABLE.sum(),
+            StockLevel::MIN_STOCK.min(),
+        ))
+        .order_by(StockLevel::AVAILABLE.sum())
+        .then_by(StockLevel::ITEM_ID)
+        .skip(skip)
+        .take(take)
+        .to_list()
+        .await?;
+    Ok((rows, total))
+}
+```
+
+- **Total:** use `count_distinct()` on the grouping column, without `group_by`. Do not call `.count()` on the grouped query: it counts the rows of the first group, not the groups. `count_distinct()` skips `NULL`, while `GROUP BY` makes a group of them. With several grouping columns or a `having`, count the groups with raw SQL: `SELECT COUNT(*) FROM (SELECT item_id FROM ... GROUP BY item_id HAVING ...) t`; `filter_sql` keeps it on the same filter, but does not add the global query filters.
+- **Ordering:** pass the aggregate itself (`.order_by(StockLevel::AVAILABLE.sum())`); there are no column aliases to refer to. End with a unique column, or rows can repeat or go missing between pages.
+- **Casts:** none are needed in the typed query. `sum()` is cast back to the integer type of the column (PostgreSQL returns `NUMERIC`, MySQL `DECIMAL`), `avg()` is always an `f64`, and `min()` / `max()` already have the column's type. The sum of an `i32` column is therefore an `i32`, and PostgreSQL reports an error when it does not fit.
+
+**Computed columns.** `case()` builds a `CASE` over aggregates or columns, so a status can be selected, sorted, and filtered (`having`) in the database:
+
+```rust
+use rustnx::data::case;
+
+/// Items with the worst stock condition first: 2 is out of stock, 1 is low, 0 is fine.
+async fn stock_conditions(db: &DbContext, take: u64) -> Result<Vec<(i64, i64, i32)>> {
+    let available = StockLevel::AVAILABLE.sum();
+    let condition = case()
+        .when(available.clone().le(0), 2)
+        .when(available.clone().le_expr(StockLevel::MIN_STOCK.min()), 1)
+        .otherwise(0);
+
+    db.set::<StockLevel>()
+        .query()
+        .group_by(StockLevel::ITEM_ID)
+        .select((StockLevel::ITEM_ID, available, condition.clone()))
+        .order_by_desc(condition)
+        .then_by(StockLevel::ITEM_ID)
+        .take(take)
+        .to_list()
+        .await
+}
+```
+
+- The first matching branch wins, and `otherwise` is required. All values have one type, the type to select the column as. Use `Some(..)` / `None` for a nullable result, and a `#[derive(DbValue)]` enum for named states.
+- `eq_expr`, `ne_expr`, `gt_expr`, `ge_expr`, `lt_expr`, and `le_expr` compare two aggregates. A `NULL` on either side does not match, so the branch is skipped.
+- Reuse an expression by cloning it, instead of a column alias. The database gets it once per use.
+
+What still needs [raw SQL](#raw-sql): counting groups with several keys or a `having` (see above), window functions, and arithmetic between columns.
 
 ## Relations
 
@@ -455,6 +604,7 @@ PostgreSQL and MySQL only: SQLite has no row locks (its transactions lock the da
 ## Migrations & Health Checks
 
 - **Code-first**: Implement `Migration` (`id`, `up`, `down`, optional `transactional()` / `defer_foreign_keys()`) using `SchemaManager` (`create_table`, `drop_table`, `execute`, `defer_foreign_keys`), and run `Migrator::new(pool, migrations).migrate().await?` (tracked in `__rustnx_migrations`). Each `migrate()` / `rollback_last()` step applies DDL and updates `__rustnx_migrations` (`checksum`, `applied_at`, `execution_ms`) atomically in a single transaction while holding a database-level migration lock (PostgreSQL advisory lock, MySQL per-database `GET_LOCK`, or SQLite `BEGIN IMMEDIATE`, configurable via `Migrator::with_lock_timeout` and `Migrator::with_lock_key`). Use `with_statement_timeout` and `with_ddl_lock_timeout` so slow DDL fails fast instead of queueing production traffic. Override `transactional() -> false` (or place `-- rustnx:no-transaction` at the top of a `.sql` migration) for non-transactional operations like PostgreSQL `CREATE INDEX CONCURRENTLY` or `VACUUM`. On SQLite, toggling `PRAGMA foreign_keys` inside a `BEGIN IMMEDIATE` transaction is ignored by SQLite — override `defer_foreign_keys() -> true` (or `-- rustnx:defer-foreign-keys`) to execute `PRAGMA defer_foreign_keys = ON` within the migration transaction. Duplicate/invalid IDs, tampered checksums (`with_verify_checksums`), missing applied migrations (`with_allow_missing_applied`), out-of-order pending migrations (`with_allow_out_of_order`), and orphaned `.down.sql` files are rejected fail-closed by default.
+- **Several modules, one database**: modules can share `__rustnx_migrations`, each with a `Migrator` that registers only its own migrations and sets `with_allow_missing_applied(true)`. IDs are the primary key of the shared table, so they must be unique across modules: prefix them (`billing_20261230_001_invoices`). A reused ID counts as already applied and its migration never runs (or fails the checksum check, when both have a checksum). `rollback_last()` then rolls back the module's own latest migration and leaves the records of other modules alone; it returns `None` when the module has nothing applied. "Latest" is the highest ID, not the latest `applied_at`. Migrations you deleted from the code are skipped the same way, so enable the option only for a shared history. Without it, `rollback_last()` fails when the latest record is not registered.
 - **Compile-time discovery (`rustnx-data-build`)**: Call `rustnx_data_build::generate("src/migrations").unwrap();` in `build.rs` to validate duplicate versions, sort, compute checksums, and emit `OUT_DIR/migration_registry.rs` (`#[path = "..."]` modules, `MIGRATION_METADATA`, and `migrations()`), then include it with `rustnx::data::include_migrations!()` (bringing `use rustnx::data as rustnx_data;` into scope when depending only on `rustnx`).
 - **SQL-file & CLI**: Load `<id>.up.sql` / `<id>.down.sql` pairs via `Migrator::from_dir(pool, "migrations")?` (or inspect/dry-run via `status_detailed()` and `plan_migrate()`, with structured `tracing` migration logs), or manage them from the terminal with `rustnx db add <name>` (fails rather than overwriting existing files), `rustnx db status` (reporting `[applied]`, `[pending]`, `[checksum mismatch]`, and `[missing]`), `rustnx db migrate` (`--dry-run`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`, `--allow-out-of-order`, `--allow-missing-applied`, `--no-verify-checksums`), and `rustnx db rollback` (`--steps`, `--lock-timeout`, `--statement-timeout`, `--ddl-lock-timeout`, `--lock-key`).
 - Register `DatabaseHealthCheck::new(pool)` with `rustnx::health_checks` for `SELECT 1` readiness probes (raw database error messages are logged via `tracing::warn!` and hidden from public health payloads unless `.with_error_details(true)` is enabled).

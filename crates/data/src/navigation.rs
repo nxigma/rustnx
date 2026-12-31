@@ -74,6 +74,19 @@ impl ExprNode {
         })
     }
 
+    /// An expression only PostgreSQL supports; other backends fail when the query is built.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn postgres_only(feature: &'static str, expr: SimpleExpr) -> Self {
+        let fallback = Some(expr.clone());
+        Self(Inner::Deferred {
+            resolve: Arc::new(move |scope| match scope.backend {
+                DbBackend::Postgres => Ok(expr.clone()),
+                backend => Err(DataError::UnsupportedBackend { backend, feature }),
+            }),
+            fallback,
+        })
+    }
+
     pub(crate) fn resolve(&self, scope: &Scope<'_>) -> Result<SimpleExpr> {
         match &self.0 {
             Inner::Ready(expr) => Ok(expr.clone()),
@@ -110,6 +123,27 @@ impl ExprNode {
                 })
             }
         }
+    }
+
+    /// One expression built from several, resolved together.
+    pub(crate) fn combine(
+        nodes: Vec<Self>,
+        f: impl Fn(Vec<SimpleExpr>) -> SimpleExpr + Send + Sync + 'static,
+    ) -> Self {
+        let ready: Option<Vec<_>> = nodes.iter().cloned().map(Self::into_ready).collect();
+        let fallback = ready.map(&f);
+        if nodes.iter().all(|node| matches!(node.0, Inner::Ready(_)))
+            && let Some(expr) = fallback
+        {
+            return Self::ready(expr);
+        }
+        Self(Inner::Deferred {
+            resolve: Arc::new(move |scope| {
+                let exprs: Result<Vec<_>> = nodes.iter().map(|node| node.resolve(scope)).collect();
+                Ok(f(exprs?))
+            }),
+            fallback,
+        })
     }
 
     pub(crate) fn zip(

@@ -7,14 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
+Typed queries for paged read models in `rustnx-data`: `CASE WHEN`, `COUNT(DISTINCT ...)`, comparisons between aggregates, row values for keyset pagination, and PostgreSQL `ILIKE`; plus rollback scoped to one module in a shared migration history. Additive: no breaking changes. Guide: [docs/data.md](docs/data.md).
+
+### Added
+
+- **Case-insensitive search (`rustnx-data`, #59)**: `Column::<E, String>::ilike(pattern)` renders PostgreSQL `ILIKE`. It needs the `postgres` feature; queries on SQLite and MySQL fail with `DataError::UnsupportedBackend`.
+- **Row-value comparisons (`rustnx-data`, #59)**: `row((Event::OCCURRED_AT, Event::ID)).lt((at, id))` renders `(occurred_at, id) < (?, ?)` for keyset pagination, with `lt`, `le`, `gt`, and `ge` over two to six columns on every backend.
+- **Distinct counts (`rustnx-data`, #61)**: `Column::count_distinct()` renders `COUNT(DISTINCT column)` for `select`, `having`, and ordering, such as the total of a paged list of groups.
+- **`CASE WHEN` (`rustnx-data`, #61, #62)**: `case().when(predicate, value).otherwise(value)` works in `select`, `having`, and ordering, and compared with a value in `filter`. `AggregateExpr` gains `eq_expr`, `ne_expr`, `gt_expr`, `ge_expr`, `lt_expr`, and `le_expr` to compare two aggregates.
+
 ### Fixed
 
-- **OpenAPI response schemas used the deserialize contract (`rustnx-openapi`, #58)**: every schema was generated as `schemars` describes deserializing, so an `Option<T>` field of a response was optional (`note?: string | null` in generated clients) although serde always writes it. Responses now use the serialize contract and request bodies and parameters keep the deserialize contract, which also covers `#[serde(default)]`, `skip_serializing_if`, and direction-specific `rename`. A type used in both directions stays one component when both schemas are equal; when they differ, the response keeps `<Name>` and the request side is `<Name>Input` (likewise for types containing it). The public `OpenApiSchemaRegistry` methods keep their signatures and describe request-side schemas.
-- **Name collisions of nested types (`rustnx-openapi`, #58)**: two distinct types with the same schema name that only appear as fields were silently numbered (`Owner`, `Owner2`). Generation now logs a `tracing::warn!` for the pattern, and `docs/openapi.md` states that the `SchemaNameConflict` check covers only types used directly on a route (the names `schemars` assigns are not visible, so the check cannot fail closed without rejecting types really named like `Owner2`).
+- **Rollback with a shared migration history (`rustnx-data`, #60)**: `Migrator::rollback_last` ignored `with_allow_missing_applied(true)` and failed when the latest applied migration belonged to another module's migrator. With the option enabled it now rolls back the latest migration registered on the migrator and leaves other records untouched. Without it, an unregistered latest migration is still an error. `docs/data.md` covers modules sharing one database.
+
+### Documentation
+
+- `docs/data.md` shows how to page over a fine-grain table aggregated to its parent (total, grouped page, ordering by an aggregate), a status computed from aggregates, and what still needs raw SQL (#62, #63). The example runs as a test on every backend.
+- `docs/data.md` has a keyset pagination guide (#59).
+
+### Changed
+
+- Bumped the workspace and internal crate versions to `0.16.0`. No benchmark was run for this release: only `rustnx-data` changes, which the benchmarked request path does not use.
+- Model snapshots and generated migrations, planned for 0.16.0, move to 0.17.0.
 
 ## [0.15.2] - 2026-12-30
 
 Fixes and a schema fix for `rustnx-openapi` (#58): responses now use the serialize contract, so an `Option<T>` field of a response is required (possibly `null`) instead of optional in generated clients; types used in both directions that differ are split into `<Name>` (response) and `<Name>Input` (request), with nested types following. Types equal in both directions stay a single component. The public `OpenApiSchemaRegistry` API is unchanged.
+
+### Fixed
+
+- **OpenAPI response schemas used the deserialize contract (`rustnx-openapi`, #58)**: every schema was generated as `schemars` describes deserializing, so an `Option<T>` field of a response was optional (`note?: string | null` in generated clients) although serde always writes it. Responses now use the serialize contract and request bodies and parameters keep the deserialize contract, which also covers `#[serde(default)]`, `skip_serializing_if`, and direction-specific `rename`. A type used in both directions stays one component when both schemas are equal; when they differ, the response keeps `<Name>` and the request side is `<Name>Input` (likewise for types containing it). The public `OpenApiSchemaRegistry` methods keep their signatures and describe request-side schemas.
+- **Name collisions of nested types (`rustnx-openapi`, #58)**: two distinct types with the same schema name that only appear as fields were silently numbered (`Owner`, `Owner2`). Generation now logs a `tracing::warn!` for the pattern, and `docs/openapi.md` states that the `SchemaNameConflict` check covers only types used directly on a route (the names `schemars` assigns are not visible, so the check cannot fail closed without rejecting types really named like `Owner2`).
 
 ## [0.15.1] - 2026-12-24
 

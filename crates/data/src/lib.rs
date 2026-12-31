@@ -6,6 +6,7 @@
     allow(unused, unreachable_code, unreachable_patterns, dead_code)
 )]
 pub mod backend;
+pub mod case;
 pub mod column;
 pub mod context;
 pub mod entity;
@@ -21,6 +22,7 @@ pub mod navigation;
 pub mod projection;
 pub mod query;
 pub mod raw;
+pub mod row;
 pub mod tracker;
 mod value;
 
@@ -30,7 +32,8 @@ pub use backend::{
     ContextPool, DbBackend, DbColumnIndex, DbContextOptions, DbDecode, DbPool, DbRow,
     SqliteJournalMode, SqliteOptions, SqliteSynchronous,
 };
-pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, count};
+pub use case::{Case, CaseWhen, case};
+pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, SameSqlType, count};
 pub use context::{DataServiceCollectionExt, DbContext, DbContextBase, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};
@@ -57,6 +60,7 @@ pub use navigation::{NavigationValue, OrderKey};
 pub use projection::{FromRow, Projection, SelectExpression};
 pub use query::{DbQuery, DbSelectQuery, DbSet, UpdateSetters, UpsertOn, UpsertOutcome};
 pub use raw::{SqlCommand, SqlFragment, SqlQuery};
+pub use row::{RowColumns, RowExpr, row};
 pub use rustnx_data_macros::{DbContext, DbValue, Entity, FromRow};
 pub use sea_query::{ColumnDef, Expr, Order, Table, Value};
 pub use sqlx::Row;

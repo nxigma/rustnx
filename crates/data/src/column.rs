@@ -118,7 +118,7 @@ impl<E: Entity> std::ops::Not for ColumnExpr<E> {
 }
 
 impl<E: Entity, T: DbValue> Column<E, T> {
-    fn col_expr(self) -> Expr {
+    pub(crate) fn col_expr(self) -> Expr {
         Expr::col(col(self.name))
     }
 
@@ -140,6 +140,22 @@ impl<E: Entity, T: DbValue> Column<E, T> {
         )
     }
 
+    /// Builds `column ILIKE pattern`, the case-insensitive `LIKE` of PostgreSQL.
+    ///
+    /// `%` and `_` in `pattern` are wildcards, as in [`Column::like`]; the pattern is a bound
+    /// parameter. Needs the `postgres` feature. Queries on other backends fail with
+    /// [`DataError::UnsupportedBackend`](crate::DataError::UnsupportedBackend); their `LIKE`
+    /// already ignores case, depending on the collation (MySQL) or for ASCII (SQLite).
+    #[cfg(feature = "postgres")]
+    pub fn ilike(self, pattern: impl Into<String>) -> ColumnExpr<E> {
+        use sea_query::extension::postgres::PgExpr;
+
+        // No `ESCAPE`: sea-query would parenthesize it, which PostgreSQL rejects after
+        // `ILIKE`, and backslash is the default there.
+        let expr = self.col_expr().ilike(LikeExpr::new(pattern.into()));
+        ColumnExpr::from_node(ExprNode::postgres_only("ilike", expr))
+    }
+
     /// Builds `column LIKE '%suffix'`, escaping LIKE wildcards in `suffix`.
     pub fn ends_with(self, suffix: &str) -> ColumnExpr<E> {
         let escaped = escape_like(suffix);
@@ -157,6 +173,11 @@ impl<E: Entity, T: DbValue> Column<E, T> {
     /// Builds `COUNT(column)`.
     pub fn count(self) -> AggregateExpr<E, i64> {
         AggregateExpr::new(self.col_expr().count())
+    }
+
+    /// Builds `COUNT(DISTINCT column)`: the number of different values, not counting `NULL`.
+    pub fn count_distinct(self) -> AggregateExpr<E, i64> {
+        AggregateExpr::new(self.col_expr().count_distinct())
     }
 
     /// Builds `MIN(column)`.
@@ -195,7 +216,7 @@ where
 }
 
 /// The custom store type of `T`, when it is a [`CustomColumnType`](crate::CustomColumnType).
-fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
+pub(crate) fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
     match T::column_type() {
         ColumnType::Custom(custom) => Some(custom),
         _ => None,
@@ -203,7 +224,7 @@ fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
 }
 
 /// `value`, cast to the custom type's parameter type on `backend` when it has one.
-fn cast_operand(
+pub(crate) fn cast_operand(
     custom: crate::value::CustomStoreType,
     backend: DbBackend,
     value: &sea_query::Value,
@@ -377,7 +398,7 @@ impl Numeric for f64 {}
 #[cfg(feature = "decimal")]
 impl Numeric for rust_decimal::Decimal {}
 
-/// Typed SQL aggregate expression over entity `E`.
+/// Typed SQL aggregate, or a [`case`](crate::case) expression, over entity `E`.
 #[derive(Debug, Clone)]
 pub struct AggregateExpr<E: Entity, T> {
     node: ExprNode,
@@ -463,6 +484,64 @@ where
     pub fn le(self, value: impl Into<T::Input>) -> ColumnExpr<E> {
         let value = T::input_to_value(value.into());
         self.compare(move |expr| ExprTrait::lte(expr, value.clone()))
+    }
+}
+
+/// Types that compare as the same SQL type: equal, or differing only in `Option`.
+pub trait SameSqlType<U> {}
+impl<T> SameSqlType<T> for T {}
+impl<T> SameSqlType<Option<T>> for T {}
+impl<T> SameSqlType<T> for Option<T> {}
+
+/// Comparisons between two aggregates of the same group. A `NULL` on either side does not
+/// match.
+impl<E: Entity, T> AggregateExpr<E, T> {
+    /// Builds `aggregate = other`.
+    pub fn eq_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::eq))
+    }
+
+    /// Builds `aggregate <> other`.
+    pub fn ne_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::ne))
+    }
+
+    /// Builds `aggregate > other`.
+    pub fn gt_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::gt))
+    }
+
+    /// Builds `aggregate >= other`.
+    pub fn ge_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::gte))
+    }
+
+    /// Builds `aggregate < other`.
+    pub fn lt_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::lt))
+    }
+
+    /// Builds `aggregate <= other`.
+    pub fn le_expr<U>(self, other: AggregateExpr<E, U>) -> ColumnExpr<E>
+    where
+        T: SameSqlType<U>,
+    {
+        ColumnExpr::from_node(self.node.zip(other.node, ExprTrait::lte))
     }
 }
 

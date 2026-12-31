@@ -962,6 +962,56 @@ async fn migrator_rolls_back_partial_migration_atomically_and_allows_retry() {
     );
 }
 
+#[tokio::test]
+async fn migrator_rollback_last_is_scoped_to_its_module_in_a_shared_history() {
+    fn module(pool: &DbPool, ids: &[&str]) -> Migrator {
+        let migrations = ids
+            .iter()
+            .map(|id| {
+                Box::new(rustnx_data::SqlFileMigration::embedded(
+                    *id,
+                    format!("CREATE TABLE t_{id} (id BIGINT PRIMARY KEY);"),
+                    Some(&format!("DROP TABLE t_{id};")),
+                )) as Box<dyn Migration>
+            })
+            .collect();
+        Migrator::new(pool.clone(), migrations)
+    }
+
+    common::for_each_backend(|test_db| async move {
+        let pool = test_db.pool().await;
+        let a = module(&pool, &["a_001", "a_002"]).with_allow_missing_applied(true);
+        let b = module(&pool, &["b_001"]).with_allow_missing_applied(true);
+        a.migrate().await.unwrap();
+        b.migrate().await.unwrap();
+
+        // Without the option, a record of another module still fails closed.
+        match module(&pool, &["a_001", "a_002"]).rollback_last().await {
+            Err(DataError::Migration(msg)) => {
+                assert!(msg.contains("'b_001' not found in migrator"), "{msg}")
+            }
+            other => panic!("expected unregistered migration error, got: {other:?}"),
+        }
+        assert_eq!(
+            a.applied_migrations().await.unwrap(),
+            ["a_001", "a_002", "b_001"]
+        );
+
+        // `b_001` is the latest record, but module A rolls back its own latest migration.
+        assert_eq!(a.rollback_last().await.unwrap().as_deref(), Some("a_002"));
+        assert_eq!(a.applied_migrations().await.unwrap(), ["a_001", "b_001"]);
+        let db = DbContext::new(pool.clone());
+        assert!(db.execute_raw("DELETE FROM t_a_002").await.is_err());
+        db.execute_raw("DELETE FROM t_b_001").await.unwrap();
+
+        assert_eq!(a.rollback_last().await.unwrap().as_deref(), Some("a_001"));
+        assert_eq!(a.rollback_last().await.unwrap(), None);
+        assert_eq!(b.applied_migrations().await.unwrap(), ["b_001"]);
+        assert_eq!(b.rollback_last().await.unwrap().as_deref(), Some("b_001"));
+    })
+    .await;
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn migrator_rollback_last_is_atomic_when_down_fails_midway() {

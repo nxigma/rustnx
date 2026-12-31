@@ -8,7 +8,7 @@ Part of [RustNX](https://github.com/nxigma/rustnx), an ASP.NET Core-style backen
 
 ```toml
 [dependencies]
-rustnx-core = "0.15"
+rustnx-core = "0.16"
 ```
 
 ## Example
