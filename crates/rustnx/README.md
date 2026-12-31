@@ -9,7 +9,7 @@ Each part is a module behind a feature, so an application compiles only what it 
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.15", features = ["web", "auth", "data-postgres"] }
+rustnx = { version = "0.16", features = ["web", "auth", "data-postgres"] }
 ```
 
 ## Example

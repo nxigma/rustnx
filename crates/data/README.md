@@ -9,7 +9,7 @@ Part of [RustNX](https://github.com/nxigma/rustnx), an ASP.NET Core-style backen
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx-data = { version = "0.15", default-features = false, features = ["postgres"] }
+rustnx-data = { version = "0.16", default-features = false, features = ["postgres"] }
 ```
 
 The default feature is `sqlite`. Each driver feature builds only its sqlx driver and SQL dialect.

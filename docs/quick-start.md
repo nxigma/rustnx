@@ -10,7 +10,7 @@ Add `rustnx` to your `Cargo.toml`:
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx = { version = "0.15", features = ["web"] }
+rustnx = { version = "0.16", features = ["web"] }
 ```
 
 ```rust
@@ -85,13 +85,13 @@ cargo run -p rustnx-web --example hello
 
 ```toml
 # A PostgreSQL API with authentication: no SQLite, no MySQL.
-rustnx = { version = "0.15", features = ["web", "auth", "data-postgres", "data-uuid", "data-chrono"] }
+rustnx = { version = "0.16", features = ["web", "auth", "data-postgres", "data-uuid", "data-chrono"] }
 
 # A worker without HTTP: turn the default `web` feature off.
-rustnx = { version = "0.15", default-features = false, features = ["data-postgres", "resilience"] }
+rustnx = { version = "0.16", default-features = false, features = ["data-postgres", "resilience"] }
 ```
 
-Each `data-<driver>` feature builds only that sqlx driver and that dialect of the SQL builder. Depending on `rustnx-data` directly, write `rustnx-data = { version = "0.15", default-features = false, features = ["postgres"] }`, because its default feature is `sqlite`.
+Each `data-<driver>` feature builds only that sqlx driver and that dialect of the SQL builder. Depending on `rustnx-data` directly, write `rustnx-data = { version = "0.16", default-features = false, features = ["postgres"] }`, because its default feature is `sqlite`.
 
 Crates in the dependency graph of `rustnx` with one feature (from `cargo tree -e normal`, 0.15.0; 51 without any feature):
 

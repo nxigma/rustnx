@@ -9,7 +9,7 @@ Part of [RustNX](https://github.com/nxigma/rustnx), an ASP.NET Core-style backen
 ```toml
 [dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-rustnx-web = "0.15"
+rustnx-web = "0.16"
 ```
 
 ## Example

@@ -10,8 +10,8 @@ Every attempt creates a child span, injects a fresh `traceparent`, and goes thro
 
 ```toml
 [dependencies]
-rustnx-http = "0.15"
-rustnx-resilience = "0.15"
+rustnx-http = "0.16"
+rustnx-resilience = "0.16"
 ```
 
 ## Example

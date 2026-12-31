@@ -3,7 +3,7 @@
 - **Status:** Released in 0.15.0 (2026-12-24)
 - **Date:** 2026-12-23
 - **Scope:** `rustnx-data`, `rustnx-auth`, `rustnx-web`, `rustnx` (additive; no breaking changes)
-- **Follows:** the [v0.14.1 roadmap](./roadmap-v0.14.1.md). Model snapshots and generated migrations, planned for 0.15.0, move to 0.16.0.
+- **Follows:** the [v0.14.1 roadmap](./roadmap-v0.14.1.md). Model snapshots and generated migrations, planned for 0.15.0, move to 0.17.0.
 
 ## Summary
 
@@ -45,7 +45,7 @@ These come first because each one currently pushes users out of RustNX into raw 
 - General CTEs (`WITH ...`) and window functions in the fluent API. D3 makes them usable through raw SQL with entity mapping.
 - Built-in PostGIS support. D5 adds the extension point and a documented example; a `rustnx-postgis` crate can follow.
 - Distributed rate limiting (Redis). The limiters stay in-process.
-- Model snapshots and generated migrations (0.16.0).
+- Model snapshots and generated migrations (0.17.0).
 
 ## Decisions
 
