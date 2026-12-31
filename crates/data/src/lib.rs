@@ -6,6 +6,7 @@
     allow(unused, unreachable_code, unreachable_patterns, dead_code)
 )]
 pub mod backend;
+pub mod case;
 pub mod column;
 pub mod context;
 pub mod entity;
@@ -31,7 +32,8 @@ pub use backend::{
     ContextPool, DbBackend, DbColumnIndex, DbContextOptions, DbDecode, DbPool, DbRow,
     SqliteJournalMode, SqliteOptions, SqliteSynchronous,
 };
-pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, count};
+pub use case::{Case, CaseWhen, case};
+pub use column::{AggregateExpr, Column, ColumnExpr, Numeric, SameSqlType, count};
 pub use context::{DataServiceCollectionExt, DbContext, DbContextBase, DbTransaction};
 pub use entity::{Entity, col};
 pub use error::{DataError, Result};

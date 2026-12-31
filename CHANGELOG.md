@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Case-insensitive search (`rustnx-data`, #59)**: `Column::<E, String>::ilike(pattern)` renders PostgreSQL `ILIKE`. It needs the `postgres` feature; queries on SQLite and MySQL fail with `DataError::UnsupportedBackend`.
 - **Row-value comparisons (`rustnx-data`, #59)**: `row((Event::OCCURRED_AT, Event::ID)).lt((at, id))` renders `(occurred_at, id) < (?, ?)` for keyset pagination, with `lt`, `le`, `gt`, and `ge` over two to six columns on every backend.
 - **Distinct counts (`rustnx-data`, #61)**: `Column::count_distinct()` renders `COUNT(DISTINCT column)` for `select`, `having`, and ordering, such as the total of a paged list of groups.
+- **`CASE WHEN` (`rustnx-data`, #61, #62)**: `case().when(predicate, value).otherwise(value)` works in `select`, `having`, and ordering, and compared with a value in `filter`. `AggregateExpr` gains `eq_expr`, `ne_expr`, `gt_expr`, `ge_expr`, `lt_expr`, and `le_expr` to compare two aggregates.
 
 ### Fixed
 
@@ -21,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- `docs/data.md` shows how to page over a fine-grain table aggregated to its parent (total, grouped page, ordering by an aggregate) and what still needs raw SQL (#63). The example runs as a test on every backend.
+- `docs/data.md` shows how to page over a fine-grain table aggregated to its parent (total, grouped page, ordering by an aggregate), a status computed from aggregates, and what still needs raw SQL (#62, #63). The example runs as a test on every backend.
 - `docs/data.md` has a keyset pagination guide (#59).
 
 ## [0.15.2] - 2026-12-30
