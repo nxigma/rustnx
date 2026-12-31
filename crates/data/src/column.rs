@@ -118,7 +118,7 @@ impl<E: Entity> std::ops::Not for ColumnExpr<E> {
 }
 
 impl<E: Entity, T: DbValue> Column<E, T> {
-    fn col_expr(self) -> Expr {
+    pub(crate) fn col_expr(self) -> Expr {
         Expr::col(col(self.name))
     }
 
@@ -138,6 +138,22 @@ impl<E: Entity, T: DbValue> Column<E, T> {
             self.col_expr()
                 .like(LikeExpr::new(pattern.into()).escape('\\')),
         )
+    }
+
+    /// Builds `column ILIKE pattern`, the case-insensitive `LIKE` of PostgreSQL.
+    ///
+    /// `%` and `_` in `pattern` are wildcards, as in [`Column::like`]; the pattern is a bound
+    /// parameter. Needs the `postgres` feature. Queries on other backends fail with
+    /// [`DataError::UnsupportedBackend`](crate::DataError::UnsupportedBackend); their `LIKE`
+    /// already ignores case, depending on the collation (MySQL) or for ASCII (SQLite).
+    #[cfg(feature = "postgres")]
+    pub fn ilike(self, pattern: impl Into<String>) -> ColumnExpr<E> {
+        use sea_query::extension::postgres::PgExpr;
+
+        // No `ESCAPE`: sea-query would parenthesize it, which PostgreSQL rejects after
+        // `ILIKE`, and backslash is the default there.
+        let expr = self.col_expr().ilike(LikeExpr::new(pattern.into()));
+        ColumnExpr::from_node(ExprNode::postgres_only("ilike", expr))
     }
 
     /// Builds `column LIKE '%suffix'`, escaping LIKE wildcards in `suffix`.
@@ -195,7 +211,7 @@ where
 }
 
 /// The custom store type of `T`, when it is a [`CustomColumnType`](crate::CustomColumnType).
-fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
+pub(crate) fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
     match T::column_type() {
         ColumnType::Custom(custom) => Some(custom),
         _ => None,
@@ -203,7 +219,7 @@ fn custom_store_type<T: DbValue>() -> Option<crate::value::CustomStoreType> {
 }
 
 /// `value`, cast to the custom type's parameter type on `backend` when it has one.
-fn cast_operand(
+pub(crate) fn cast_operand(
     custom: crate::value::CustomStoreType,
     backend: DbBackend,
     value: &sea_query::Value,

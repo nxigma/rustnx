@@ -279,3 +279,25 @@ async fn postgis_geometries_are_full_entities() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn row_values_cast_custom_parameters() {
+    for_each_backend(|db| async move {
+        let core: DbContext = db.context().await;
+        let sql = core
+            .set::<Place>()
+            .query()
+            .filter(
+                rustnx_data::row((Place::LOCATION, Place::ID)).lt((Geometry::point(1.0, 2.0), 7)),
+            )
+            .to_query_string()
+            .unwrap();
+        let expected = match db.backend() {
+            TestBackend::Sqlite => r#"("location", "id") < (CAST(? AS geometry), ?)"#,
+            TestBackend::Postgres => r#"("location", "id") < (CAST($1 AS geometry), $2)"#,
+            TestBackend::Mysql => "(`location`, `id`) < (CAST(? AS geometry), ?)",
+        };
+        assert!(sql.ends_with(expected), "{sql}");
+    })
+    .await;
+}

@@ -74,6 +74,19 @@ impl ExprNode {
         })
     }
 
+    /// An expression only PostgreSQL supports; other backends fail when the query is built.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn postgres_only(feature: &'static str, expr: SimpleExpr) -> Self {
+        let fallback = Some(expr.clone());
+        Self(Inner::Deferred {
+            resolve: Arc::new(move |scope| match scope.backend {
+                DbBackend::Postgres => Ok(expr.clone()),
+                backend => Err(DataError::UnsupportedBackend { backend, feature }),
+            }),
+            fallback,
+        })
+    }
+
     pub(crate) fn resolve(&self, scope: &Scope<'_>) -> Result<SimpleExpr> {
         match &self.0 {
             Inner::Ready(expr) => Ok(expr.clone()),

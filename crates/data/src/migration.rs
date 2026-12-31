@@ -874,6 +874,9 @@ impl Migrator {
     }
 
     /// Enables or disables tolerating applied database migrations absent from the local migrator list.
+    ///
+    /// Lets several modules share one history table, each with a migrator that registers only
+    /// its own migrations. [`Migrator::rollback_last`] then skips the records of the others.
     pub fn with_allow_missing_applied(mut self, allow: bool) -> Self {
         self.allow_missing_applied = allow;
         self
@@ -1199,6 +1202,12 @@ impl Migrator {
 
     /// Atomically rolls back the most recently applied migration while holding the database-level
     /// migration lock, returning its ID if one was rolled back.
+    ///
+    /// "Most recent" is the highest migration ID, not the latest `applied_at`. An applied
+    /// migration that is not registered on this migrator is an error, unless
+    /// [`Migrator::with_allow_missing_applied`] is enabled: then the most recent *registered*
+    /// migration is rolled back, other records stay untouched, and the result is `None` when
+    /// no registered migration is applied.
     pub async fn rollback_last(&self) -> Result<Option<String>> {
         self.validate_registered_migrations()?;
         let lock =
@@ -1207,14 +1216,21 @@ impl Migrator {
 
         let result: Result<Option<String>> = async {
             let applied = self.applied_migration_records_locked(&lock).await?;
-            let Some(last_id) = applied.last().map(|r| r.id.clone()) else {
+            let mut target = None;
+            for record in applied.iter().rev() {
+                if let Some(migration) = self.migrations.iter().find(|m| m.id() == record.id) {
+                    target = Some((record.id.clone(), migration));
+                    break;
+                }
+                if !self.allow_missing_applied {
+                    return Err(DataError::Migration(format!(
+                        "applied migration '{}' not found in migrator; enable with_allow_missing_applied(true) to roll back the latest registered migration instead",
+                        record.id
+                    )));
+                }
+            }
+            let Some((last_id, migration)) = target else {
                 return Ok(None);
-            };
-
-            let Some(migration) = self.migrations.iter().find(|m| m.id() == last_id) else {
-                return Err(DataError::Migration(format!(
-                    "applied migration '{last_id}' not found in migrator"
-                )));
             };
 
             let transactional = migration.transactional();

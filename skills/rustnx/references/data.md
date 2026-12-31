@@ -102,7 +102,7 @@ let totals: Vec<CustomerTotal> = db.orders.query()
 ```
 
 - `DbQuery<E>` is the `IQueryable`: nothing runs until `to_list`, `first_or_default`, `count`, `any`, or `stream`.
-- Filters: `eq ne gt ge lt le is_null is_not_null like starts_with ends_with`, combined with `.and` / `.or`. Entity and value types are checked at compile time.
+- Filters: `eq ne gt ge lt le is_null is_not_null like starts_with ends_with`, combined with `.and` / `.or`; `ilike` on PostgreSQL only (`UnsupportedBackend` elsewhere). Keyset pagination: `row((Order::TOTAL, Order::ID)).lt((total, id))` with both columns ordered descending. Entity and value types are checked at compile time.
 - Ordering takes columns, aggregates, or navigation values: `order_by`, `order_by_desc`, `then_by`, `then_by_desc`; `try_order_by("name", Order::Asc)` for run-time names.
 - `col.is_in([..])` / `col.not_in([..])` (empty list: no rows / all rows); negate any predicate with `.not()` or `!`.
 - `select` projects into tuples (up to 12) or `#[derive(FromRow)]` structs (fields in select order); projections are never tracked. Aggregates: `count::<E>()`, `col.sum() / avg() / min() / max() / count()`.
@@ -214,6 +214,7 @@ let applied = rustnx::data::Migrator::new(pool, vec![Box::new(CreateOrdersTable)
 - Override `transactional() -> false` for PostgreSQL `CREATE INDEX CONCURRENTLY` / `VACUUM`.
 - SQLite ignores `PRAGMA foreign_keys` inside `BEGIN IMMEDIATE`; override `defer_foreign_keys() -> true` instead.
 - Fail-closed by default on duplicate/invalid IDs, checksum mismatch, missing applied migrations, and out-of-order pending migrations.
+- Modules sharing one database: one `Migrator` per module with `with_allow_missing_applied(true)` and globally unique (prefixed) IDs; `rollback_last()` then only rolls back that module's own latest migration.
 
 SQL-file migrations:
 
